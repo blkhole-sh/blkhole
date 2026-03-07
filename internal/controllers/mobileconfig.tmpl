@@ -8,7 +8,7 @@
     <key>PayloadDescription</key>
     <string>Adds encrypted DNS configuration to iOS 14 (or newer) based systems</string>
     <key>PayloadIdentifier</key>
-    <string>studio.lemon3.dns.{{ .DeviceHash }}</string>
+    <string>sh.blkhole.{{ .DeviceHash }}</string>
     <key>PayloadType</key>
     <string>Configuration</string>
     <key>PayloadUUID</key>
@@ -37,6 +37,13 @@
                 <key>ServerURL</key>
                 <string>{{ .ServerURL }}</string>
             </dict>
+            <key>OnDemandRules</key>
+            <array>
+                <dict>
+                    <key>Action</key>
+                    <string>Connect</string>
+                </dict>
+            </array>
             <key>PayloadDescription</key>
             <string>Configures device to use blkhole Encrypted DNS over HTTPS</string>
             <key>PayloadDisplayName</key>
