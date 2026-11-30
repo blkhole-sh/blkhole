@@ -48,6 +48,7 @@ type DeviceDTO struct {
 	Name          string     `json:"name"`
 	OS            OS         `json:"os"`
 	Hash          string     `json:"hash"`
+	SetupHostname string     `json:"setupHostname"`
 	UserID        int        `json:"userId"`
 	ScheduleIDs   []int      `json:"scheduleIds"`
 	ScheduleNames []string   `json:"scheduleNames"`

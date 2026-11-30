@@ -18,4 +18,9 @@ function Instructions(props: ParentProps) {
 }
 
 Instructions.Title = Title;
+Instructions.Code = (props: ParentProps) => (
+	<code class="my-2 block whitespace-pre-wrap [overflow-wrap:anywhere] text-xs text-zinc-800">
+		{props.children}
+	</code>
+);
 export default Instructions;

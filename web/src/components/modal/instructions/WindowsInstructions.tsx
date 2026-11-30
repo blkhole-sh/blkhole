@@ -9,38 +9,40 @@ export default function WindowsInstructions(props: Props) {
 	return (
 		<>
 			<Instructions.Title>
-				Configure DNS over HTTPS to enable blkhole.
+				Set up DNS over HTTPS in Windows 11.
 			</Instructions.Title>
 			<Instructions>
 				<li>
-					Go to{" "}
-					<span class="font-medium tracking-wide">
-						Settings → Network & Internet → Ethernet/WiFi
-					</span>
+					Before changing DNS, open PowerShell and look up the IPv4 address of
+					your DNS server:
+					<Instructions.Code>{`Resolve-DnsName -Name '${props.device.setupHostname.replaceAll("'", "''")}' -Type A -DnsOnly`}</Instructions.Code>
 				</li>
 				<li>
-					Click{" "}
-					<span class="font-medium tracking-wide">
-						DNS server assignment → Edit
-					</span>
+					Copy one numeric <strong>IPAddress</strong> from an A record. If there
+					is no A record, run the command with <code>-Type AAAA</code> instead
+					and copy an IPv6 address from an AAAA record. If neither exists, ask
+					your administrator before continuing.
 				</li>
 				<li>
-					Select <span class="font-medium tracking-wide">Manual</span> and
-					toggle on <span class="font-medium tracking-wide">IPv4</span>
+					In <strong>Settings → Network &amp; internet</strong>, open the
+					properties of your connected Wi-Fi or Ethernet network. Next to{" "}
+					<strong>DNS server assignment</strong>, select{" "}
+					<strong>Edit → Manual</strong>.
 				</li>
 				<li>
-					Enter DNS server:{" "}
-					<span class="font-medium tracking-wide">
-						{`${props.device.hash.toLowerCase()}.blkhole.sh`}
-					</span>
+					Turn on <strong>IPv4</strong> (or <strong>IPv6</strong> for an AAAA
+					record). Paste the numeric address into <strong>Preferred DNS</strong>
+					. Leave Alternate DNS blank.
 				</li>
 				<li>
-					Toggle <span class="font-medium tracking-wide">DNS over HTTPS</span>{" "}
-					to{" "}
-					<span class="font-medium tracking-wide">On (automatic template)</span>
+					Set <strong>DNS over HTTPS</strong> to{" "}
+					<strong>On (manual template)</strong>. In{" "}
+					<strong>DNS over HTTPS template</strong>, paste:
+					<Instructions.Code>{`https://${props.device.setupHostname}/dns-query`}</Instructions.Code>
 				</li>
 				<li>
-					Click <span class="font-medium tracking-wide">Save</span>
+					Set <strong>Fallback to plaintext</strong> to <strong>Off</strong>,
+					then select <strong>Save</strong>.
 				</li>
 			</Instructions>
 		</>

@@ -27,7 +27,7 @@ export default function AndroidInstructions(props: Props) {
 				<li>
 					Enter:{" "}
 					<span class="font-medium tracking-wide">
-						{props.device.hash.toLowerCase()}.blkhole.sh
+						{props.device.setupHostname}
 					</span>
 				</li>
 				<li>

@@ -21,6 +21,7 @@ const devices = [
 	{
 		id: 23,
 		hash: "device",
+		setupHostname: "device.resolver.example.test",
 		name: "Test",
 		os: "iOS",
 		userId: 7,

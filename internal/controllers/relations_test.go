@@ -34,7 +34,7 @@ func TestRelationDTOs(t *testing.T) {
 		t.Fatal(err)
 	}
 	devices, schedules, lists := repos.NewDeviceRepo(db), repos.NewScheduleRepo(db), repos.NewListRepo(db)
-	dc := NewDeviceController(devices, &MockContentBlocker{}, schedules, &MockCryptoService{}, mockAuth(1))
+	dc := NewDeviceController("dns.example", devices, &MockContentBlocker{}, schedules, &MockCryptoService{}, mockAuth(1))
 	sc := NewScheduleController(schedules, devices, lists, &MockContentBlocker{}, mockAuth(1))
 	r := chi.NewRouter()
 	r.Put("/schedules", sc.Create)
