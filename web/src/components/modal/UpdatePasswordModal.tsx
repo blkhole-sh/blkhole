@@ -1,6 +1,8 @@
 import { createSignal, Show } from "solid-js";
+import { useAuth } from "~/context/AuthContext";
 import { changePassword } from "~/lib/api";
-import { compose, minLength, required } from "~/lib/validate";
+import { validateNewPassword, validatePassword } from "~/lib/authFields";
+import { compose } from "~/lib/validate";
 import TextInput from "../form/TextInput";
 import Modal from "./Modal";
 
@@ -10,6 +12,7 @@ interface Props {
 }
 
 export default function UpdatePasswordModal(props: Props) {
+	const auth = useAuth();
 	const [currentPassword, setCurrentPassword] = createSignal("");
 	const [newPassword, setNewPassword] = createSignal("");
 	const [confirmPassword, setConfirmPassword] = createSignal("");
@@ -17,13 +20,9 @@ export default function UpdatePasswordModal(props: Props) {
 	const [error, setError] = createSignal<string | undefined>(undefined);
 	const [loading, setLoading] = createSignal(false);
 
-	const passwordsMatch = () =>
-		newPassword() === confirmPassword() ? undefined : "Passwords do not match";
-
-	const isInvalid = () =>
-		!currentPassword() ||
-		!!compose(required(), minLength(12))(newPassword()) ||
-		!!passwordsMatch();
+	const validateConfirmation = compose(validatePassword, (value) =>
+		value === newPassword() ? undefined : "Passwords do not match",
+	);
 
 	const resetForm = () => {
 		setCurrentPassword("");
@@ -38,17 +37,23 @@ export default function UpdatePasswordModal(props: Props) {
 		setSubmitted(true);
 		setError(undefined);
 
-		if (isInvalid()) return;
+		if (
+			validatePassword(currentPassword()) ||
+			validateNewPassword(newPassword()) ||
+			validateConfirmation(confirmPassword())
+		)
+			return;
 
 		setLoading(true);
 		try {
 			await changePassword(currentPassword(), newPassword());
+			await auth.logout();
 			resetForm();
 			props.onClose();
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : String(err);
 			setError(
-				msg.includes("incorrect") || msg.includes("400")
+				msg.includes("incorrect")
 					? "Current password is incorrect."
 					: "Failed to change password. Please try again.",
 			);
@@ -75,7 +80,7 @@ export default function UpdatePasswordModal(props: Props) {
 					placeholder="••••••••"
 					value={currentPassword()}
 					onInput={(e) => setCurrentPassword(e.currentTarget.value)}
-					validate={required()}
+					validate={validatePassword}
 					showError={submitted()}
 				/>
 				<TextInput
@@ -84,7 +89,7 @@ export default function UpdatePasswordModal(props: Props) {
 					placeholder="••••••••"
 					value={newPassword()}
 					onInput={(e) => setNewPassword(e.currentTarget.value)}
-					validate={compose(required(), minLength(12))}
+					validate={validateNewPassword}
 					showError={submitted()}
 				/>
 				<TextInput
@@ -93,7 +98,7 @@ export default function UpdatePasswordModal(props: Props) {
 					placeholder="••••••••"
 					value={confirmPassword()}
 					onInput={(e) => setConfirmPassword(e.currentTarget.value)}
-					validate={compose(required(), () => passwordsMatch())}
+					validate={validateConfirmation}
 					showError={submitted()}
 				/>
 				<Show when={error()}>

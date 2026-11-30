@@ -91,71 +91,62 @@ export const logout = async () => {
 	localStorage.removeItem("user");
 };
 
-/**
- * Refresh authentication tokens
- * @returns Promise containing updated user data
- */
-export const refreshAuth = async () => {
+class RefreshRejected extends Error {}
+
+let refreshInFlight: Promise<{ user: User }> | undefined;
+let refreshGeneration = 0;
+
+const requestRefresh = async (): Promise<{ user: User }> => {
 	const response = await fetch(`${API_BASE}/auth/refresh`, {
 		method: "POST",
 		credentials: "include",
 	});
-
-	if (!response.ok) {
-		throw new Error("Token refresh failed");
+	if (response.status === 401 || response.status === 403) {
+		localStorage.removeItem("user");
+		throw new RefreshRejected("Authentication failed");
 	}
-
-	const responseData = await response.json();
-	const { user: userData } = responseData;
-	localStorage.setItem("user", JSON.stringify(userData));
-	return { user: userData };
+	if (!response.ok) throw new Error(`Token refresh failed: ${response.status}`);
+	const { user } = await response.json();
+	localStorage.setItem("user", JSON.stringify(user));
+	refreshGeneration++;
+	return { user };
 };
 
-/**
- * Make an authenticated API request
- * Uses HttpOnly cookies for authentication, handles token refresh automatically
- * @param endpoint - API endpoint path (e.g., "/quote")
- * @param options - Additional fetch options
- * @returns Parsed JSON response
- * @throws Error on API errors or authentication failure
- */
-const api = async <T>(endpoint: string, options?: RequestInit): Promise<T> => {
-	const makeRequest = async (includeRefresh = true) => {
-		const response = await fetch(`${API_BASE}${endpoint}`, {
-			headers: {
-				"Content-Type": "application/json",
-			},
-			credentials: "include", // Include HttpOnly cookies
-			...options,
-		});
+export const refreshAuth = () => {
+	refreshInFlight ??= requestRefresh().finally(() => {
+		refreshInFlight = undefined;
+	});
+	return refreshInFlight;
+};
 
-		if (response.status === 401 && includeRefresh) {
-			// Try to refresh tokens
+const authenticatedFetch = async (endpoint: string, options?: RequestInit) => {
+	const generation = refreshGeneration;
+	const request = () =>
+		fetch(`${API_BASE}${endpoint}`, { ...options, credentials: "include" });
+	let response = await request();
+	if (response.status === 401) {
+		// Another request may already have refreshed while this 401 was in transit.
+		if (generation === refreshGeneration) {
 			try {
 				await refreshAuth();
-				// Retry the original request once
-				return makeRequest(false);
-			} catch {
-				// Refresh failed, clear local data and redirect
-				localStorage.removeItem("user");
-				window.location.href = "/auth/signin";
-				throw new Error("Authentication failed");
+			} catch (error) {
+				if (error instanceof RefreshRejected)
+					window.location.href = "/auth/signin";
+				throw error;
 			}
 		}
+		response = await request();
+	}
+	if (!response.ok) throw new Error(`API Error: ${response.status}`);
+	return response;
+};
 
-		if (!response.ok) {
-			throw new Error(`API Error: ${response.status}`);
-		}
-
-		// Handle 204 No Content responses (e.g., successful DELETE)
-		if (response.status === 204) {
-			return;
-		}
-
-		return response.json() as Promise<T>;
-	};
-
-	return makeRequest() as Promise<T>;
+const api = async <T>(endpoint: string, options?: RequestInit): Promise<T> => {
+	const response = await authenticatedFetch(endpoint, {
+		headers: { "Content-Type": "application/json" },
+		...options,
+	});
+	return response.status === 204 ? (undefined as T) : response.json();
 };
 
 /**
@@ -163,7 +154,7 @@ const api = async <T>(endpoint: string, options?: RequestInit): Promise<T> => {
  * @returns Parsed user object
  * @throws Error if user data is missing or invalid
  */
-const getCurrentUser = () => {
+const getCurrentUser = (): User => {
 	const userData = localStorage.getItem("user");
 	if (!userData) throw new Error("No user data");
 	try {
@@ -175,8 +166,13 @@ const getCurrentUser = () => {
 
 // API endpoints for different resources
 
-/** Get a random stoic quote */
-export const getQuote = (): Promise<Quote> => api("/quote");
+/** The block page is public; quote failures must not trigger an auth redirect. */
+export const getQuote = async (): Promise<Quote> => {
+	const response = await fetch(`${API_BASE}/quote`);
+	if (!response.ok)
+		throw new Error(`Failed to fetch quote: ${response.status}`);
+	return response.json();
+};
 
 /** Get all devices for the current user - returns DeviceDTO with schedule counts */
 export const getDevices = (): Promise<Device[]> => {
@@ -191,9 +187,11 @@ export const getLists = (): Promise<List[]> => {
 };
 
 /** Get all schedules for the current user - returns ScheduleDTO with device, domain, and list counts */
-export const getSchedules = (): Promise<Schedule[]> => {
+export const getSchedules = (effectiveOnly = false): Promise<Schedule[]> => {
 	const user = getCurrentUser();
-	return api(`/users/${user.id}/schedules`);
+	return api(
+		`/users/${user.id}/schedules${effectiveOnly ? "?effective=true" : ""}`,
+	);
 };
 
 /** Create a new device for the current user */
@@ -207,7 +205,7 @@ export const createDevice = (name: string, os: string): Promise<Device> => {
 
 /** Update a device by ID */
 export const updateDevice = (
-	id: string,
+	id: number,
 	name: string,
 	os: string,
 ): Promise<Device> =>
@@ -217,7 +215,7 @@ export const updateDevice = (
 	});
 
 /** Delete a device by ID */
-export const deleteDevice = (id: string): Promise<void> =>
+export const deleteDevice = (id: number): Promise<void> =>
 	api(`/devices/${id}`, { method: "DELETE" });
 
 /** Update a blocklist by ID */
@@ -253,7 +251,7 @@ export const updateSchedule = (
 		sunday: boolean;
 	},
 	listIds: number[],
-	deviceIds: string[],
+	deviceIds: number[],
 ): Promise<Schedule> =>
 	api(`/schedules/${id}`, {
 		method: "PATCH",
@@ -300,7 +298,7 @@ export const createSchedule = (
 		sunday: boolean;
 	},
 	listIds: number[],
-	deviceIds: string[],
+	deviceIds: number[],
 ): Promise<Schedule> => {
 	const user = getCurrentUser();
 	return api("/schedules", {
@@ -321,17 +319,17 @@ export const createSchedule = (
 /** Get query statistics for the current user - returns total and blocked query counts over time */
 export const getQueryStats = (
 	range: "24h" | "7d" | "30d" = "24h",
-	deviceId?: string,
+	deviceId?: number,
 ): Promise<QueryStats> => {
 	const user = getCurrentUser();
 	const params = new URLSearchParams({ range });
-	if (deviceId) params.set("deviceId", deviceId);
+	if (deviceId) params.set("deviceId", String(deviceId));
 	return api(`/users/${user.id}/stats/queries?${params}`);
 };
 
 export const getQueryLogs = (options: {
 	range: "1h" | "24h" | "7d" | "30d";
-	deviceId?: string;
+	deviceId?: number;
 	limit?: number;
 	offset?: number;
 }): Promise<QueryLogPage> => {
@@ -341,26 +339,32 @@ export const getQueryLogs = (options: {
 		limit: String(options.limit ?? 8),
 		offset: String(options.offset ?? 0),
 	});
-	if (options.deviceId) params.set("deviceId", options.deviceId);
+	if (options.deviceId) params.set("deviceId", String(options.deviceId));
 	return api(`/users/${user.id}/logs?${params}`);
 };
 
 export const exportQueryLogs = async (
-	deviceIds: string[],
+	deviceIds: number[],
 	range: "1h" | "24h" | "7d" | "30d",
 ) => {
 	const user = getCurrentUser();
 	const params = new URLSearchParams({ range });
 	if (deviceIds.length > 0) params.set("deviceIds", deviceIds.join(","));
-	const response = await fetch(
-		`${API_BASE}/users/${user.id}/logs/export?${params}`,
-		{ credentials: "include" },
+	return download(
+		`/users/${user.id}/logs/export?${params}`,
+		`query_log_${user.id}.csv`,
 	);
-	if (!response.ok) throw new Error(`API Error: ${response.status}`);
+};
+
+export const downloadMobileConfig = (deviceId: number) =>
+	download(`/devices/${deviceId}/config`, "blkhole.mobileconfig");
+
+const download = async (endpoint: string, filename: string) => {
+	const response = await authenticatedFetch(endpoint);
 	const blobUrl = URL.createObjectURL(await response.blob());
 	const link = document.createElement("a");
 	link.href = blobUrl;
-	link.download = `query_log_${user.id}.csv`;
+	link.download = filename;
 	link.click();
 	URL.revokeObjectURL(blobUrl);
 };
@@ -376,12 +380,10 @@ export const getSettings = (): Promise<Settings> => {
 /** Update the current user's email address. */
 export const updateEmail = async (email: string): Promise<User> => {
 	const user = getCurrentUser();
-	const updated = await api<User>(`/users/${user.id}`, {
+	return api(`/users/${user.id}`, {
 		method: "PATCH",
 		body: JSON.stringify({ email }),
 	});
-	localStorage.setItem("user", JSON.stringify(updated));
-	return updated;
 };
 
 /** Persist and immediately apply editable server settings. */

@@ -17,6 +17,8 @@ function Step(props: ParentProps) {
 
 interface Props extends ParentProps {
 	title: string;
+	emptyMessage: string;
+	error?: string;
 	open: boolean;
 	onClose: () => void;
 	onConfirm: () => void;
@@ -46,19 +48,12 @@ function MultiStepModal(props: Props) {
 	const isFirst = () => step() === 0;
 	const isLast = () => step() === steps().length - 1;
 
-	const handleNext = async () => {
-		const result = await props.onBeforeNext?.(step());
-		if (result === false) return;
-		setStep((s) => s + 1);
-	};
-
 	const handleSubmit = async (e: Event) => {
 		e.preventDefault();
-		if (isLast()) {
-			props.onConfirm();
-		} else {
-			await handleNext();
-		}
+		if (!steps().length || (await props.onBeforeNext?.(step())) === false)
+			return;
+		if (isLast()) props.onConfirm();
+		else setStep((s) => s + 1);
 	};
 
 	return (
@@ -84,11 +79,20 @@ function MultiStepModal(props: Props) {
 						<XMark />
 					</ActionButton>
 				</div>
-				<div class="p-8 overflow-y-auto">{steps()[step()]}</div>
+				<div class="p-8 overflow-y-auto">
+					{steps()[step()] ?? (
+						<p class="text-sm text-zinc-500">{props.emptyMessage}</p>
+					)}
+					<Show when={props.error}>
+						<p role="alert" class="text-xs text-red-700 mt-2">
+							{props.error}
+						</p>
+					</Show>
+				</div>
 				<div class="px-8 py-6 flex flex-row justify-end items-center gap-6 w-full flex-shrink-0">
 					<Show when={isFirst()}>
 						<ButtonGhost onclick={props.onClose} type="button">
-							CANCEL
+							{steps().length ? "CANCEL" : "CLOSE"}
 						</ButtonGhost>
 					</Show>
 					<Show when={!isFirst()}>
@@ -96,11 +100,10 @@ function MultiStepModal(props: Props) {
 							BACK
 						</ButtonGhost>
 					</Show>
-					<Show when={!isLast()}>
-						<ButtonSolid type="submit">NEXT</ButtonSolid>
-					</Show>
-					<Show when={isLast()}>
-						<ButtonSolid type="submit">CONFIRM</ButtonSolid>
+					<Show when={steps().length > 0}>
+						<ButtonSolid type="submit">
+							{isLast() ? "CONFIRM" : "NEXT"}
+						</ButtonSolid>
 					</Show>
 				</div>
 			</form>

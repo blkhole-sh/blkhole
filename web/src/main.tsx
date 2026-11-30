@@ -1,5 +1,5 @@
 import { Route, Router } from "@solidjs/router";
-import { lazy, Suspense } from "solid-js";
+import { ErrorBoundary, lazy, Suspense } from "solid-js";
 import { render } from "solid-js/web";
 import "virtual:uno.css";
 import "./app.css";
@@ -29,19 +29,40 @@ if (!(root instanceof HTMLElement)) {
 render(
 	() => (
 		<AuthProvider>
-			<Router>
-				<Suspense>
-					<Route path="/auth/signin" component={SignIn} />
-					<Route path="/auth/signup" component={SignUp} />
-					<Route path="/blocked" component={Blocked} />
-					<Route path="/" component={AuthLayout}>
-						<Route path="" component={Dashboard} />
-						<Route path="/devices" component={Devices} />
-						<Route path="/lists" component={Lists} />
-						<Route path="/schedules" component={Schedules} />
-						<Route path="/settings" component={Settings} />
-					</Route>
-				</Suspense>
+			<Router
+				root={(props) => (
+					<ErrorBoundary
+						fallback={(_, reset) => (
+							<div role="alert" class="p-12 text-sm">
+								<p>This page could not be loaded.</p>
+								<button type="button" class="mt-4 underline" onClick={reset}>
+									Try again
+								</button>
+							</div>
+						)}
+					>
+						<Suspense
+							fallback={
+								<p role="status" class="p-12 text-sm text-zinc-500">
+									Loading…
+								</p>
+							}
+						>
+							{props.children}
+						</Suspense>
+					</ErrorBoundary>
+				)}
+			>
+				<Route path="/auth/signin" component={SignIn} />
+				<Route path="/auth/signup" component={SignUp} />
+				<Route path="/blocked" component={Blocked} />
+				<Route path="/" component={AuthLayout}>
+					<Route path="" component={Dashboard} />
+					<Route path="/devices" component={Devices} />
+					<Route path="/lists" component={Lists} />
+					<Route path="/schedules" component={Schedules} />
+					<Route path="/settings" component={Settings} />
+				</Route>
 			</Router>
 		</AuthProvider>
 	),

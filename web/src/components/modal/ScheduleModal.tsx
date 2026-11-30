@@ -12,7 +12,7 @@ import {
 	updateSchedule,
 } from "~/lib/api";
 import type { Schedule } from "~/lib/model";
-import { required } from "~/lib/validate";
+import { required, scheduleTime } from "~/lib/validate";
 import CheckboxInput from "../form/CheckboxInput";
 import DaysInput, { type Days } from "../form/DaysInput";
 import TextInput from "../form/TextInput";
@@ -58,7 +58,7 @@ export default function ScheduleModal(props: Props) {
 	const [endTime, setEndTime] = createSignal("17:00");
 	const [days, setDays] = createSignal<Days>({ ...DEFAULT_DAYS });
 	const [listIds, setListIds] = createSignal<number[]>([]);
-	const [deviceIds, setDeviceIds] = createSignal<string[]>([]);
+	const [deviceIds, setDeviceIds] = createSignal<number[]>([]);
 	const [step1Submitted, setStep1Submitted] = createSignal(false);
 	const [daysError, setDaysError] = createSignal("");
 	const [listsError, setListsError] = createSignal("");
@@ -111,7 +111,7 @@ export default function ScheduleModal(props: Props) {
 		});
 	};
 
-	const toggleDevice = (id: string) => {
+	const toggleDevice = (id: number) => {
 		setDeviceIds((prev) => {
 			const next = prev.includes(id)
 				? prev.filter((d) => d !== id)
@@ -137,12 +137,17 @@ export default function ScheduleModal(props: Props) {
 	};
 
 	const handleBeforeNext = (step: number) => {
-		if (step === 0) {
+		if (step === 0 && !props.schedule?.isDefault) {
 			setStep1Submitted(true);
 			const noDays = !Object.values(days()).some(Boolean);
 			if (noDays) setDaysError("Select at least one day");
 			else setDaysError("");
-			return name().trim() !== "" && !noDays;
+			return (
+				!!name().trim() &&
+				!noDays &&
+				!scheduleTime(startTime()) &&
+				!scheduleTime(endTime())
+			);
 		}
 		return true;
 	};
@@ -194,6 +199,8 @@ export default function ScheduleModal(props: Props) {
 			onClose={handleClose}
 			onConfirm={handleSubmit}
 			onBeforeNext={handleBeforeNext}
+			emptyMessage="Add a blocklist or device before editing the default schedule."
+			error={error()}
 		>
 			{!props.schedule?.isDefault && (
 				<MultiStepModal.Step>
@@ -219,12 +226,16 @@ export default function ScheduleModal(props: Props) {
 							<TimeInput
 								class="flex-1"
 								label="TIME START"
+								validate={scheduleTime}
+								showError={step1Submitted()}
 								value={startTime()}
 								onInput={(e) => setStartTime(e.currentTarget.value)}
 							/>
 							<TimeInput
 								class="flex-1"
 								label="TIME END"
+								validate={scheduleTime}
+								showError={step1Submitted()}
 								value={endTime()}
 								onInput={(e) => setEndTime(e.currentTarget.value)}
 							/>
@@ -277,7 +288,6 @@ export default function ScheduleModal(props: Props) {
 						{devicesError() && (
 							<p class="text-xs text-red-700 mt-2">{devicesError()}</p>
 						)}
-						{error() && <p class="text-xs text-red-700 mt-2">{error()}</p>}
 					</div>
 				</MultiStepModal.Step>
 			)}

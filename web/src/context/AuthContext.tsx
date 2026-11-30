@@ -41,7 +41,7 @@ const loadUser = (): User | null => {
 	}
 };
 
-export default function AuthProvider(props: ParentProps) {
+export function createAuthStore(): AuthStore {
 	const [user, setUser] = createSignal<User | null>(loadUser());
 
 	const login = async (email: string, password: string) => {
@@ -55,18 +55,19 @@ export default function AuthProvider(props: ParentProps) {
 	};
 
 	const logout = async () => {
-		await apiLogout();
+		localStorage.removeItem("user");
 		setUser(null);
+		await apiLogout();
 	};
 
 	const checkAuth = async () => {
 		try {
 			const { user: userData } = await refreshAuth();
 			setUser(userData);
-		} catch {
-			// Not authenticated or refresh failed
+		} catch (err) {
+			// refreshAuth clears the cached user only when the server rejects the session.
+			if (localStorage.getItem("user")) throw err;
 			setUser(null);
-			localStorage.removeItem("user");
 		}
 	};
 
@@ -76,7 +77,7 @@ export default function AuthProvider(props: ParentProps) {
 		setUser(updated);
 	};
 
-	const store: AuthStore = {
+	return {
 		user,
 		login,
 		register,
@@ -85,7 +86,10 @@ export default function AuthProvider(props: ParentProps) {
 		checkAuth,
 		updateUser,
 	};
+}
 
+export default function AuthProvider(props: ParentProps) {
+	const store = createAuthStore();
 	return (
 		<AuthContext.Provider value={store}>{props.children}</AuthContext.Provider>
 	);

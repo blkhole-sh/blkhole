@@ -1,6 +1,6 @@
 // Define User interface - now uses DTO format with counts
 export interface User {
-	id: string;
+	id: number;
 	name: string;
 	email: string;
 	devices: number;
@@ -10,11 +10,11 @@ export interface User {
 
 // Define Device interface - now uses DTO format with schedule IDs and names
 export interface Device {
-	id: string;
+	id: number;
 	hash: string; // Keep hash for mobile config URLs
 	name: string;
 	os: string;
-	userId: string;
+	userId: number;
 	scheduleIds: number[];
 	scheduleNames: string[];
 	lastQueryAt?: string;
@@ -34,7 +34,7 @@ export interface List {
 	name: string;
 	description: string;
 	source: string;
-	userId: string;
+	userId: number;
 	isDefault: boolean;
 	rules: number; // Count of rules in this list
 	schedules: number; // Count of schedules using this list
@@ -48,8 +48,9 @@ export interface Schedule {
 	endTime: string; // Backend sends as string, not Date
 	active: boolean;
 	isDefault: boolean;
-	userId: string;
-	deviceIds: string[];
+	userId: number;
+	deviceIds: number[];
+	ruleIds: number[];
 	deviceNames: string[];
 	listIds: number[];
 	listNames: string[];
