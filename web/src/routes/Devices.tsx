@@ -30,13 +30,13 @@ export default function Devices() {
 	};
 
 	return (
-		<div class="h-screen flex flex-col overflow-hidden">
+		<div class="min-w-0 flex flex-col md:h-dvh md:overflow-hidden">
 			<PageShell
 				title="Devices"
 				description="Devices caught in your gravitational field."
 				cta="ADD DEVICE"
 				onCTA={handleAdd}
-				contentClass="p-12 overflow-y-auto"
+				contentClass="p-4 sm:p-6 lg:p-12 md:overflow-y-auto"
 			>
 				<Show
 					when={(devices()?.length ?? 0) > 0}
@@ -49,7 +49,7 @@ export default function Devices() {
 						</Show>
 					}
 				>
-					<div class="grid grid-cols-[max-content_6rem_minmax(0,1fr)_12rem] gap-x-8 divide-y divide-zinc-200">
+					<div class="divide-y divide-zinc-200 xl:grid xl:grid-cols-[fit-content(30%)_6rem_minmax(0,1fr)_12rem] xl:gap-x-8">
 						<For each={devices()}>
 							{(device, index) => (
 								<DeviceTile

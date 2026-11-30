@@ -30,13 +30,13 @@ export default function Lists() {
 	};
 
 	return (
-		<div class="h-screen flex flex-col overflow-hidden">
+		<div class="min-w-0 flex flex-col md:h-dvh md:overflow-hidden">
 			<PageShell
 				title="Blocklists"
 				description="Domains that get pulled into the void."
 				cta="CREATE BLOCKLIST"
 				onCTA={handleCreate}
-				contentClass="p-12 overflow-y-auto"
+				contentClass="p-4 sm:p-6 lg:p-12 md:overflow-y-auto"
 			>
 				<Show
 					when={(lists()?.length ?? 0) > 0}

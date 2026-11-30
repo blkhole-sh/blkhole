@@ -107,7 +107,7 @@ export default function Settings() {
 			onCTA={handleSave}
 		>
 			<div class="flex flex-col flex-1 min-h-0">
-				<div class="grid grid-cols-1 lg:grid-cols-2 gap-12 max-w-6xl">
+				<div class="grid grid-cols-1 lg:grid-cols-2 gap-8 lg:gap-12 max-w-6xl">
 					<AccountSettings
 						email={email()}
 						onEmailInput={setEmail}
@@ -131,7 +131,7 @@ export default function Settings() {
 						/>
 					</Show>
 				</div>
-				<div class="mt-auto -mb-4 pt-8 flex flex-row justify-between border-t border-zinc-200 text-sm tracking-wider text-zinc-400">
+				<div class="mt-8 sm:mt-auto sm:-mb-4 pt-4 sm:pt-8 flex flex-wrap gap-2 justify-between border-t border-zinc-200 text-sm tracking-wider text-zinc-400">
 					<span>{version ? `VERSION ${version}` : ""}</span>
 					<span>{revision}</span>
 				</div>

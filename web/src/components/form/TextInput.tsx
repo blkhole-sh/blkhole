@@ -26,7 +26,7 @@ export default function TextInput(props: Props) {
 	const isError = () => !!activeError();
 
 	return (
-		<div class="flex flex-col gap-1">
+		<div class="min-w-0 flex flex-col gap-1">
 			<label
 				for={props.label}
 				class="font-medium text-zinc-500 text-sm tracking-wider"
@@ -44,8 +44,8 @@ export default function TextInput(props: Props) {
 							placeholder={props.placeholder ?? ""}
 							value={props.value}
 							onInput={props.onInput}
-							class="w-full py-2 text-sm leading-snug tracking-wider outline-none"
-							classList={{ "pr-8": props.type === "password" }}
+							class="w-full py-2 text-base sm:text-sm leading-snug tracking-wider outline-none"
+							classList={{ "pr-12 sm:pr-8": props.type === "password" }}
 						/>
 					}
 				>
@@ -55,14 +55,14 @@ export default function TextInput(props: Props) {
 						placeholder={props.placeholder ?? ""}
 						value={props.value}
 						onInput={props.onInput}
-						class="w-full py-2 text-sm leading-snug tracking-wider outline-none pr-8"
+						class="w-full py-2 text-base sm:text-sm leading-snug tracking-wider outline-none pr-12 sm:pr-8"
 					/>
 				</Show>
 				<Show when={props.type === "password"}>
 					<button
 						type="button"
 						onclick={() => setShowPassword((v) => !v)}
-						class="absolute right-1 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 cursor-pointer"
+						class="absolute right-0 sm:right-1 max-sm:size-11 grid place-items-center top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 cursor-pointer"
 						aria-label={showPassword() ? "Hide password" : "Show password"}
 					>
 						<Show when={showPassword()} fallback={<Eye class="size-5" />}>

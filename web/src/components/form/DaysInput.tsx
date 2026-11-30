@@ -30,13 +30,15 @@ export default function DaysInput(props: Props) {
 			<p class="font-medium text-zinc-500 text-sm tracking-wider">
 				{props.label}
 			</p>
-			<div class="flex flex-row gap-4">
+			<div class="grid grid-cols-7 gap-1 sm:flex sm:gap-4">
 				<For each={DAYS}>
 					{(day) => (
 						<button
 							type="button"
 							onclick={() => toggle(day.key)}
-							class="text-sm tracking-wider cursor-pointer"
+							aria-label={day.key}
+							aria-pressed={props.value[day.key]}
+							class="max-sm:min-h-11 text-sm tracking-wider cursor-pointer"
 							classList={{
 								"text-black font-medium": props.value[day.key],
 								"text-zinc-400": !props.value[day.key],

@@ -60,13 +60,13 @@ function MultiStepModal(props: Props) {
 		<dialog
 			ref={ref}
 			onClose={props.onClose}
-			class="w-full max-w-lg max-h-[90vh] open:flex open:flex-col divide-y divide-zinc-100 open:fixed open:top-1/2 open:left-1/2 open:-translate-x-1/2 open:-translate-y-1/2 backdrop:bg-black/30 backdrop:backdrop-blur-sm outline-none"
+			class="fixed inset-0 m-auto w-[calc(100%-1.5rem)] max-w-lg max-h-[90dvh] backdrop:bg-black/30 backdrop:backdrop-blur-sm outline-none"
 		>
 			<form
 				onSubmit={handleSubmit}
-				class="flex flex-col divide-y divide-zinc-100 flex-1"
+				class="flex flex-col max-h-inherit overflow-y-auto overscroll-contain divide-y divide-zinc-100 [@media(max-height:24rem)]:block"
 			>
-				<div class="p-8 flex flex-row justify-between items-start flex-shrink-0">
+				<div class="p-4 sm:p-8 flex justify-between items-start gap-3 shrink-0">
 					<div class="flex flex-col gap-1">
 						<Show when={steps().length > 1}>
 							<p class="text-xs text-zinc-400 tracking-wider">
@@ -77,9 +77,10 @@ function MultiStepModal(props: Props) {
 					</div>
 					<ActionButton onclick={props.onClose} tabindex={-1} type="button">
 						<XMark />
+						<span class="sr-only">Close</span>
 					</ActionButton>
 				</div>
-				<div class="p-8 overflow-y-auto">
+				<div class="min-h-0 p-4 sm:p-8 overflow-y-auto [overflow-wrap:anywhere]">
 					{steps()[step()] ?? (
 						<p class="text-sm text-zinc-500">{props.emptyMessage}</p>
 					)}
@@ -89,7 +90,7 @@ function MultiStepModal(props: Props) {
 						</p>
 					</Show>
 				</div>
-				<div class="px-8 py-6 flex flex-row justify-end items-center gap-6 w-full flex-shrink-0">
+				<div class="px-4 py-3 sm:px-8 sm:py-6 flex flex-wrap justify-end items-center gap-2 sm:gap-6 shrink-0">
 					<Show when={isFirst()}>
 						<ButtonGhost onclick={props.onClose} type="button">
 							{steps().length ? "CANCEL" : "CLOSE"}

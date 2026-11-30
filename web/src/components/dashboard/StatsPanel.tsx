@@ -22,18 +22,22 @@ export default function StatsCards(props: Props) {
 	};
 
 	return (
-		<div class="pb-8 grid grid-cols-2 items-start gap-8">
+		<div class="sm:pb-8 grid sm:grid-cols-2 items-start gap-4 xl:gap-8">
 			<div>
 				<p class="pb-4 font-medium text-zinc-700 text-sm tracking-wider">
 					TOTAL QUERIES
 				</p>
-				<p class="font-display text-5xl">{totalQueries()}</p>
+				<p class="font-display break-all text-3xl sm:text-4xl xl:text-5xl">
+					{totalQueries()}
+				</p>
 			</div>
 			<div>
 				<p class="pb-4 font-medium text-zinc-700 text-sm tracking-wider">
 					BLOCK RATE
 				</p>
-				<p class="font-display text-5xl">{blockRate()}</p>
+				<p class="font-display text-3xl sm:text-4xl xl:text-5xl">
+					{blockRate()}
+				</p>
 			</div>
 		</div>
 	);

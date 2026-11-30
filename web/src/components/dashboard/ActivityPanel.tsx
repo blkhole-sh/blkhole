@@ -30,18 +30,18 @@ export default function ActivityPanel(props: Props) {
 					</div>
 				}
 			>
-				<div class="flex flex-col gap-1">
+				<div class="flex flex-col gap-3 sm:gap-1">
 					<For each={props.activity}>
 						{(row) => (
 							<button
 								type="button"
-								class="flex flex-row items-center gap-6 text-left cursor-pointer"
+								class="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-4 xl:gap-6 text-left cursor-pointer"
 								onclick={() => props.onSelect(String(row.deviceId))}
 							>
-								<span class="w-50 flex-shrink-0 truncate text-sm tracking-wider text-zinc-500">
+								<span class="max-w-full sm:w-1/3 sm:max-w-50 flex-shrink-0 truncate text-sm tracking-wider text-zinc-500">
 									{row.deviceName}
 								</span>
-								<span class="flex flex-1 min-w-0 flex-row gap-0.5">
+								<span class="flex sm:flex-1 min-w-0 gap-0.5">
 									<For each={row.hours}>
 										{(count) => (
 											<span
@@ -55,8 +55,8 @@ export default function ActivityPanel(props: Props) {
 							</button>
 						)}
 					</For>
-					<div class="flex flex-row items-center gap-6">
-						<span class="w-50 flex-shrink-0" />
+					<div class="flex items-center sm:gap-4 xl:gap-6">
+						<span class="hidden sm:block sm:w-1/3 sm:max-w-50 flex-shrink-0" />
 						<div class="pt-2 flex flex-1 justify-between text-xs text-zinc-400">
 							<span>00</span>
 							<span>06</span>
