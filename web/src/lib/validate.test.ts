@@ -4,6 +4,7 @@ import { domain, scheduleTime, upstreamDNS, url } from "./validate";
 describe("blocklist URL", () => {
 	it("accepts an absolute HTTPS URL", () => {
 		expect(url()(" https://example.com/ads.txt?version=1 ")).toBeUndefined();
+		expect(url()("HTTPS://example.com/feeds/@ads")).toBeUndefined();
 	});
 
 	it.each([
@@ -14,6 +15,9 @@ describe("blocklist URL", () => {
 		"http://example.com/ads.txt",
 		"https://",
 		"https://host:99999/ads.txt",
+		"https://user:password@example.com/ads.txt",
+		"https://@example.com/ads.txt",
+		"https:///example.com/ads.txt",
 		"https://broken host/ads.txt",
 		"https://example.com\nentry.test",
 	])("rejects %s", (source) => {

@@ -1,6 +1,6 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { createList, updateList } from "~/lib/api";
-import { classifyListSource } from "~/lib/listSource";
+import { classifyListSource, listPatch } from "~/lib/listSource";
 import type { List } from "~/lib/model";
 import {
 	compose,
@@ -45,18 +45,13 @@ export default function ListModal(props: Props) {
 
 	const isEditMode = () => !!props.list;
 	const title = () => (isEditMode() ? "Edit Blocklist" : "Create Blocklist");
-	const sourceValue = () => {
-		switch (sourceTab()) {
-			case "url":
-				return urlValue().trim();
-			case "file":
-				return file()?.text() ?? props.list?.source ?? "";
-			default:
-				return manualDomains().join("\n");
-		}
-	};
+	let activeSubmit: symbol | undefined;
+	onCleanup(() => {
+		activeSubmit = undefined;
+	});
 
 	const reset = () => {
+		activeSubmit = undefined;
 		setName("");
 		setUrlValue("");
 		setFile(null);
@@ -86,14 +81,14 @@ export default function ListModal(props: Props) {
 
 	// Pre-fill form when opening in edit mode
 	createEffect(() => {
-		if (props.list && props.open) {
-			setName(props.list.name);
-			const source = classifyListSource(props.list.source);
+		reset();
+		const list = props.list;
+		if (props.open && list) {
+			setName(list.name);
+			const source = classifyListSource(list.source);
 			setSourceTab(source.tab);
-			if (source.tab === "url") setUrlValue(props.list.source);
+			if (source.tab === "url") setUrlValue(list.source);
 			if (source.tab === "manual") setManualDomains(source.domains);
-		} else if (!props.open) {
-			reset();
 		}
 	});
 
@@ -103,30 +98,46 @@ export default function ListModal(props: Props) {
 	};
 
 	const handleSubmit = async () => {
+		if (!props.open || activeSubmit) return;
 		setSubmitted(true);
-		if (sourceTab() === "manual" && manualDomains().length === 0) {
-			setManualError("Add at least one domain");
-			return;
-		}
-		if (!name().trim() || (sourceTab() === "url" && validateUrl(urlValue())))
-			return;
+		const list = props.list;
+		const draftName = name();
+		if (!draftName.trim()) return;
+		const tab = sourceTab();
+		const selectedFile = file();
+		const submit = Symbol();
+		activeSubmit = submit;
 		try {
 			setError("");
-			const list = props.list;
-			const source = await sourceValue();
-			if (!source.trim()) {
-				if (file()) setError("The selected file is empty.");
-				return;
+			const source =
+				tab === "file"
+					? ((await selectedFile?.text()) ?? list?.source ?? "")
+					: tab === "url"
+						? urlValue().trim()
+						: manualDomains().join("\n");
+			if (activeSubmit !== submit) return;
+			const patch = list
+				? listPatch(list, draftName, source, tab)
+				: { name: draftName, source };
+			if (patch.source !== undefined) {
+				if (tab === "url" && validateUrl(source)) return;
+				if (!source.trim()) {
+					if (tab === "manual") setManualError("Add at least one domain");
+					if (selectedFile) setError("The selected file is empty.");
+					return;
+				}
 			}
-			if (list) {
-				await updateList(list.id, name(), list.description, source);
-			} else {
-				await createList(name(), "", source);
-			}
+			if (!list) await createList(draftName, "", source);
+			else if (patch.name !== undefined || patch.source !== undefined)
+				await updateList(list.id, patch);
+			if (activeSubmit !== submit) return;
 			reset();
 			props.onSaved();
 		} catch {
-			setError(`Failed to ${isEditMode() ? "update" : "create"} blocklist.`);
+			if (activeSubmit === submit)
+				setError(`Failed to ${list ? "update" : "create"} blocklist.`);
+		} finally {
+			if (activeSubmit === submit) activeSubmit = undefined;
 		}
 	};
 

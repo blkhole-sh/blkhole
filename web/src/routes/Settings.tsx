@@ -49,18 +49,26 @@ export default function Settings() {
 		setDNSSaveError(undefined);
 		setSaving(true);
 		try {
+			const sentEmail = email();
+			const sentDNS = upstreamDNS();
 			await Promise.all([
 				emailChanged() &&
 					!emailError() &&
-					updateEmail(email().trim())
-						.then(auth.updateUser)
+					updateEmail(sentEmail.trim())
+						.then((updated) => {
+							auth.updateUser(updated);
+							if (emailDraft() === sentEmail) setEmail(undefined);
+						})
 						.catch(() =>
 							setEmailSaveError("Unable to save email. Please try again."),
 						),
 				dnsChanged() &&
 					!upstreamDNSError() &&
-					updateSettings(upstreamDNS().trim())
-						.then((updated) => mutate(updated))
+					updateSettings(sentDNS.trim())
+						.then((updated) => {
+							mutate(updated);
+							if (dnsDraft() === sentDNS) setUpstreamDNS(undefined);
+						})
 						.catch(() =>
 							setDNSSaveError("Unable to save DNS settings. Please try again."),
 						),

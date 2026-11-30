@@ -8,7 +8,10 @@ import {
 	login as apiLogin,
 	logout as apiLogout,
 	register as apiRegister,
+	isSignedOut,
+	RefreshRejected,
 	refreshAuth,
+	SessionChanged,
 } from "~/lib/api";
 import type { User } from "~/lib/model";
 
@@ -31,6 +34,7 @@ export const useAuth = (): AuthStore => {
 };
 
 const loadUser = (): User | null => {
+	if (isSignedOut()) return null;
 	const saved = localStorage.getItem("user");
 	if (!saved) return null;
 	try {
@@ -45,30 +49,29 @@ export function createAuthStore(): AuthStore {
 	const [user, setUser] = createSignal<User | null>(loadUser());
 
 	const login = async (email: string, password: string) => {
-		const { user: userData } = await apiLogin(email, password);
-		setUser(userData);
+		await apiLogin(email, password);
+		setUser(loadUser());
 	};
 
 	const register = async (email: string, password: string) => {
-		const { user: userData } = await apiRegister(email, password);
-		setUser(userData);
+		await apiRegister(email, password);
+		setUser(loadUser());
 	};
 
-	const logout = async () => {
-		localStorage.removeItem("user");
+	const logout = () => {
+		const done = apiLogout();
 		setUser(null);
-		await apiLogout();
+		return done;
 	};
 
 	const checkAuth = async () => {
 		try {
-			const { user: userData } = await refreshAuth();
-			setUser(userData);
+			await refreshAuth();
 		} catch (err) {
-			// refreshAuth clears the cached user only when the server rejects the session.
-			if (localStorage.getItem("user")) throw err;
-			setUser(null);
+			if (err instanceof SessionChanged) return;
+			if (!(err instanceof RefreshRejected)) throw err;
 		}
+		setUser(loadUser());
 	};
 
 	const isAuthenticated = () => Boolean(user());

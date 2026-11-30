@@ -1,4 +1,4 @@
-import { useLocation, useNavigate } from "@solidjs/router";
+import { useLocation } from "@solidjs/router";
 import { For } from "solid-js";
 import { useAuth } from "~/context/AuthContext";
 import ActionButton from "../ui/ActionButton";
@@ -15,12 +15,6 @@ const routes = [
 export default function Sidebar() {
 	const auth = useAuth();
 	const location = useLocation();
-	const navigate = useNavigate();
-
-	const signOut = async () => {
-		await auth.logout();
-		navigate("/auth/signin");
-	};
 
 	return (
 		<aside class="sticky top-0 h-screen w-60 flex-shrink-0 flex flex-col border-r border-zinc-200 bg-white">
@@ -52,7 +46,7 @@ export default function Sidebar() {
 				</ul>
 			</nav>
 			<div class="mt-auto px-8 pb-8">
-				<ActionButton onclick={signOut}>SIGN OUT</ActionButton>
+				<ActionButton onclick={auth.logout}>SIGN OUT</ActionButton>
 			</div>
 		</aside>
 	);
