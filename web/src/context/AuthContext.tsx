@@ -8,7 +8,10 @@ import {
 	login as apiLogin,
 	logout as apiLogout,
 	register as apiRegister,
+	isSignedOut,
+	RefreshRejected,
 	refreshAuth,
+	SessionChanged,
 } from "~/lib/api";
 import type { User } from "~/lib/model";
 
@@ -31,6 +34,7 @@ export const useAuth = (): AuthStore => {
 };
 
 const loadUser = (): User | null => {
+	if (isSignedOut()) return null;
 	const saved = localStorage.getItem("user");
 	if (!saved) return null;
 	try {
@@ -41,33 +45,33 @@ const loadUser = (): User | null => {
 	}
 };
 
-export default function AuthProvider(props: ParentProps) {
+export function createAuthStore(): AuthStore {
 	const [user, setUser] = createSignal<User | null>(loadUser());
 
 	const login = async (email: string, password: string) => {
-		const { user: userData } = await apiLogin(email, password);
-		setUser(userData);
+		await apiLogin(email, password);
+		setUser(loadUser());
 	};
 
 	const register = async (email: string, password: string) => {
-		const { user: userData } = await apiRegister(email, password);
-		setUser(userData);
+		await apiRegister(email, password);
+		setUser(loadUser());
 	};
 
-	const logout = async () => {
-		await apiLogout();
+	const logout = () => {
+		const done = apiLogout();
 		setUser(null);
+		return done;
 	};
 
 	const checkAuth = async () => {
 		try {
-			const { user: userData } = await refreshAuth();
-			setUser(userData);
-		} catch {
-			// Not authenticated or refresh failed
-			setUser(null);
-			localStorage.removeItem("user");
+			await refreshAuth();
+		} catch (err) {
+			if (err instanceof SessionChanged) return;
+			if (!(err instanceof RefreshRejected)) throw err;
 		}
+		setUser(loadUser());
 	};
 
 	const isAuthenticated = () => Boolean(user());
@@ -76,7 +80,7 @@ export default function AuthProvider(props: ParentProps) {
 		setUser(updated);
 	};
 
-	const store: AuthStore = {
+	return {
 		user,
 		login,
 		register,
@@ -85,7 +89,10 @@ export default function AuthProvider(props: ParentProps) {
 		checkAuth,
 		updateUser,
 	};
+}
 
+export default function AuthProvider(props: ParentProps) {
+	const store = createAuthStore();
 	return (
 		<AuthContext.Provider value={store}>{props.children}</AuthContext.Provider>
 	);

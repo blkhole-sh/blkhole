@@ -1,6 +1,7 @@
-import { Show } from "solid-js";
+import { createSignal, Show } from "solid-js";
+import { downloadMobileConfig } from "~/lib/api";
 import type { Device } from "~/lib/model";
-import { configUrl, isIOS, isMacOS } from "~/lib/utils";
+import { isIOS, isMacOS } from "~/lib/utils";
 import Instructions from "./Instructions";
 
 interface Props {
@@ -8,18 +9,32 @@ interface Props {
 }
 
 export default function AppleInstructions(props: Props) {
+	const [downloadFailed, setDownloadFailed] = createSignal(false);
+	const handleDownload = async () => {
+		setDownloadFailed(false);
+		try {
+			await downloadMobileConfig(props.device.id);
+		} catch {
+			setDownloadFailed(true);
+		}
+	};
 	return (
 		<>
 			<Instructions.Title>
 				Download and install the configuration profile to enable blkhole.
 			</Instructions.Title>
-			<a
-				href={configUrl(props.device.id)}
+			<button
+				type="button"
+				onClick={handleDownload}
 				class="text-sm text-black font-medium underline tracking-wider hover:text-zinc-600"
-				download=""
 			>
 				CONFIGURATION PROFILE
-			</a>
+			</button>
+			<Show when={downloadFailed()}>
+				<p class="text-sm text-red-700" role="alert">
+					Unable to download the profile. Please try again.
+				</p>
+			</Show>
 			<Instructions>
 				<Show when={isIOS(props.device.os)}>
 					<li>Tap the downloaded .mobileconfig file</li>

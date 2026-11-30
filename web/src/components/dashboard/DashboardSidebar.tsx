@@ -17,16 +17,15 @@ export default function DashboardSidebar(props: Props) {
 	const selectedSchedules = () =>
 		(props.schedules ?? []).filter(
 			(schedule) =>
-				schedule.active &&
-				(!props.selectedDeviceId ||
-					schedule.deviceIds.some(
-						(id) => String(id) === props.selectedDeviceId,
-					)),
+				!props.selectedDeviceId ||
+				schedule.deviceIds?.some((id) => String(id) === props.selectedDeviceId),
 		);
 	const selectedLists = () => {
 		if (!props.selectedDeviceId) return [];
 		const ids = new Set(
-			selectedSchedules().flatMap((schedule) => schedule.listIds.map(String)),
+			selectedSchedules().flatMap((schedule) =>
+				(schedule.listIds ?? []).map(String),
+			),
 		);
 		return (props.lists ?? []).filter((list) => ids.has(String(list.id)));
 	};
@@ -131,7 +130,13 @@ export default function DashboardSidebar(props: Props) {
 						when={notReporting().length > 0}
 						fallback={
 							<p class="text-sm tracking-wider text-zinc-400">
-								All devices reporting
+								{!props.devices
+									? "Device status unavailable"
+									: props.devices.length === 0
+										? "No devices configured"
+										: !props.activity?.length
+											? "Device status unavailable"
+											: "All devices reporting"}
 							</p>
 						}
 					>

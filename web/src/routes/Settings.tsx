@@ -1,21 +1,32 @@
-import { createEffect, createResource, createSignal, Show } from "solid-js";
+import { createResource, createSignal } from "solid-js";
 import PageShell from "~/components/layout/PageShell";
 import DeleteAccountModal from "~/components/modal/DeleteAccountModal";
 import AccountSettings from "~/components/settings/AccountSettings";
 import DNSSettings from "~/components/settings/DNSSettings";
 import { useAuth } from "~/context/AuthContext";
 import { getSettings, updateEmail, updateSettings } from "~/lib/api";
-import { compose, required, email as validEmail } from "~/lib/validate";
+import {
+	compose,
+	required,
+	email as validEmail,
+	upstreamDNS as validUpstreamDNS,
+} from "~/lib/validate";
 
 export default function Settings() {
 	const auth = useAuth();
 	const [deleteModalOpen, setDeleteModalOpen] = createSignal(false);
-	const [email, setEmail] = createSignal(auth.user()?.email ?? "");
-	const [upstreamDNS, setUpstreamDNS] = createSignal("");
+	const [settings, { mutate }] = createResource(getSettings);
+	const [emailDraft, setEmail] = createSignal<string>();
+	const [dnsDraft, setUpstreamDNS] = createSignal<string>();
+	const email = () => emailDraft() ?? auth.user()?.email ?? "";
+	const upstreamDNS = () => dnsDraft() ?? settings()?.upstreamDns ?? "";
+	const emailChanged = () => email().trim() !== (auth.user()?.email ?? "");
+	const dnsChanged = () =>
+		upstreamDNS().trim() !== (settings()?.upstreamDns ?? "");
 	const [submitted, setSubmitted] = createSignal(false);
 	const [saving, setSaving] = createSignal(false);
-	const [saveError, setSaveError] = createSignal<string>();
-	const [settings] = createResource(getSettings);
+	const [emailSaveError, setEmailSaveError] = createSignal<string>();
+	const [dnsSaveError, setDNSSaveError] = createSignal<string>();
 	const version = __APP_VERSION__;
 	const revisionMeta = document
 		.querySelector('meta[name="blkhole-revision"]')
@@ -24,40 +35,45 @@ export default function Settings() {
 		revisionMeta && revisionMeta !== "__BLKHOLE_REVISION__"
 			? revisionMeta.toUpperCase()
 			: null;
-	const emailError = () => compose(required(), validEmail())(email().trim());
-	const upstreamDNSError = () => {
-		const value = upstreamDNS().trim();
-		if (!value) return "Required";
-		if (
-			!(
-				/^(?:\d{1,3}\.){3}\d{1,3}:\d+$/.test(value) ||
-				/^\[[0-9a-f:]+\]:\d+$/i.test(value)
-			)
-		)
-			return "Use IP:port";
-	};
-
-	createEffect(() => {
-		const value = settings()?.upstreamDns;
-		if (value) setUpstreamDNS(value);
-	});
+	const emailError = () =>
+		emailChanged() ? compose(required(), validEmail())(email()) : undefined;
+	const upstreamDNSError = () =>
+		dnsChanged()
+			? compose(required(), validUpstreamDNS)(upstreamDNS())
+			: undefined;
 
 	const handleSave = async () => {
 		if (saving()) return;
 		setSubmitted(true);
-		setSaveError(undefined);
-		if (emailError() || upstreamDNSError()) return;
-
+		setEmailSaveError(undefined);
+		setDNSSaveError(undefined);
 		setSaving(true);
 		try {
-			const [user] = await Promise.all([
-				updateEmail(email().trim()),
-				updateSettings(upstreamDNS().trim()),
+			const sentEmail = email();
+			const sentDNS = upstreamDNS();
+			await Promise.all([
+				emailChanged() &&
+					!emailError() &&
+					updateEmail(sentEmail.trim())
+						.then((updated) => {
+							auth.updateUser(updated);
+							if (emailDraft() === sentEmail) setEmail(undefined);
+						})
+						.catch(() =>
+							setEmailSaveError("Unable to save email. Please try again."),
+						),
+				dnsChanged() &&
+					!upstreamDNSError() &&
+					updateSettings(sentDNS.trim())
+						.then((updated) => {
+							mutate(updated);
+							if (dnsDraft() === sentDNS) setUpstreamDNS(undefined);
+						})
+						.catch(() =>
+							setDNSSaveError("Unable to save DNS settings. Please try again."),
+						),
 			]);
-			auth.updateUser(user);
-			setSubmitted(false);
-		} catch {
-			setSaveError("Unable to save settings. Please try again.");
+			if (!emailChanged() && !dnsChanged()) setSubmitted(false);
 		} finally {
 			setSaving(false);
 		}
@@ -75,18 +91,19 @@ export default function Settings() {
 					<AccountSettings
 						email={email()}
 						onEmailInput={setEmail}
-						emailError={submitted() ? emailError() : undefined}
+						emailError={
+							submitted() ? (emailError() ?? emailSaveError()) : undefined
+						}
 						onDelete={() => setDeleteModalOpen(true)}
 					/>
 					<DNSSettings
 						upstreamDNS={upstreamDNS()}
 						onUpstreamDNSInput={setUpstreamDNS}
-						error={submitted() ? upstreamDNSError() : undefined}
+						error={
+							submitted() ? (upstreamDNSError() ?? dnsSaveError()) : undefined
+						}
 					/>
 				</div>
-				<Show when={saveError()}>
-					<p class="pt-6 text-sm text-red-700">{saveError()}</p>
-				</Show>
 				<div class="mt-auto -mb-4 pt-8 flex flex-row justify-between border-t border-zinc-200 text-sm tracking-wider text-zinc-400">
 					<span>{version ? `VERSION ${version}` : ""}</span>
 					<span>{revision}</span>

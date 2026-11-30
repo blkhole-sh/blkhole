@@ -1,5 +1,5 @@
 import { Route, Router } from "@solidjs/router";
-import { lazy, Suspense } from "solid-js";
+import { ErrorBoundary, lazy, Show, Suspense } from "solid-js";
 import { render } from "solid-js/web";
 import "virtual:uno.css";
 import "./app.css";
@@ -17,6 +17,10 @@ const Settings = lazy(() => import("./routes/Settings"));
 // Keep layout/context eager loaded (needed immediately)
 import AuthLayout from "./components/layout/AuthLayout";
 import AuthProvider from "./context/AuthContext";
+import {
+	dnsRefreshPending,
+	setDnsRefreshPending,
+} from "./lib/dnsRefreshNotice";
 
 const root = document.getElementById("root");
 
@@ -29,19 +33,61 @@ if (!(root instanceof HTMLElement)) {
 render(
 	() => (
 		<AuthProvider>
-			<Router>
-				<Suspense>
-					<Route path="/auth/signin" component={SignIn} />
-					<Route path="/auth/signup" component={SignUp} />
-					<Route path="/blocked" component={Blocked} />
-					<Route path="/" component={AuthLayout}>
-						<Route path="" component={Dashboard} />
-						<Route path="/devices" component={Devices} />
-						<Route path="/lists" component={Lists} />
-						<Route path="/schedules" component={Schedules} />
-						<Route path="/settings" component={Settings} />
-					</Route>
-				</Suspense>
+			<div role="status">
+				<Show when={dnsRefreshPending()}>
+					<div class="fixed bottom-4 right-4 left-4 sm:left-auto z-50 max-w-lg flex items-center gap-4 border border-zinc-200 bg-white p-4 text-sm shadow">
+						<p>
+							Your change was saved. DNS refresh is pending; the server will
+							retry automatically.
+						</p>
+						<button
+							type="button"
+							class="underline"
+							onClick={() => setDnsRefreshPending(false)}
+						>
+							Dismiss
+						</button>
+					</div>
+				</Show>
+			</div>
+			<Router
+				root={(props) => (
+					<ErrorBoundary
+						fallback={() => (
+							<div role="alert" class="p-12 text-sm">
+								<p>This page could not be loaded.</p>
+								<button
+									type="button"
+									class="mt-4 underline"
+									onClick={() => window.location.reload()}
+								>
+									Try again
+								</button>
+							</div>
+						)}
+					>
+						<Suspense
+							fallback={
+								<p role="status" class="p-12 text-sm text-zinc-500">
+									Loading…
+								</p>
+							}
+						>
+							{props.children}
+						</Suspense>
+					</ErrorBoundary>
+				)}
+			>
+				<Route path="/auth/signin" component={SignIn} />
+				<Route path="/auth/signup" component={SignUp} />
+				<Route path="/blocked" component={Blocked} />
+				<Route path="/" component={AuthLayout}>
+					<Route path="" component={Dashboard} />
+					<Route path="/devices" component={Devices} />
+					<Route path="/lists" component={Lists} />
+					<Route path="/schedules" component={Schedules} />
+					<Route path="/settings" component={Settings} />
+				</Route>
 			</Router>
 		</AuthProvider>
 	),

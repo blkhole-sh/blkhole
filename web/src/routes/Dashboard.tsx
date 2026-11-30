@@ -1,11 +1,14 @@
 import {
-	createEffect,
+	batch,
+	createMemo,
 	createResource,
 	createSignal,
 	For,
 	onCleanup,
 	onMount,
+	type ResourceReturn,
 	Show,
+	untrack,
 } from "solid-js";
 import ActivityPanel from "~/components/dashboard/ActivityPanel";
 import DashboardSidebar from "~/components/dashboard/DashboardSidebar";
@@ -27,43 +30,87 @@ import {
 type TimeRange = "24h" | "7d" | "30d";
 const LOG_PAGE_SIZE = 8;
 
+// Keep the last successful response mounted only for the filters it belongs to.
+function panelData<T>(
+	[resource, { refetch }]: ResourceReturn<T>,
+	key = () => "",
+) {
+	const snapshot = createMemo<{ key: string; data: T } | undefined>(
+		(previous) =>
+			resource.state === "ready"
+				? { key: untrack(key), data: resource.latest }
+				: previous,
+	);
+	return {
+		data: () => {
+			const last = snapshot();
+			return last?.key === key() ? last.data : undefined;
+		},
+		failed: () => !!resource.error,
+		retry: () => {
+			if (resource.error) void refetch();
+		},
+	};
+}
+
 export default function Dashboard() {
-	const [tick, setTick] = createSignal(0);
+	const [tick, setTick] = createSignal(Date.now());
 	const [range, setRange] = createSignal<TimeRange>("24h");
 	const [deviceId, setDeviceId] = createSignal("");
 	const [logPage, setLogPage] = createSignal(0);
 	const [exportOpen, setExportOpen] = createSignal(false);
-	const [stats] = createResource(
-		() => ({ tick: tick(), range: range(), deviceId: deviceId() }),
-		(source) => getQueryStats(source.range, source.deviceId || undefined),
+	const statsKey = () => `${range()}:${deviceId()}`;
+	const stats = panelData(
+		createResource(
+			() => ({ tick: tick(), range: range(), deviceId: deviceId() }),
+			(source) =>
+				getQueryStats(
+					source.range,
+					source.deviceId ? Number(source.deviceId) : undefined,
+				),
+		),
+		statsKey,
 	);
-	const [schedules] = createResource(getSchedules);
-	const [devices] = createResource(getDevices);
-	const [lists] = createResource(getLists);
-	const [logs] = createResource(
-		() => ({
-			tick: tick(),
-			range: range(),
-			deviceId: deviceId(),
-			page: logPage(),
-		}),
-		(source) =>
-			getQueryLogs({
-				range: source.range,
-				...(source.deviceId ? { deviceId: source.deviceId } : {}),
-				limit: LOG_PAGE_SIZE,
-				offset: source.page * LOG_PAGE_SIZE,
+	const schedules = panelData(
+		createResource(
+			() => Math.floor(tick() / 300_000),
+			() => getSchedules(true),
+		),
+	);
+	const devices = panelData(createResource(getDevices));
+	const lists = panelData(createResource(getLists));
+	const logs = panelData(
+		createResource(
+			() => ({
+				tick: tick(),
+				range: range(),
+				deviceId: deviceId(),
+				page: logPage(),
 			}),
+			(source) =>
+				getQueryLogs({
+					range: source.range,
+					...(source.deviceId ? { deviceId: Number(source.deviceId) } : {}),
+					limit: LOG_PAGE_SIZE,
+					offset: source.page * LOG_PAGE_SIZE,
+				}),
+		),
+		() => `${statsKey()}:${logPage()}`,
 	);
-
-	createEffect(() => {
-		range();
-		deviceId();
-		setLogPage(0);
-	});
+	const panels = [stats, logs, schedules, devices, lists];
+	const selectDevice = (id: string) =>
+		batch(() => {
+			setLogPage(0);
+			setDeviceId(id);
+		});
+	const selectRange = (value: TimeRange) =>
+		batch(() => {
+			setLogPage(0);
+			setRange(value);
+		});
 
 	onMount(() => {
-		const id = setInterval(() => setTick((t) => t + 1), 10_000);
+		const id = setInterval(() => setTick(Date.now()), 10_000);
 		onCleanup(() => clearInterval(id));
 	});
 
@@ -91,7 +138,8 @@ export default function Dashboard() {
 						<div class="relative flex flex-shrink-0 items-center gap-1 text-sm font-medium tracking-wider text-zinc-700 hover:text-black">
 							<span aria-hidden="true" class="whitespace-nowrap">
 								{deviceId()
-									? devices()
+									? devices
+											.data()
 											?.find((device) => String(device.id) === deviceId())
 											?.name.toUpperCase()
 									: "ALL DEVICES"}
@@ -100,11 +148,11 @@ export default function Dashboard() {
 							<select
 								aria-label="Device"
 								value={deviceId()}
-								onChange={(event) => setDeviceId(event.currentTarget.value)}
+								onChange={(event) => selectDevice(event.currentTarget.value)}
 								class="absolute inset-0 size-full opacity-0 cursor-pointer"
 							>
 								<option value="">ALL DEVICES</option>
-								<For each={devices()}>
+								<For each={devices.data()}>
 									{(device) => (
 										<option value={String(device.id)}>
 											{device.name.toUpperCase()}
@@ -126,7 +174,7 @@ export default function Dashboard() {
 								aria-label="Range"
 								value={range()}
 								onChange={(event) =>
-									setRange(event.currentTarget.value as TimeRange)
+									selectRange(event.currentTarget.value as TimeRange)
 								}
 								class="absolute inset-0 size-full opacity-0 cursor-pointer"
 							>
@@ -138,26 +186,40 @@ export default function Dashboard() {
 					</div>
 				}
 			>
+				<Show when={panels.some((panel) => panel.failed())}>
+					<p role="alert" class="px-12 py-3 text-sm text-red-700">
+						Some dashboard data could not be loaded.{" "}
+						<button
+							type="button"
+							class="underline"
+							onClick={() => {
+								for (const panel of panels) panel.retry();
+							}}
+						>
+							Try again
+						</button>
+					</p>
+				</Show>
 				<div class="flex flex-1 flex-row items-stretch min-h-0 overflow-hidden">
 					<div class="p-12 min-h-0 flex flex-col flex-1 min-w-0 overflow-y-auto">
 						<div class="pb-8 border-b border-zinc-200">
-							<StatsPanel stats={stats()} />
+							<StatsPanel stats={stats.data()} />
 						</div>
 						<div class="h-96 flex-shrink-0">
-							<QueriesPanel stats={stats()} range={range()} />
+							<QueriesPanel stats={stats.data()} range={range()} />
 						</div>
 						<Show when={!deviceId()}>
 							<ActivityPanel
-								activity={stats()?.activity}
-								onSelect={setDeviceId}
+								activity={stats.data()?.activity}
+								onSelect={selectDevice}
 							/>
 						</Show>
 						<DomainsPanel
-							domains={stats()?.domains}
+							domains={stats.data()?.domains}
 							showVerdict={!!deviceId()}
 						/>
 						<QueryLogPanel
-							logs={logs()}
+							logs={logs.data()}
 							page={logPage()}
 							pageSize={LOG_PAGE_SIZE}
 							onPrevious={() => setLogPage((page) => Math.max(0, page - 1))}
@@ -167,17 +229,17 @@ export default function Dashboard() {
 					</div>
 					<div class="py-12 pr-12 flex flex-shrink-0">
 						<DashboardSidebar
-							devices={devices()}
-							activity={stats()?.activity}
-							schedules={schedules()}
-							lists={lists()}
+							devices={devices.data()}
+							activity={stats.data()?.activity}
+							schedules={schedules.data()}
+							lists={lists.data()}
 							selectedDeviceId={deviceId()}
 						/>
 					</div>
 				</div>
 				<ExportQueriesModal
 					open={exportOpen()}
-					devices={devices()}
+					devices={devices.data()}
 					onClose={() => setExportOpen(false)}
 				/>
 			</PageShell>

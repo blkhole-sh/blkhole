@@ -8,10 +8,10 @@ import { useScrollToHash } from "~/lib/hooks";
 import type { List } from "~/lib/model";
 
 export default function Lists() {
-	useScrollToHash();
 	const [modalOpen, setModalOpen] = createSignal(false);
 	const [editingList, setEditingList] = createSignal<List | null>(null);
 	const [lists, { refetch }] = createResource(getLists);
+	useScrollToHash(() => lists.state === "ready");
 
 	const handleCreate = () => {
 		setEditingList(null);

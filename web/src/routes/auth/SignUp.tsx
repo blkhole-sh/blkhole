@@ -3,7 +3,7 @@ import { createSignal, Show } from "solid-js";
 import TextInput from "~/components/form/TextInput";
 import AuthForm from "~/components/layout/AuthForm";
 import { useAuth } from "~/context/AuthContext";
-import { compose, email as isEmail, minLength, required } from "~/lib/validate";
+import { validateEmail, validateNewPassword } from "~/lib/authFields";
 
 export default function SignUp() {
 	const [email, setEmail] = createSignal("");
@@ -17,11 +17,11 @@ export default function SignUp() {
 	const handleSignUp = async (e: Event) => {
 		e.preventDefault();
 		setSubmitted(true);
-		if (!email().trim() || !password() || password().length < 12) return;
+		setError(undefined);
+		if (validateEmail(email()) || validateNewPassword(password())) return;
 
 		try {
-			setError(undefined);
-			await auth.register(email(), password());
+			await auth.register(email().trim(), password());
 			navigate("/");
 		} catch (e) {
 			setError(e instanceof Error ? e.message : "Sign up failed");
@@ -40,7 +40,7 @@ export default function SignUp() {
 				placeholder="you@example.com"
 				value={email()}
 				onInput={(e) => setEmail(e.currentTarget.value)}
-				validate={compose(required(), isEmail())}
+				validate={validateEmail}
 				showError={submitted()}
 			/>
 			<TextInput
@@ -49,7 +49,7 @@ export default function SignUp() {
 				placeholder="••••••••"
 				value={password()}
 				onInput={(e) => setPassword(e.currentTarget.value)}
-				validate={compose(required(), minLength(12))}
+				validate={validateNewPassword}
 				showError={submitted()}
 			/>
 			<Show when={error()}>

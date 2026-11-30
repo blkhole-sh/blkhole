@@ -1,4 +1,4 @@
-import { createSignal } from "solid-js";
+import { createEffect, createSignal } from "solid-js";
 import Modal from "./Modal";
 
 interface Props {
@@ -11,12 +11,21 @@ interface Props {
 export default function DeleteModal(props: Props) {
 	const [error, setError] = createSignal("");
 
+	let session = 0;
+	createEffect(() => {
+		if (!props.open) {
+			session++;
+			setError("");
+		}
+	});
+
 	const handleConfirm = async () => {
+		const startedIn = session;
 		try {
 			setError("");
 			await props.onConfirm();
 		} catch {
-			setError("Failed to delete.");
+			if (session === startedIn) setError("Failed to delete.");
 		}
 	};
 
