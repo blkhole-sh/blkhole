@@ -41,6 +41,9 @@ func TestUserRepo_Create(t *testing.T) {
 		t.Fatalf("Failed to create user: %v", err)
 	}
 
+	if user.Timezone != "UTC" {
+		t.Errorf("timezone = %q, want UTC", user.Timezone)
+	}
 	if user.ID == 0 {
 		t.Errorf("Expected user ID to be populated, got 0")
 	}
@@ -75,6 +78,7 @@ func TestUserRepo_Update(t *testing.T) {
 	// Update user
 	user.Name = "Jane Smith"
 	user.Email = "jane.smith@example.com"
+	user.Timezone = "America/New_York"
 	user.PasswordHash = "hash2"
 
 	err := repo.Update(user.ID, user)
@@ -83,12 +87,15 @@ func TestUserRepo_Update(t *testing.T) {
 	}
 
 	// Verify update
-	var name, email, pass string
-	err = db.QueryRow("SELECT name, email, password_hash FROM user WHERE id = ?", user.ID).Scan(&name, &email, &pass)
+	var name, email, pass, timezone string
+	err = db.QueryRow("SELECT name, email, password_hash, timezone FROM user WHERE id = ?", user.ID).Scan(&name, &email, &pass, &timezone)
 	if err != nil {
 		t.Fatalf("Failed to verify user update: %v", err)
 	}
 
+	if timezone != "America/New_York" {
+		t.Errorf("updated timezone = %q", timezone)
+	}
 	if name != "Jane Smith" || email != "jane.smith@example.com" || pass != "hash2" {
 		t.Errorf("User details not updated correctly. Got Name: %s, Email: %s, Pass: %s", name, email, pass)
 	}
@@ -133,6 +140,7 @@ func TestUserRepo_FindByIDAndEmail(t *testing.T) {
 
 	user := &model.User{
 		Name:         "Bob",
+		Timezone:     "Europe/Berlin",
 		Email:        "bob@example.com",
 		PasswordHash: "hash",
 	}
@@ -157,7 +165,7 @@ func TestUserRepo_FindByIDAndEmail(t *testing.T) {
 		t.Fatalf("FindByID failed: %v", err)
 	}
 
-	if foundUser.Name != user.Name || foundUser.Email != user.Email || foundUser.PasswordHash != user.PasswordHash {
+	if foundUser.Name != user.Name || foundUser.Email != user.Email || foundUser.PasswordHash != user.PasswordHash || foundUser.Timezone != user.Timezone {
 		t.Errorf("FindByID returned wrong user data")
 	}
 
@@ -177,8 +185,8 @@ func TestUserRepo_FindByIDAndEmail(t *testing.T) {
 		t.Fatalf("FindByEmail failed: %v", err)
 	}
 
-	if foundUserByEmail.ID != user.ID {
-		t.Errorf("FindByEmail returned wrong user ID")
+	if foundUserByEmail.ID != user.ID || foundUserByEmail.Timezone != user.Timezone {
+		t.Errorf("FindByEmail returned wrong user ID or timezone")
 	}
 
 	// Verify NotFound errors

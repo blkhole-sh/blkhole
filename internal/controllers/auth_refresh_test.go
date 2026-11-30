@@ -37,7 +37,7 @@ func TestAuthController_ExpiredRefreshCookie(t *testing.T) {
 	controller := NewAuthController(auth, nil, false)
 
 	synctest.Test(t, func(t *testing.T) {
-		login, err := auth.Register("test@example.com", "my test password")
+		login, err := auth.Register("test@example.com", "my test password", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -72,7 +72,7 @@ func TestAuthController_AccessCookieAfterPasswordChange(t *testing.T) {
 			t.Errorf("GET /api/auth/me: got %d, want %d", w.Code, want)
 		}
 	}
-	login, err := auth.Register("test@example.com", "my old password")
+	login, err := auth.Register("test@example.com", "my old password", "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -49,12 +49,13 @@ const authenticate = (
 	endpoint: "login" | "register",
 	email: string,
 	password: string,
+	timezone?: string,
 ) =>
 	changeIdentity(async (current) => {
 		const response = await fetch(`${API_BASE}/auth/${endpoint}`, {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ email, password }),
+			body: JSON.stringify({ email, password, timezone }),
 			credentials: "include",
 		});
 		if (!response.ok) throw new Error(await response.text());
@@ -67,8 +68,8 @@ const authenticate = (
 
 export const login = (email: string, password: string) =>
 	authenticate("login", email, password);
-export const register = (email: string, password: string) =>
-	authenticate("register", email, password);
+export const register = (email: string, password: string, timezone: string) =>
+	authenticate("register", email, password, timezone);
 
 export const logout = () => {
 	// HttpOnly cookies can survive a failed POST. Only a new, explicit login or
@@ -162,8 +163,8 @@ const api = async <T>(endpoint: string, options?: RequestInit): Promise<T> => {
 	if (
 		response.status === 202 &&
 		((options?.method === "PUT" && endpoint === "/lists") ||
-			(options?.method === "PATCH" && /^\/lists\/\d+$/.test(endpoint)) ||
-			(options?.method === "DELETE" && /^\/(lists|users)\/\d+$/.test(endpoint)))
+			((options?.method === "PATCH" || options?.method === "DELETE") &&
+				/^\/(lists|users)\/\d+$/.test(endpoint)))
 	) {
 		setDnsRefreshPending(true);
 	}
@@ -391,14 +392,14 @@ const download = async (endpoint: string, filename: string) => {
 /** Read the instance administrator's DNS settings with the current session. */
 export const getSettings = (): Promise<Settings> => api("/settings");
 
-/** Update the current user's email address. */
-export const updateEmail = async (email: string): Promise<User> => {
-	const user = getCurrentUser();
-	return api(`/users/${user.id}`, {
+/** Save only the account fields the current user edited. */
+export const updateAccount = (
+	changes: Partial<Pick<User, "email" | "timezone">>,
+): Promise<User> =>
+	api(`/users/${getCurrentUser().id}`, {
 		method: "PATCH",
-		body: JSON.stringify({ email }),
+		body: JSON.stringify(changes),
 	});
-};
 
 /** Persist and immediately apply editable server settings. */
 export const updateSettings = (upstreamDns: string): Promise<Settings> =>

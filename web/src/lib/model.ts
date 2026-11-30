@@ -4,6 +4,7 @@ export interface User {
 	isAdmin: boolean;
 	name: string;
 	email: string;
+	timezone: string;
 	devices: number;
 	lists: number;
 	schedules: number;

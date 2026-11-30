@@ -4,7 +4,8 @@ import DeleteAccountModal from "~/components/modal/DeleteAccountModal";
 import AccountSettings from "~/components/settings/AccountSettings";
 import DNSSettings from "~/components/settings/DNSSettings";
 import { useAuth } from "~/context/AuthContext";
-import { getSettings, updateEmail, updateSettings } from "~/lib/api";
+import { getSettings, updateAccount, updateSettings } from "~/lib/api";
+import type { User } from "~/lib/model";
 import {
 	compose,
 	required,
@@ -18,6 +19,10 @@ export default function Settings() {
 	const isAdmin = () => auth.user()?.isAdmin === true;
 	const [settings, { mutate }] = createResource(isAdmin, getSettings);
 	const [emailDraft, setEmail] = createSignal<string>();
+	const [timezoneDraft, setTimezone] = createSignal<string>();
+	const savedTimezone = () => auth.user()?.timezone || "UTC";
+	const timezone = () => timezoneDraft() ?? savedTimezone();
+	const timezoneChanged = () => timezone().trim() !== savedTimezone();
 	const [dnsDraft, setUpstreamDNS] = createSignal<string>();
 	const email = () => emailDraft() ?? auth.user()?.email ?? "";
 	const upstreamDNS = () => dnsDraft() ?? settings()?.upstreamDns ?? "";
@@ -27,6 +32,7 @@ export default function Settings() {
 	const [submitted, setSubmitted] = createSignal(false);
 	const [saving, setSaving] = createSignal(false);
 	const [emailSaveError, setEmailSaveError] = createSignal<string>();
+	const [timezoneSaveError, setTimezoneSaveError] = createSignal<string>();
 	const [dnsSaveError, setDNSSaveError] = createSignal<string>();
 	const version = __APP_VERSION__;
 	const revisionMeta = document
@@ -38,6 +44,8 @@ export default function Settings() {
 			: null;
 	const emailError = () =>
 		emailChanged() ? compose(required(), validEmail())(email()) : undefined;
+	const timezoneError = () =>
+		timezone().trim() ? undefined : "Enter an IANA timezone.";
 	const upstreamDNSError = () =>
 		dnsChanged()
 			? compose(required(), validUpstreamDNS)(upstreamDNS())
@@ -47,22 +55,32 @@ export default function Settings() {
 		if (saving()) return;
 		setSubmitted(true);
 		setEmailSaveError(undefined);
+		setTimezoneSaveError(undefined);
 		setDNSSaveError(undefined);
 		setSaving(true);
 		try {
-			const sentEmail = email();
+			const changes: Partial<Pick<User, "email" | "timezone">> = {};
+			if (emailChanged() && !emailError()) changes.email = email().trim();
+			if (timezoneChanged() && !timezoneError())
+				changes.timezone = timezone().trim();
 			const sentDNS = upstreamDNS();
 			await Promise.all([
-				emailChanged() &&
-					!emailError() &&
-					updateEmail(sentEmail.trim())
+				(changes.email || changes.timezone) &&
+					updateAccount(changes)
 						.then((updated) => {
 							auth.updateUser(updated);
-							if (emailDraft() === sentEmail) setEmail(undefined);
+							if (emailDraft()?.trim() === changes.email) setEmail(undefined);
+							if (timezoneDraft()?.trim() === changes.timezone)
+								setTimezone(undefined);
 						})
-						.catch(() =>
-							setEmailSaveError("Unable to save email. Please try again."),
-						),
+						.catch(() => {
+							if (changes.email)
+								setEmailSaveError("Unable to save email. Please try again.");
+							if (changes.timezone)
+								setTimezoneSaveError(
+									"Unable to save timezone. Check the IANA name and try again.",
+								);
+						}),
 				dnsChanged() &&
 					!upstreamDNSError() &&
 					updateSettings(sentDNS.trim())
@@ -74,7 +92,8 @@ export default function Settings() {
 							setDNSSaveError("Unable to save DNS settings. Please try again."),
 						),
 			]);
-			if (!emailChanged() && !dnsChanged()) setSubmitted(false);
+			if (!emailChanged() && !timezoneChanged() && !dnsChanged())
+				setSubmitted(false);
 		} finally {
 			setSaving(false);
 		}
@@ -94,6 +113,11 @@ export default function Settings() {
 						onEmailInput={setEmail}
 						emailError={
 							submitted() ? (emailError() ?? emailSaveError()) : undefined
+						}
+						timezone={timezone()}
+						onTimezoneInput={setTimezone}
+						timezoneError={
+							submitted() ? (timezoneError() ?? timezoneSaveError()) : undefined
 						}
 						onDelete={() => setDeleteModalOpen(true)}
 					/>

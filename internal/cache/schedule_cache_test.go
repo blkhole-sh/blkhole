@@ -1,7 +1,9 @@
 package cache
 
 import (
+	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/blkhole-sh/blkhole/internal/model"
@@ -68,7 +70,7 @@ func TestScheduleWindow_CoversSlot(t *testing.T) {
 		want   bool
 	}{
 		{"morning at 09:00", morning, 0, timeStringToSlot("09:00"), true},
-		{"morning at 10:00", morning, 0, timeStringToSlot("10:00"), true},
+		{"morning at 10:00", morning, 0, timeStringToSlot("10:00"), false},
 		{"morning at 10:05 just after end", morning, 0, timeStringToSlot("10:05"), false},
 		{"morning at 08:55 just before start", morning, 0, timeStringToSlot("08:55"), false},
 		{"morning at 11:00 same 3h-band as window", morning, 0, timeStringToSlot("11:00"), false},
@@ -79,7 +81,7 @@ func TestScheduleWindow_CoversSlot(t *testing.T) {
 		{"overnight at 23:00", overnight, 0, timeStringToSlot("23:00"), true},
 		{"Monday early before overnight starts", overnight, 0, timeStringToSlot("05:00"), false},
 		{"Tuesday overnight continuation", overnight, 1, timeStringToSlot("05:00"), true},
-		{"Tuesday inclusive end", overnight, 1, timeStringToSlot("06:00"), true},
+		{"Tuesday exclusive end", overnight, 1, timeStringToSlot("06:00"), false},
 		{"Tuesday after end", overnight, 1, timeStringToSlot("06:05"), false},
 		{"Sunday to Monday continuation", sundayNight, 0, timeStringToSlot("05:00"), true},
 		{"overnight at 12:00", overnight, 0, timeStringToSlot("12:00"), false},
@@ -260,64 +262,53 @@ func TestScheduleCache_FilterActiveSchedules(t *testing.T) {
 	}
 }
 
-func TestScheduleCache_FilterActiveSchedules_TimeOfDayPrecision(t *testing.T) {
+func TestScheduleCache_FilterByOwnerTimezone(t *testing.T) {
 	sc := NewScheduleCache()
-
-	now := time.Now()
-
-	// A one-hour window centered on the current 5-minute slot
-	start := now.Add(-30 * time.Minute)
-	end := now.Add(30 * time.Minute)
-
-	// Skip the edge case where the window would cross midnight
-	if start.Day() != end.Day() {
-		t.Skip("current time too close to midnight for this test")
-	}
-
-	current := model.Schedule{
-		ID:        1,
-		Active:    true,
-		StartTime: start.Format("15:04"),
-		EndTime:   end.Format("15:04"),
-		Monday:    true,
-		Tuesday:   true,
-		Wednesday: true,
-		Thursday:  true,
-		Friday:    true,
-		Saturday:  true,
-		Sunday:    true,
-	}
-
-	// A window in the same 3-hour band that already ended over an hour ago.
-	// With the old 8-bit day masks this was indistinguishable from an active
-	// window.
-	past := current
-	past.ID = 2
-	past.StartTime = start.Add(-90 * time.Minute).Format("15:04")
-	past.EndTime = end.Add(-90 * time.Minute).Format("15:04")
-
-	if start.Add(-90*time.Minute).Day() != start.Day() {
-		t.Skip("current time too close to midnight for this test")
-	}
-
-	sc.Load([]*model.Schedule{&current, &past}, nil, nil, nil)
-
-	active := sc.FilterActiveSchedules([]int{1, 2})
-	if len(active) != 1 || active[0] != 1 {
-		t.Errorf("FilterActiveSchedules([1, 2]) = %v; want [1]", active)
-	}
+	ny := model.Schedule{ID: 1, OwnerTimezone: "America/New_York", Active: true, Monday: true, StartTime: "09:00", EndTime: "17:00"}
+	utc := ny
+	utc.ID, utc.OwnerTimezone = 2, "UTC"
+	sc.Load([]*model.Schedule{&ny, &utc}, nil, nil, nil)
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(time.Until(time.Date(2026, time.November, 30, 21, 59, 59, 0, time.UTC))) // 16:59:59 Monday in New York
+		if got := sc.FilterActiveSchedules([]int{1, 2}); !slices.Equal(got, []int{1}) {
+			t.Fatalf("16:59:59 in New York: active IDs = %v, want [1]", got)
+		}
+		time.Sleep(time.Second)
+		if got := sc.FilterActiveSchedules([]int{1, 2}); len(got) != 0 {
+			t.Errorf("17:00:00 in New York: active IDs = %v, want none", got)
+		}
+	})
 }
 
-func TestScheduleActiveAtUsesServerWeekdayAndInclusiveSlots(t *testing.T) {
-	schedule := &model.Schedule{Active: true, Monday: true, StartTime: "08:00", EndTime: "08:05"}
-	zone := time.FixedZone("server", 10*60*60)
+func TestScheduleActiveAtLocalWallTime(t *testing.T) {
+	const ny = "America/New_York"
 	for _, tc := range []struct {
-		day, hour, minute int
-		active            bool
-	}{{30, 7, 59, false}, {30, 8, 0, true}, {30, 8, 9, true}, {30, 8, 10, false}, {29, 8, 0, false}} {
-		now := time.Date(2026, time.November, tc.day, tc.hour, tc.minute, 0, 0, zone)
-		if got := ScheduleActiveAt(schedule, now); got != tc.active {
-			t.Errorf("ScheduleActiveAt(%v) = %v, want %v", now, got, tc.active)
-		}
+		name, zone, start, end, instant string
+		day                             time.Weekday
+		want                            bool
+	}{
+		{"local Sunday before midnight", ny, "22:00", "00:00", "2026-11-30T04:59:59Z", time.Sunday, true},
+		{"local midnight end", ny, "22:00", "00:00", "2026-11-30T05:00:00Z", time.Sunday, false},
+		{"overnight belongs to local Sunday", ny, "22:00", "06:00", "2026-11-30T10:59:59Z", time.Sunday, true},
+		{"overnight does not belong to local Monday", ny, "22:00", "06:00", "2026-11-30T10:59:59Z", time.Monday, false},
+		{"overnight end", ny, "22:00", "06:00", "2026-11-30T11:00:00Z", time.Sunday, false},
+		{"equal times select the entire local day", ny, "08:00", "08:00", "2026-11-30T04:59:59Z", time.Sunday, true},
+		{"spring forward before gap", ny, "01:30", "03:00", "2026-03-08T06:59:59Z", time.Sunday, true},
+		{"spring forward jumps to end", ny, "01:30", "03:00", "2026-03-08T07:00:00Z", time.Sunday, false},
+		{"fall back first 01:30", ny, "01:30", "02:00", "2026-11-01T05:30:00Z", time.Sunday, true},
+		{"fall back second 01:30", ny, "01:30", "02:00", "2026-11-01T06:30:00Z", time.Sunday, true},
+		{"empty timezone uses UTC", "", "09:00", "17:00", "2026-11-30T23:00:00+10:00", time.Monday, true},
+		{"invalid timezone uses UTC", "Missing/Zone", "09:00", "17:00", "2026-11-30T23:00:00+10:00", time.Monday, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now, err := time.Parse(time.RFC3339, tc.instant)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := &model.Schedule{OwnerTimezone: tc.zone, Active: true, Monday: tc.day == time.Monday, Sunday: tc.day == time.Sunday, StartTime: tc.start, EndTime: tc.end}
+			if got := ScheduleActiveAt(s, now); got != tc.want {
+				t.Errorf("ScheduleActiveAt(%v) = %v, want %v", now, got, tc.want)
+			}
+		})
 	}
 }

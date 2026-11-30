@@ -58,6 +58,28 @@ for (const method of ["login", "register"] as const) {
 	});
 }
 
+for (const detected of ["Pacific/Auckland", "", "+05:00"]) {
+	it(`registers with ${detected || "an unknown timezone"}, falling back to UTC if needed`, async () => {
+		const timezone = detected === "Pacific/Auckland" ? detected : "UTC";
+		const options = Intl.DateTimeFormat().resolvedOptions();
+		using _zone = spyOn(
+			Intl.DateTimeFormat.prototype,
+			"resolvedOptions",
+		).mockReturnValue({ ...options, timeZone: detected });
+		using fetch = spyOn(http, "fetch").mockResolvedValue(
+			Response.json({ user: { ...newUser, timezone } }),
+		);
+		const auth = createAuthStore();
+		await auth.register(newUser.email, "test");
+		expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toEqual({
+			email: newUser.email,
+			password: "test",
+			timezone,
+		});
+		expect(auth.user()?.timezone).toBe(timezone);
+	});
+}
+
 it("drains an old refresh before logout without restoring its user", async () => {
 	const refresh = Promise.withResolvers<Response>();
 	const logout = Promise.withResolvers<Response>();

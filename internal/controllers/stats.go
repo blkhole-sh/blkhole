@@ -142,7 +142,11 @@ func (sc *statsController) GetQueryStats(w http.ResponseWriter, r *http.Request)
 	} else {
 		stats.Domains = domains
 	}
-	activity, activityErr := sc.queryLogs.GetHourlyActivity(deviceHashes, start, end)
+	location, err := model.LoadTimezone(user.Timezone)
+	if err != nil { // Legacy or invalid stored preference; never use the server's zone.
+		location = time.UTC
+	}
+	activity, activityErr := sc.queryLogs.GetHourlyActivity(deviceHashes, start.In(location), end)
 	lastQueries, lastQueryErr := sc.queryLogs.GetLastQueries(deviceHashes)
 	if activityErr != nil {
 		log.Printf("failed to get hourly activity: %v", activityErr)

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/blkhole-sh/blkhole/internal/middleware"
 	"github.com/blkhole-sh/blkhole/internal/model"
 	"github.com/blkhole-sh/blkhole/internal/services"
 	"github.com/go-chi/chi/v5"
@@ -26,7 +27,7 @@ func (m *mockUserAuthService) RefreshToken(refreshToken string) (*services.Login
 	return nil, nil
 }
 
-func (m *mockUserAuthService) Register(email, password string) (*services.LoginResult, error) {
+func (m *mockUserAuthService) Register(email, password, timezone string) (*services.LoginResult, error) {
 	return nil, nil
 }
 func (m *mockUserAuthService) UserFromContext(ctx context.Context) (*model.User, error) {
@@ -251,4 +252,48 @@ func assertAuthCookiesCleared(t *testing.T, w *httptest.ResponseRecorder) {
 	if !cleared["access_token"] || !cleared["refresh_token"] {
 		t.Errorf("expected both auth cookies to be cleared, got %v", w.Header().Values("Set-Cookie"))
 	}
+}
+
+func TestAccountTimezone(t *testing.T) {
+	auth, users, tokens := setupSessionTest(t)
+	registration := NewAuthController(auth, &MockListService{}, false)
+	original := checkPasswordPwned
+	checkPasswordPwned = func(string) (bool, error) { return false, nil }
+	t.Cleanup(func() { checkPasswordPwned = original })
+
+	var cookies []*http.Cookie
+	request := func(method string, handler http.Handler, body string, status int, timezone string) *http.Response {
+		t.Helper()
+		r := withParam(httptest.NewRequest(method, "/", strings.NewReader(body)), "id", "1")
+		for _, cookie := range cookies {
+			r.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != status || (timezone != "" && !strings.Contains(w.Body.String(), `"timezone":"`+timezone+`"`)) {
+			t.Fatalf("%s %s: got %d %s; want %d, timezone %q", method, body, w.Code, w.Body.String(), status, timezone)
+		}
+		return w.Result()
+	}
+	register := http.HandlerFunc(registration.Register)
+	const credentials = `{"email":"owner@example.test","password":"good-password-A"`
+	request("POST", register, credentials+`,"timezone":"Local"}`, http.StatusBadRequest, "")
+	cookies = request("POST", register, credentials+`,"timezone":"Asia/Kathmandu"}`, http.StatusOK, "Asia/Kathmandu").Cookies()
+	request("POST", register, `{"email":"default@example.test","password":"good-password-B"}`, http.StatusOK, "UTC")
+
+	authenticated := middleware.CookieAuthenticator(tokens)
+	account := NewUserController(users, &MockContentBlocker{}, auth, nil, false)
+	update := authenticated(http.HandlerFunc(account.Update))
+	request("PATCH", update, `{"timezone":"America/New_York"}`, http.StatusOK, "America/New_York")
+	request("PATCH", update, `{"name":"renamed"}`, http.StatusOK, "America/New_York")
+	request("PATCH", update, `{"timezone":"Invalid/Timezone"}`, http.StatusBadRequest, "")
+	request("PATCH", update, `{"timezone":""}`, http.StatusBadRequest, "")
+	request("GET", authenticated(http.HandlerFunc(registration.GetCurrentUser)), "", http.StatusOK, "America/New_York")
+
+	// DNS refresh is needed only for changed timezones; even on pending publication the change is durable.
+	account = NewUserController(users, &failingReloadBlocker{}, auth, nil, false)
+	update = authenticated(http.HandlerFunc(account.Update))
+	request("PATCH", update, `{"timezone":"America/New_York"}`, http.StatusOK, "America/New_York")
+	request("PATCH", update, `{"timezone":"Europe/Berlin"}`, http.StatusAccepted, "Europe/Berlin")
+	request("GET", authenticated(http.HandlerFunc(account.FindByID)), "", http.StatusOK, "Europe/Berlin")
 }

@@ -48,25 +48,36 @@ func NewUserRepo(db *sql.DB) UserRepo {
 
 // Create stores a new user into the database
 func (ur *userRepo) Create(u *model.User) error {
+	loc, err := model.LoadTimezone(u.Timezone)
+	if err != nil {
+		return err
+	}
 	// The insert and its watermark trigger run in one SQLite write transaction.
-	const query = `INSERT INTO user (id, name, email, password_hash)
-		SELECT last_id + 1, ?, ?, ? FROM user_id_watermark WHERE singleton = 1
+	const query = `INSERT INTO user (id, name, email, password_hash, timezone)
+		SELECT last_id + 1, ?, ?, ?, ? FROM user_id_watermark WHERE singleton = 1
 		RETURNING id`
 	email := NormalizeEmail(u.Email)
-	if err := ur.db.QueryRowContext(ur.ctx, query, u.Name, email, u.PasswordHash).Scan(&u.ID); err != nil {
+	if err := ur.db.QueryRowContext(ur.ctx, query, u.Name, email, u.PasswordHash, loc.String()).Scan(&u.ID); err != nil {
 		return userWriteError(err)
 	}
 	u.Email = email
+	u.Timezone = loc.String()
 
 	return nil
 }
 
 // Update modifies an existing user with given id in the database
 func (ur *userRepo) Update(id int, u *model.User) error {
-	// A profile-only update must not overwrite a concurrently changed password.
-	query := "UPDATE user SET name=?, email=?, password_hash=COALESCE(NULLIF(?, ''), password_hash) WHERE id=?"
+	if u.Timezone != "" {
+		if _, err := model.LoadTimezone(u.Timezone); err != nil {
+			return err
+		}
+	}
+	// An unrelated profile update must not overwrite a concurrently changed password or timezone.
+	query := `UPDATE user SET name=?, email=?, password_hash=COALESCE(NULLIF(?, ''), password_hash),
+		timezone=COALESCE(NULLIF(?, ''), timezone) WHERE id=? RETURNING timezone`
 	email := NormalizeEmail(u.Email)
-	if _, err := ur.db.ExecContext(ur.ctx, query, u.Name, email, u.PasswordHash, id); err != nil {
+	if err := ur.db.QueryRowContext(ur.ctx, query, u.Name, email, u.PasswordHash, u.Timezone, id).Scan(&u.Timezone); err != nil {
 		return userWriteError(err)
 	}
 	u.Email = email
@@ -161,7 +172,7 @@ func (ur *userRepo) LoadRelations(u *model.User) error {
 
 // FindByEmail returns an existing user with given email from the database
 func (ur *userRepo) FindByEmail(email string) (*model.User, error) {
-	query := "SELECT id, name, email, password_hash FROM user WHERE trim(email) COLLATE NOCASE = ?"
+	query := "SELECT id, name, email, password_hash, timezone FROM user WHERE trim(email) COLLATE NOCASE = ?"
 	var u model.User
 
 	if err := sqlscan.Get(ur.ctx, ur.db, &u, query, NormalizeEmail(email)); err != nil {
@@ -189,7 +200,7 @@ func (ur *userRepo) FindAllIDs() ([]int, error) {
 
 // FindByID returns an existing user with given id from the database
 func (ur *userRepo) FindByID(id int) (*model.User, error) {
-	query := "SELECT id, name, email, password_hash FROM user WHERE id=?"
+	query := "SELECT id, name, email, password_hash, timezone FROM user WHERE id=?"
 	var u model.User
 
 	if err := sqlscan.Get(ur.ctx, ur.db, &u, query, id); err != nil {

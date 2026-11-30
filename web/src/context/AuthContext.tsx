@@ -14,6 +14,7 @@ import {
 	SessionChanged,
 } from "~/lib/api";
 import type { User } from "~/lib/model";
+import { browserTimezone } from "~/lib/timezone";
 
 type AuthStore = {
 	user: () => User | null;
@@ -54,7 +55,7 @@ export function createAuthStore(): AuthStore {
 	};
 
 	const register = async (email: string, password: string) => {
-		await apiRegister(email, password);
+		await apiRegister(email, password, browserTimezone());
 		setUser(loadUser());
 	};
 

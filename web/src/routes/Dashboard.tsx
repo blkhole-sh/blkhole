@@ -19,6 +19,7 @@ import StatsPanel from "~/components/dashboard/StatsPanel";
 import ChevronDown from "~/components/icons/ChevronDown";
 import PageShell from "~/components/layout/PageShell";
 import ExportQueriesModal from "~/components/modal/ExportQueriesModal";
+import { useAuth } from "~/context/AuthContext";
 import {
 	getDevices,
 	getLists,
@@ -54,6 +55,17 @@ function panelData<T>(
 }
 
 export default function Dashboard() {
+	const auth = useAuth();
+	const timezone = createMemo(() => {
+		try {
+			// An older browser may not know a recently added IANA location.
+			return new Intl.DateTimeFormat(undefined, {
+				timeZone: auth.user()?.timezone || "UTC",
+			}).resolvedOptions().timeZone;
+		} catch {
+			return "UTC";
+		}
+	});
 	const [tick, setTick] = createSignal(Date.now());
 	const [range, setRange] = createSignal<TimeRange>("24h");
 	const [deviceId, setDeviceId] = createSignal("");
@@ -116,6 +128,7 @@ export default function Dashboard() {
 
 	const formatDate = () => {
 		return new Date().toLocaleDateString(undefined, {
+			timeZone: timezone(),
 			weekday: "long",
 			year: "numeric",
 			month: "long",
@@ -206,7 +219,11 @@ export default function Dashboard() {
 							<StatsPanel stats={stats.data()} />
 						</div>
 						<div class="h-96 flex-shrink-0">
-							<QueriesPanel stats={stats.data()} range={range()} />
+							<QueriesPanel
+								stats={stats.data()}
+								range={range()}
+								timezone={timezone()}
+							/>
 						</div>
 						<Show when={!deviceId()}>
 							<ActivityPanel
@@ -219,6 +236,7 @@ export default function Dashboard() {
 							showVerdict={!!deviceId()}
 						/>
 						<QueryLogPanel
+							timezone={timezone()}
 							logs={logs.data()}
 							page={logPage()}
 							pageSize={LOG_PAGE_SIZE}
