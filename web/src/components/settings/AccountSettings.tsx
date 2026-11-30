@@ -3,6 +3,7 @@ import TextInput from "../form/TextInput";
 import UpdatePasswordModal from "../modal/UpdatePasswordModal";
 import ActionButton from "../ui/ActionButton";
 import TimezoneInput from "./TimezoneInput";
+import TwoFactorSettings from "./TwoFactorSettings";
 
 interface Props {
 	email: string;
@@ -38,6 +39,7 @@ export default function AccountSettings(props: Props) {
 				</ActionButton>
 				<ActionButton onclick={props.onDelete}>DELETE ACCOUNT</ActionButton>
 			</div>
+			<TwoFactorSettings />
 			<UpdatePasswordModal
 				open={passwordModalOpen()}
 				onClose={() => setPasswordModalOpen(false)}

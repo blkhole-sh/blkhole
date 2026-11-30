@@ -5,14 +5,16 @@ import "time"
 
 // User represents a user in the system
 type User struct {
-	ID           int    `json:"id"`
-	Name         string `json:"name"`
-	Email        string `json:"email"`
-	Timezone     string `json:"timezone"`
-	PasswordHash string `json:"-"`
-	DeviceIDs    []int  `json:"deviceIds"`
-	ListIDs      []int  `json:"listIds"`
-	ScheduleIDs  []int  `json:"scheduleIds"`
+	ID               int    `json:"id"`
+	Name             string `json:"name"`
+	Email            string `json:"email"`
+	Timezone         string `json:"timezone"`
+	PasswordHash     string `json:"-"`
+	TwoFactorVersion int64  `json:"-"`
+	TwoFactorEnabled bool   `json:"twoFactorEnabled"`
+	DeviceIDs        []int  `json:"deviceIds"`
+	ListIDs          []int  `json:"listIds"`
+	ScheduleIDs      []int  `json:"scheduleIds"`
 }
 
 type OS string
@@ -158,14 +160,15 @@ func (u User) IsAdmin() bool { return u.ID == 1 }
 // ToDTO converts a User model to UserDTO with counts
 func (u User) ToDTO() UserDTO {
 	return UserDTO{
-		ID:        u.ID,
-		Name:      u.Name,
-		Email:     u.Email,
-		Timezone:  u.Timezone,
-		IsAdmin:   u.IsAdmin(),
-		Devices:   len(u.DeviceIDs),
-		Lists:     len(u.ListIDs),
-		Schedules: len(u.ScheduleIDs),
+		ID:               u.ID,
+		Name:             u.Name,
+		Email:            u.Email,
+		Timezone:         u.Timezone,
+		IsAdmin:          u.IsAdmin(),
+		TwoFactorEnabled: u.TwoFactorEnabled,
+		Devices:          len(u.DeviceIDs),
+		Lists:            len(u.ListIDs),
+		Schedules:        len(u.ScheduleIDs),
 	}
 }
 

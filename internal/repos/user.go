@@ -62,6 +62,7 @@ func (ur *userRepo) Create(u *model.User) error {
 	}
 	u.Email = email
 	u.Timezone = loc.String()
+	u.TwoFactorVersion, u.TwoFactorEnabled = 0, false
 
 	return nil
 }
@@ -170,9 +171,13 @@ func (ur *userRepo) LoadRelations(u *model.User) error {
 	return nil
 }
 
+// Derive enabled status from the confirmed enrollment in the same read as the credentials.
+const userSelect = `SELECT id, name, email, password_hash, timezone, two_factor_version,
+	EXISTS(SELECT 1 FROM user_two_factor WHERE user_id=user.id AND pending_until IS NULL) AS two_factor_enabled FROM user`
+
 // FindByEmail returns an existing user with given email from the database
 func (ur *userRepo) FindByEmail(email string) (*model.User, error) {
-	query := "SELECT id, name, email, password_hash, timezone FROM user WHERE trim(email) COLLATE NOCASE = ?"
+	query := userSelect + " WHERE trim(email) COLLATE NOCASE = ?"
 	var u model.User
 
 	if err := sqlscan.Get(ur.ctx, ur.db, &u, query, NormalizeEmail(email)); err != nil {
@@ -200,7 +205,7 @@ func (ur *userRepo) FindAllIDs() ([]int, error) {
 
 // FindByID returns an existing user with given id from the database
 func (ur *userRepo) FindByID(id int) (*model.User, error) {
-	query := "SELECT id, name, email, password_hash, timezone FROM user WHERE id=?"
+	query := userSelect + " WHERE id=?"
 	var u model.User
 
 	if err := sqlscan.Get(ur.ctx, ur.db, &u, query, id); err != nil {

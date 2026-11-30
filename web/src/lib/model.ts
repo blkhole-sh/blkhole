@@ -2,6 +2,7 @@
 export interface User {
 	id: number;
 	isAdmin: boolean;
+	twoFactorEnabled: boolean;
 	name: string;
 	email: string;
 	timezone: string;

@@ -43,6 +43,9 @@ func InitAPI(
 
 			// Auth routes
 			r.Get("/auth/me", authController.GetCurrentUser)
+			r.Post("/auth/2fa/setup", authController.StartTwoFactor)
+			r.Post("/auth/2fa/confirm", authController.ConfirmTwoFactor)
+			r.Post("/auth/2fa/disable", authController.DisableTwoFactor)
 
 			// User API routes
 			r.Get("/users/{id}", userController.FindByID)
