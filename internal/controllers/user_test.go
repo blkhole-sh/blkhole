@@ -2,7 +2,6 @@ package controllers
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -231,14 +230,14 @@ func TestUserController_Delete_Success(t *testing.T) {
 
 type failingReloadBlocker struct{ MockContentBlocker }
 
-func (*failingReloadBlocker) Reload() error { return errors.New("reload failed") }
+func (*failingReloadBlocker) Reload() error { return services.ErrDNSReloadPending }
 
 func TestUserController_DeleteClearsCookiesOnReloadFailure(t *testing.T) {
 	uc := NewUserController(&mockUserRepo{}, &failingReloadBlocker{}, mockAuth(1), &mockCryptoService{}, true)
 	w := httptest.NewRecorder()
 	uc.Delete(w, withParam(httptest.NewRequest(http.MethodDelete, "/users/1", nil), "id", "1"))
-	if w.Code != http.StatusInternalServerError {
-		t.Fatalf("reload failure: got %d, want 500", w.Code)
+	if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), "DNS refresh pending") {
+		t.Fatalf("committed delete: got %d %s, want 202 with DNS refresh status", w.Code, w.Body.String())
 	}
 	assertAuthCookiesCleared(t, w)
 }

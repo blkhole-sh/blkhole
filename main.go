@@ -67,7 +67,7 @@ var (
 	settings  repos.SettingsRepo
 
 	// Services
-	contentBlocker services.ContentBlocker
+	contentBlocker services.ManagedContentBlocker
 	resolver       services.MutableResolver
 	cryptoService  services.CryptoService
 	listService    services.ListService
@@ -492,8 +492,9 @@ func main() {
 		})
 	}
 
-	// Stop accepting log entries and wait for the final transaction before closing SQLite.
+	// Stop cache retries and flush the last log transaction before closing SQLite.
 	err = g.Wait()
+	contentBlocker.Stop()
 	queryLogBuffer.Stop()
 	if closeErr := db.Close(); closeErr != nil {
 		log.Printf("failed to close database: %v", closeErr)

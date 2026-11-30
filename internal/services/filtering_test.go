@@ -21,10 +21,14 @@ func TestListImportNormalizationIsStableOnReload(t *testing.T) {
 }
 
 func TestListImportNormalizesDomains(t *testing.T) {
-	for _, tc := range []struct{ name, source string }{
-		{"domains", "  WWW.Example.COM.  \nPlain.Example.COM\nwww.com\n.example.com\nbad..example.com\ninvalid.example/path"},
-		{"hosts", "0.0.0.0 WWW.Example.COM.\n127.0.0.1 Plain.Example.COM # alias\n0.0.0.0 www.com\n0.0.0.0 .example.com\n0.0.0.0 bad..example.com\n0.0.0.0 bad.com/path\n0.0.0.0 invalid.example extra!"},
-		{"adblock", "||WWW.Example.COM.^\n||Plain.Example.COM^\n||www.com^\n||.example.com^\n||bad..example.com^\n||invalid.example/path^\n@@||invalid.example^junk"},
+	want := []string{"example.com", "plain.example.com"}
+	for _, tc := range []struct {
+		name, source string
+		domains      []string
+	}{
+		{"domains", "  WWW.Example.COM.  \nPlain.Example.COM\nwww.com\n.example.com\nbad..example.com\ninvalid.example/path", want},
+		{"hosts", "0.0.0.0 WWW.Example.COM.\n127.0.0.1 Plain.Example.COM # alias\n0.0.0.0 www.com\n0.0.0.0 .example.com\n0.0.0.0 bad..example.com\n0.0.0.0 bad.com/path\n0.0.0.0 valid.example extra!", []string{"example.com", "plain.example.com", "valid.example"}},
+		{"adblock", "||WWW.Example.COM.^\n||Plain.Example.COM^\n||www.com^\n||.example.com^\n||bad..example.com^\n||invalid.example/path^\n@@||invalid.example^junk", want},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := setupTestDB(t)
@@ -32,7 +36,7 @@ func TestListImportNormalizesDomains(t *testing.T) {
 			lists, rules, domains := repos.NewListRepo(db), repos.NewRuleRepo(db), repos.NewDomainRepo(db)
 			l := &model.List{Name: tc.name, Source: tc.source, UserID: createTestUser(t, repos.NewUserRepo(db))}
 			blocker := NewContentBlocker(repos.NewDeviceRepo(db), rules, repos.NewScheduleRepo(db), domains, cache.NewDeviceCache())
-			if err := NewListService(lists, blocker).LoadList(t.Context(), l); err != nil {
+			if err := NewListService(lists, blocker).LoadList(t.Context(), l, model.ListMetadataPatch{}); err != nil {
 				t.Fatal(err)
 			}
 			stored, err := domains.FindAll()
@@ -44,8 +48,8 @@ func TestListImportNormalizesDomains(t *testing.T) {
 				names = append(names, d.Name)
 			}
 			slices.Sort(names)
-			if !slices.Equal(names, []string{"example.com", "plain.example.com"}) {
-				t.Errorf("stored domains = %q; want example.com and plain.example.com", names)
+			if !slices.Equal(names, tc.domains) {
+				t.Errorf("stored domains = %q; want %q", names, tc.domains)
 			}
 		})
 	}
@@ -69,7 +73,7 @@ func TestContentBlocker_ActiveDomainPrecedence(t *testing.T) {
 	importList := func(name, source string, owner int) int {
 		t.Helper()
 		l := &model.List{Name: name, Source: source, UserID: owner}
-		if err := svc.LoadList(t.Context(), l); err != nil {
+		if err := svc.LoadList(t.Context(), l, model.ListMetadataPatch{}); err != nil {
 			t.Fatal(err)
 		}
 		return l.ID

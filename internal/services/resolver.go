@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -102,7 +103,8 @@ func (r *resolver) Resolve(msg *dns.Msg, deviceHash string) (*dns.Msg, error) {
 		query.Id = dns.Id()
 	}
 	const udpSize = 1232 // Fits an IPv6 packet at its minimum MTU.
-	if query.IsEdns0() == nil {
+	upstreamOnlyOPT := query.IsEdns0() == nil
+	if upstreamOnlyOPT {
 		query.SetEdns0(udpSize, false)
 	}
 	upstream := r.UpstreamDNS()
@@ -114,6 +116,13 @@ func (r *resolver) Resolve(msg *dns.Msg, deviceHash string) (*dns.Msg, error) {
 	}
 	if err != nil {
 		return new(dns.Msg).SetRcode(msg, dns.RcodeServerFailure), fmt.Errorf("failed to forward dns query to upstream server: %w", err)
+	}
+	if upstreamOnlyOPT {
+		res.Extra = slices.DeleteFunc(res.Extra, func(rr dns.RR) bool { return rr.Header().Rrtype == dns.TypeOPT })
+		if res.Rcode > 0xf {
+			// Extended rcodes cannot be encoded without OPT.
+			res.Rcode = dns.RcodeServerFailure
+		}
 	}
 	res.Id = msg.Id
 	return res, nil
