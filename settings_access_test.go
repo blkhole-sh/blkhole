@@ -12,7 +12,8 @@ import (
 )
 
 func TestSettingsAccess(t *testing.T) {
-	db, err := schema.Open(filepath.Join(t.TempDir(), "settings.db"))
+	path := filepath.Join(t.TempDir(), "settings.db")
+	db, err := schema.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,4 +89,30 @@ func TestSettingsAccess(t *testing.T) {
 		request(method, "/api/settings", admin.AccessToken, "", http.StatusUnauthorized)
 		request(method, "/api/settings", member.AccessToken, `{"upstreamDns":"8.8.8.8:53"}`, http.StatusForbidden)
 	}
+
+	// Deregister the last remaining account and start again with the same DB.
+	request("DELETE", "/api/users/2", member.AccessToken, "", http.StatusNoContent)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := schema.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if err := schema.Init(reopened); err != nil {
+		t.Fatal(err)
+	}
+	initDependencies(cfg, reopened)
+	r = initRouter(cfg)
+	next, err := authService.Register("new@example.test", "test password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.User.ID <= member.User.ID {
+		t.Errorf("signup after restart got ID %d, want >%d", next.User.ID, member.User.ID)
+	}
+	assertRole(request("GET", "/api/auth/me", next.AccessToken, "", http.StatusOK), false)
+	request("GET", "/api/settings", next.AccessToken, "", http.StatusForbidden)
+	request("PATCH", "/api/settings", next.AccessToken, `{"upstreamDns":"8.8.8.8:53"}`, http.StatusForbidden)
 }

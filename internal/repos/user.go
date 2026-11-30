@@ -48,20 +48,14 @@ func NewUserRepo(db *sql.DB) UserRepo {
 
 // Create stores a new user into the database
 func (ur *userRepo) Create(u *model.User) error {
-	query := "INSERT INTO user (name, email, password_hash) VALUES (?, ?, ?)"
-
+	// The insert and its watermark trigger run in one SQLite write transaction.
+	const query = `INSERT INTO user (id, name, email, password_hash)
+		SELECT last_id + 1, ?, ?, ? FROM user_id_watermark WHERE singleton = 1
+		RETURNING id`
 	email := NormalizeEmail(u.Email)
-	result, err := ur.db.ExecContext(ur.ctx, query, u.Name, email, u.PasswordHash)
-	if err != nil {
+	if err := ur.db.QueryRowContext(ur.ctx, query, u.Name, email, u.PasswordHash).Scan(&u.ID); err != nil {
 		return userWriteError(err)
 	}
-
-	// Get the auto-generated ID
-	id, err := result.LastInsertId()
-	if err != nil {
-		return err
-	}
-	u.ID = int(id)
 	u.Email = email
 
 	return nil

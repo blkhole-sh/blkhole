@@ -157,10 +157,16 @@ tokens from earlier versions are no longer accepted.
 ### Who can change the upstream DNS server?
 
 Only the account with database ID `1` can view or change the instance-wide
-upstream DNS setting. On an empty instance, the first registration receives
-ID `1`: create your own account before opening registration to others. If ID
-`1` is absent, no existing account takes its place. Other users can still
-change their own email and password in Settings.
+upstream DNS setting. On a new instance, the first registration receives
+ID `1`: create your own account before opening registration to others. Deleting
+that account leaves the instance without an administrator. Later signups do not
+reuse its ID, even if all accounts were deleted. Other users can still change
+their own email and password in Settings.
+
+Migration `00007` starts tracking IDs from the highest surviving account ID.
+If there are no accounts at upgrade time, the old database has no record of
+whether anyone previously signed up. The next registration gets ID `1` in
+that case, just as on a new instance.
 
 ## First steps
 
