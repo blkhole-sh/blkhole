@@ -8,6 +8,18 @@ import (
 	"time"
 )
 
+// NewHTTPServer configures timeouts for both the application and ACME listeners.
+func NewHTTPServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      60 * time.Second, // Allow a bounded 30s blocklist fetch and its database transaction.
+		IdleTimeout:       60 * time.Second,
+	}
+}
+
 func StartHTTP(ctx context.Context, handler http.Handler, domain string, port string, tlsConfig *tls.Config) error {
 	// Determine if we should use TLS
 	// Use TLS only when:
@@ -24,10 +36,7 @@ func StartHTTP(ctx context.Context, handler http.Handler, domain string, port st
 		port = "80" // Default to HTTP
 	}
 
-	server := &http.Server{
-		Addr:    ":" + port,
-		Handler: handler,
-	}
+	server := NewHTTPServer(":"+port, handler)
 
 	// Graceful shutdown
 	go func() {

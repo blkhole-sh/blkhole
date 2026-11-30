@@ -3,8 +3,9 @@ package controllers
 import (
 	"io/fs"
 	"net/http"
-	"path/filepath"
 	"strings"
+
+	"github.com/blkhole-sh/blkhole/internal/middleware"
 )
 
 // WebController defines the interface for web frontend operations
@@ -43,14 +44,7 @@ func (wc *webController) Serve(w http.ResponseWriter, r *http.Request) {
 		path = "index.html"
 	}
 
-	switch filepath.Ext(path) {
-	case ".css":
-		w.Header().Set("Content-Type", "text/css")
-	case ".js":
-		w.Header().Set("Content-Type", "application/javascript")
-	default:
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	}
+	middleware.SetAssetContentType(w, path)
 
 	if path == "index.html" {
 		content = []byte(strings.Replace(string(content), revisionPlaceholder, wc.revision, 1))

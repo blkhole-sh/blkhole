@@ -130,8 +130,8 @@ func (c *queryLogController) ExportLogs(w http.ResponseWriter, r *http.Request) 
 		}
 		cw.Write([]string{
 			time.Unix(entry.Timestamp, 0).UTC().Format(time.RFC3339),
-			entry.DeviceName,
-			entry.Domain,
+			safeCSVCell(entry.DeviceName),
+			safeCSVCell(entry.Domain),
 			verdict,
 		})
 	}
@@ -139,6 +139,13 @@ func (c *queryLogController) ExportLogs(w http.ResponseWriter, r *http.Request) 
 	if err := cw.Error(); err != nil {
 		log.Printf("failed to write query log export: %v", err)
 	}
+}
+
+func safeCSVCell(s string) string {
+	if len(s) > 0 && strings.ContainsRune("=+-@\t\r", rune(s[0])) {
+		return "'" + s
+	}
+	return s
 }
 
 func queryLogFilter(r *http.Request, limit, offset int) (repos.QueryLogFilter, bool) {

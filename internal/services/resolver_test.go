@@ -43,10 +43,11 @@ func (m *mockStatsCache) GetCounts(h, r string) []model.StatCount               
 func (m *mockStatsCache) GetBlockedCounts(h, r string) []model.StatCount               { return nil }
 func (m *mockStatsCache) GetUserCounts(hs []string, r string) []model.StatCount        { return nil }
 func (m *mockStatsCache) GetUserBlockedCounts(hs []string, r string) []model.StatCount { return nil }
-func (m *mockStatsCache) GetUserSecondCounts(hs []string) map[int64]int                { return nil }
-func (m *mockStatsCache) GetUserBlockedSecondCounts(hs []string) map[int64]int         { return nil }
-func (m *mockStatsCache) Start()                                                       {}
-func (m *mockStatsCache) Cleanup()                                                     {}
+func (m *mockStatsCache) GetUserQPS([]string, time.Time, time.Time, time.Duration) ([]model.StatCount, []model.StatCount) {
+	return nil, nil
+}
+func (m *mockStatsCache) Start()   {}
+func (m *mockStatsCache) Cleanup() {}
 
 // newTestDeviceCache returns a device cache populated with the given hashes
 func newTestDeviceCache(hashes ...string) cache.DeviceCache {
@@ -55,7 +56,7 @@ func newTestDeviceCache(hashes ...string) cache.DeviceCache {
 	for i, h := range hashes {
 		devices[i] = &model.Device{ID: i + 1, Hash: h}
 	}
-	dc.LoadDevices(devices)
+	dc.Load(devices, nil)
 	return dc
 }
 
@@ -74,11 +75,20 @@ func TestResolverUpdatesUpstreamDNS(t *testing.T) {
 }
 
 func TestValidateUpstreamDNS(t *testing.T) {
-	if _, err := ValidateUpstreamDNS("1.1.1.1:53"); err != nil {
-		t.Fatalf("valid upstream DNS rejected: %v", err)
+	for _, addr := range []string{"1.1.1.1:53", "127.0.0.1:1", "[2001:db8::1]:65535", "[::ffff:192.0.2.1]:53"} {
+		if got, err := ValidateUpstreamDNS(addr); err != nil || got != addr {
+			t.Errorf("ValidateUpstreamDNS(%q) = %q, %v", addr, got, err)
+		}
 	}
-	if _, err := ValidateUpstreamDNS("example.com:53"); err == nil {
-		t.Fatal("hostname upstream DNS accepted")
+	for _, addr := range []string{
+		"example.com:53", "999.999.999.999:99999", "1.2.3:53", "01.2.3.4:53", "[1.1.1.1]:53",
+		"0.0.0.0:53", "[::]:53", "[0:0:0:0:0:0:0:0]:53", "[::ffff:0.0.0.0]:53",
+		"1.1.1.1:0", "1.1.1.1:65536", "1.1.1.1:domain", "1.1.1.1:", "1.1.1.1",
+		"[1:2:3]:53", "::1:53", "[fe80::1%eth0]:53",
+	} {
+		if _, err := ValidateUpstreamDNS(addr); err == nil {
+			t.Errorf("ValidateUpstreamDNS accepted %q", addr)
+		}
 	}
 }
 
@@ -89,7 +99,7 @@ func TestResolver_BlockedDomain_ReturnsNXDOMAIN(t *testing.T) {
 		},
 	}
 	stats := &mockStatsCache{}
-	r := NewResolver(blocker, stats, newTestDeviceCache("device-hash"), "127.0.0.1:5353", nil)
+	r := NewResolver(blocker, stats, newTestDeviceCache("device-hash"), "missing-port", nil)
 
 	msg := newTestDNSMsg("blocked.com")
 	resp, err := r.Resolve(msg, "device-hash")
@@ -110,7 +120,7 @@ func TestResolver_BlockedDomain_IncrementsBlockedStat(t *testing.T) {
 		isBlockedFunc: func(_, _ string) (bool, error) { return true, nil },
 	}
 	stats := &mockStatsCache{}
-	r := NewResolver(blocker, stats, newTestDeviceCache("dev-hash"), "127.0.0.1:5353", nil)
+	r := NewResolver(blocker, stats, newTestDeviceCache("dev-hash"), "missing-port", nil)
 
 	r.Resolve(newTestDNSMsg("blocked.com"), "dev-hash")
 
@@ -119,24 +129,30 @@ func TestResolver_BlockedDomain_IncrementsBlockedStat(t *testing.T) {
 	}
 }
 
-func TestResolver_EmptyDeviceHash_SkipsStatIncrement(t *testing.T) {
+func TestResolver_EmptyDeviceHash_ReturnsREFUSED(t *testing.T) {
 	blocker := &mockContentBlocker{}
 	stats := &mockStatsCache{}
-	r := NewResolver(blocker, stats, newTestDeviceCache(), "127.0.0.1:5353", nil)
+	r := NewResolver(blocker, stats, newTestDeviceCache(), "missing-port", nil)
 
-	r.Resolve(newTestDNSMsg("example.com"), "")
+	resp, err := r.Resolve(newTestDNSMsg("example.com"), "")
+	if err != nil || resp.Rcode != dns.RcodeRefused {
+		t.Fatalf("empty device: want REFUSED; got %v, %v", resp, err)
+	}
 
 	if len(stats.incrementedHashes) != 0 {
 		t.Errorf("Increment should not be called for empty device hash, got %v", stats.incrementedHashes)
 	}
 }
 
+func replyOK(w dns.ResponseWriter, q *dns.Msg) { w.WriteMsg(new(dns.Msg).SetReply(q)) }
+
 func TestResolver_NonBlockedDomain_IncrementsQueryStat(t *testing.T) {
 	blocker := &mockContentBlocker{
 		isBlockedFunc: func(_, _ string) (bool, error) { return false, nil },
 	}
 	stats := &mockStatsCache{}
-	r := NewResolver(blocker, stats, newTestDeviceCache("my-device"), "127.0.0.1:5353", nil)
+	upstream := udpUpstream(t, "127.0.0.1:0", replyOK)
+	r := NewResolver(blocker, stats, newTestDeviceCache("my-device"), upstream, nil)
 
 	r.Resolve(newTestDNSMsg("example.com"), "my-device")
 
@@ -148,7 +164,7 @@ func TestResolver_NonBlockedDomain_IncrementsQueryStat(t *testing.T) {
 func TestResolver_UnknownDevice_ReturnsREFUSED(t *testing.T) {
 	blocker := &mockContentBlocker{}
 	stats := &mockStatsCache{}
-	r := NewResolver(blocker, stats, newTestDeviceCache(), "127.0.0.1:5353", nil)
+	r := NewResolver(blocker, stats, newTestDeviceCache(), "missing-port", nil)
 
 	resp, err := r.Resolve(newTestDNSMsg("example.com"), "unknown-device")
 
@@ -170,12 +186,13 @@ func TestResolver_ContentBlockerError_DoesNotBlock(t *testing.T) {
 		},
 	}
 	stats := &mockStatsCache{}
-	r := NewResolver(blocker, stats, newTestDeviceCache("dev"), "127.0.0.1:5353", nil)
+	upstream := udpUpstream(t, "127.0.0.1:0", replyOK)
+	r := NewResolver(blocker, stats, newTestDeviceCache("dev"), upstream, nil)
 
-	resp, _ := r.Resolve(newTestDNSMsg("_dmarc.example.com"), "dev")
+	resp, err := r.Resolve(newTestDNSMsg("_dmarc.example.com"), "dev")
 
-	if resp.Rcode == dns.RcodeNameError {
-		t.Errorf("content blocker error must not result in NXDOMAIN")
+	if err != nil || resp.Rcode != dns.RcodeSuccess {
+		t.Errorf("content blocker error must still forward: %v, %v", resp, err)
 	}
 	if len(stats.blockedHashes) != 0 {
 		t.Errorf("IncrementBlocked should not be called on blocker error, got %v", stats.blockedHashes)
@@ -187,10 +204,10 @@ func TestResolver_UpstreamFailure_ReturnsSERVFAIL(t *testing.T) {
 		isBlockedFunc: func(_, _ string) (bool, error) { return false, nil },
 	}
 	stats := &mockStatsCache{}
-	r := NewResolver(blocker, stats, newTestDeviceCache(), "127.0.0.1:5353", nil) // unreachable upstream
+	r := NewResolver(blocker, stats, newTestDeviceCache("dev"), "missing-port", nil)
 
 	msg := newTestDNSMsg("example.com")
-	resp, err := r.Resolve(msg, "")
+	resp, err := r.Resolve(msg, "dev")
 
 	if err == nil {
 		t.Error("expected error for upstream failure, got nil")

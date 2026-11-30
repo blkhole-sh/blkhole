@@ -2,61 +2,23 @@ package repos
 
 import (
 	"database/sql"
+	"errors"
+	"path/filepath"
 	"testing"
 
+	appdb "github.com/blkhole-sh/blkhole/internal/db"
 	"github.com/blkhole-sh/blkhole/internal/model"
-	_ "github.com/mattn/go-sqlite3"
 )
 
 func setupUserTestDB(t *testing.T) *sql.DB {
-	db, err := sql.Open("sqlite3", ":memory:")
+	t.Helper()
+	db, err := appdb.Open(filepath.Join(t.TempDir(), "users.db"))
 	if err != nil {
-		t.Fatalf("Failed to open database: %v", err)
+		t.Fatal(err)
 	}
-
-	// Create tables needed for user repo tests
-	queries := []string{
-		`CREATE TABLE user (
-			id INTEGER PRIMARY KEY,
-			name TEXT NOT NULL,
-			email TEXT UNIQUE NOT NULL,
-			password_hash TEXT NOT NULL
-		)`,
-		`CREATE TABLE device (
-			id INTEGER PRIMARY KEY,
-			hash TEXT UNIQUE NOT NULL,
-			name TEXT NOT NULL,
-			os TEXT NOT NULL,
-			user_id INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE
-		)`,
-		`CREATE TABLE list (
-			id INTEGER PRIMARY KEY,
-			name TEXT UNIQUE NOT NULL,
-			description TEXT,
-			source TEXT,
-			user_id INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE
-		)`,
-		`CREATE TABLE schedule (
-			id INTEGER PRIMARY KEY,
-			name TEXT NOT NULL,
-			start_time TEXT NOT NULL,
-			end_time TEXT NOT NULL,
-			active INTEGER NOT NULL DEFAULT 1,
-			monday INTEGER NOT NULL DEFAULT 1,
-			tuesday INTEGER NOT NULL DEFAULT 1,
-			wednesday INTEGER NOT NULL DEFAULT 1,
-			thursday INTEGER NOT NULL DEFAULT 1,
-			friday INTEGER NOT NULL DEFAULT 1,
-			saturday INTEGER NOT NULL DEFAULT 1,
-			sunday INTEGER NOT NULL DEFAULT 1,
-			user_id INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE
-		)`,
-	}
-
-	for _, query := range queries {
-		if _, err := db.Exec(query); err != nil {
-			t.Fatalf("Failed to execute query %s: %v", query, err)
-		}
+	if err := appdb.Init(db); err != nil {
+		db.Close()
+		t.Fatal(err)
 	}
 
 	return db
@@ -185,7 +147,7 @@ func TestUserRepo_FindByIDAndEmail(t *testing.T) {
 	if _, err := db.Exec("INSERT INTO list (id, name, user_id) VALUES (1, 'list1', ?)", user.ID); err != nil {
 		t.Fatalf("Failed to insert list: %v", err)
 	}
-	if _, err := db.Exec("INSERT INTO schedule (id, name, start_time, end_time, user_id) VALUES (1, 'sched1', '08:00', '17:00', ?)", user.ID); err != nil {
+	if _, err := db.Exec("INSERT INTO schedule (id, name, start_time, end_time, days, user_id) VALUES (1, 'sched1', '08:00', '17:00', 127, ?)", user.ID); err != nil {
 		t.Fatalf("Failed to insert schedule: %v", err)
 	}
 
@@ -260,5 +222,54 @@ func TestUserRepo_LoadEmptyRelations(t *testing.T) {
 	}
 	if user.ScheduleIDs == nil || len(user.ScheduleIDs) != 0 {
 		t.Errorf("Expected empty schedule IDs slice, got %v", user.ScheduleIDs)
+	}
+}
+
+func TestUserRepo_NormalizedEmail(t *testing.T) {
+	db := setupUserTestDB(t)
+	defer db.Close()
+	repo := NewUserRepo(db)
+	owner := &model.User{Email: "\tA@Example.com ", PasswordHash: "one"}
+	other := &model.User{Email: "b@example.com", PasswordHash: "two"}
+	for _, u := range []*model.User{owner, other} {
+		if err := repo.Create(u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if owner.Email != "a@example.com" {
+		t.Fatalf("created email = %q", owner.Email)
+	}
+	if err := repo.Update(other.ID, &model.User{Email: " A@example.COM "}); !errors.Is(err, ErrEmailTaken) {
+		t.Fatalf("duplicate update = %v, want ErrEmailTaken", err)
+	}
+	found, err := repo.FindByEmail("  A@EXAMPLE.COM\n")
+	if err != nil || found.ID != owner.ID || found.PasswordHash != "one" {
+		t.Fatalf("original account lookup = %+v, %v", found, err)
+	}
+	if err := repo.Update(other.ID, &model.User{Email: " B2@example.com "}); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := repo.FindByEmail("b2@example.com")
+	if err != nil || updated.ID != other.ID || updated.Email != "b2@example.com" || updated.PasswordHash != "two" {
+		t.Fatalf("profile-only update = %+v, %v", updated, err)
+	}
+}
+
+func TestUserRepo_ConcurrentCreateSameEmail(t *testing.T) {
+	db := setupUserTestDB(t)
+	defer db.Close()
+	repo := NewUserRepo(db)
+	start := make(chan struct{})
+	results := make(chan error)
+	for _, email := range []string{"a@example.com", " A@EXAMPLE.COM "} {
+		go func() {
+			<-start
+			results <- repo.Create(&model.User{Email: email, PasswordHash: "hash"})
+		}()
+	}
+	close(start)
+	first, second := <-results, <-results
+	if !((first == nil && errors.Is(second, ErrEmailTaken)) || (second == nil && errors.Is(first, ErrEmailTaken))) {
+		t.Fatalf("concurrent creates = %v, %v; want one success and one ErrEmailTaken", first, second)
 	}
 }

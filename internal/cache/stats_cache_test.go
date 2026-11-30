@@ -10,9 +10,9 @@ import (
 // setupTestCache creates a DeviceCache with a predefined device and a new StatsCache
 func setupTestCache(deviceHash string, deviceID int) StatsCache {
 	dc := NewDeviceCache()
-	dc.LoadDevices([]*model.Device{
+	dc.Load([]*model.Device{
 		{ID: deviceID, Hash: deviceHash},
-	})
+	}, nil)
 	return NewStatsCache(dc)
 }
 
@@ -161,10 +161,10 @@ func TestStatsCache_GetUserCounts(t *testing.T) {
 
 	// Create multiple devices in DeviceCache
 	dc := NewDeviceCache()
-	dc.LoadDevices([]*model.Device{
+	dc.Load([]*model.Device{
 		{ID: 1, Hash: "device1"},
 		{ID: 2, Hash: "device2"},
-	})
+	}, nil)
 	sc := NewStatsCache(dc)
 
 	t1 := time.Date(2023, 10, 10, 12, 0, 0, 0, time.UTC)
@@ -340,7 +340,7 @@ func TestStatsCache_Cleanup(t *testing.T) {
 
 func TestSecondCountsAggregation(t *testing.T) {
 	dc := NewDeviceCache()
-	dc.LoadDevices([]*model.Device{{ID: 1, Hash: "dev-a"}, {ID: 2, Hash: "dev-b"}})
+	dc.Load([]*model.Device{{ID: 1, Hash: "dev-a"}, {ID: 2, Hash: "dev-b"}}, nil)
 	sc := NewStatsCache(dc)
 
 	now := time.Date(2026, 6, 13, 12, 0, 0, 0, time.UTC)
@@ -352,17 +352,9 @@ func TestSecondCountsAggregation(t *testing.T) {
 	sc.IncrementAt("dev-a", now.Add(time.Second), 1)
 	sc.IncrementBlockedAt("dev-a", now, 4)
 
-	seconds := sc.GetUserSecondCounts([]string{"dev-a", "dev-b"})
-	if got := seconds[now.Unix()]; got != 5 {
-		t.Errorf("expected 5 queries in shared second, got %d", got)
-	}
-	if got := seconds[now.Unix()+1]; got != 1 {
-		t.Errorf("expected 1 query in next second, got %d", got)
-	}
-
-	blocked := sc.GetUserBlockedSecondCounts([]string{"dev-a", "dev-b"})
-	if got := blocked[now.Unix()]; got != 4 {
-		t.Errorf("expected 4 blocked queries, got %d", got)
+	totals, blocked := sc.GetUserQPS([]string{"dev-a", "dev-b"}, now, now.Add(5*time.Minute), 5*time.Minute)
+	if totals[0].Count != 5 || !totals[0].Timestamp.Equal(now) || blocked[0].Count != 4 {
+		t.Fatalf("total=%v blocked=%v", totals, blocked)
 	}
 }
 
@@ -379,7 +371,12 @@ func TestWindowQPSMaxima(t *testing.T) {
 		windowStart + 320: 2, // ... must resolve to the earlier second
 	}
 
-	result := WindowQPSMaxima(seconds, Range24h)
+	sc := setupTestCache("device", 1)
+	for sec, count := range seconds {
+		sc.IncrementAt("device", time.Unix(sec, 0), count)
+	}
+	end := now.Truncate(5 * time.Minute).Add(5 * time.Minute)
+	result, _ := sc.GetUserQPS([]string{"device"}, end.Add(-24*time.Hour), end, 5*time.Minute)
 
 	// 24h of 5-minute windows
 	if len(result) != 288 {
@@ -420,11 +417,8 @@ func TestSecondCountsCleanup(t *testing.T) {
 
 	sc.Cleanup()
 
-	seconds := sc.GetUserSecondCounts([]string{"device1"})
-	if len(seconds) != 1 {
-		t.Errorf("expected 1 second sample after cleanup, got %d", len(seconds))
-	}
-	if _, ok := seconds[now.Add(-time.Hour).Unix()]; !ok {
-		t.Error("recent second sample should survive cleanup")
+	peaks, _ := sc.GetUserQPS([]string{"device1"}, now.Add(-26*time.Hour), now, time.Hour)
+	if peaks[1].Count != 0 || peaks[25].Count != 1 {
+		t.Errorf("expired/recent peaks: %v, %v", peaks[1], peaks[25])
 	}
 }

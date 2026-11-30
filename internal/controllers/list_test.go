@@ -2,19 +2,37 @@ package controllers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/blkhole-sh/blkhole/internal/model"
+	"github.com/blkhole-sh/blkhole/internal/repos"
+	"github.com/blkhole-sh/blkhole/internal/services"
 )
 
 // MockListService satisfies services.ListService
-type MockListService struct{}
+type MockListService struct {
+	load func(*model.List) error
+	del  func(int) error
+}
 
-func (m *MockListService) LoadList(l *model.List) error  { return nil }
+func (m *MockListService) LoadList(_ context.Context, l *model.List) error {
+	if m.load != nil {
+		return m.load(l)
+	}
+	return nil
+}
+func (m *MockListService) Delete(id int) error {
+	if m.del != nil {
+		return m.del(id)
+	}
+	return nil
+}
 func (m *MockListService) SeedDefaults(userID int) error { return nil }
 
 // MockListRepo satisfies repos.ListRepo
@@ -63,31 +81,34 @@ func (m *MockListRepo) FindByUser(userID int) ([]*model.List, error) {
 	}
 	return []*model.List{}, nil
 }
-func (m *MockListRepo) FindNamesByScheduleID(scheduleID int) ([]string, error) {
-	return []string{}, nil
-}
 func (m *MockListRepo) FindBySchedule(scheduleID int) ([]*model.List, error) {
 	return []*model.List{}, nil
 }
 
-func (m *MockListRepo) HasDefaultsForUser(userID int) (bool, error) { return false, nil }
+func (m *MockListRepo) EnsureDefault(*model.List) error                   { return nil }
+func (m *MockListRepo) ReplaceRules(*model.List, []repos.ListEntry) error { return nil }
 
 func TestListController_Create_Success(t *testing.T) {
-	listRepo := &MockListRepo{
-		CreateFunc: func(l *model.List) (int, error) {
-			l.ID = 10
-			return 10, nil
-		},
-	}
-	controller := NewListController(listRepo, &MockListService{}, mockAuth(1))
+	svc := &MockListService{load: func(l *model.List) error {
+		if l.IsDefault {
+			t.Error("client supplied isDefault was passed to import")
+		}
+		l.ID = 10
+		return nil
+	}}
+	controller := NewListController(&MockListRepo{}, svc, mockAuth(1))
 
-	body, _ := json.Marshal(map[string]interface{}{"name": "My List", "userId": 1})
+	body, _ := json.Marshal(map[string]interface{}{"name": "My List", "userId": 1, "isDefault": true})
 	req := httptest.NewRequest(http.MethodPost, "/lists", bytes.NewBuffer(body))
 	rr := httptest.NewRecorder()
 	controller.Create(rr, req)
 
 	if rr.Code != http.StatusOK {
 		t.Errorf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var got model.ListDTO
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil || got.ID != 10 || got.Name != "My List" {
+		t.Fatalf("unexpected create response %s", rr.Body.String())
 	}
 }
 
@@ -201,5 +222,66 @@ func TestListController_Delete_Success(t *testing.T) {
 
 	if rr.Code != http.StatusNoContent {
 		t.Errorf("expected 204, got %d", rr.Code)
+	}
+}
+
+func TestListController_ImportErrorsAndOwnership(t *testing.T) {
+	repo := &MockListRepo{FindByIDFunc: func(id int) (*model.List, error) {
+		return &model.List{ID: id, UserID: 1, Source: "old.test", IsDefault: false}, nil
+	}}
+	for _, method := range []string{"PUT", "PATCH"} {
+		calls := 0
+		svc := &MockListService{load: func(l *model.List) error {
+			calls++
+			if l.Source != "" || l.IsDefault || l.UserID != 1 || (method == "PATCH" && l.ID != 4) || (method == "PUT" && l.ID != 0) {
+				t.Fatalf("untrusted fields: %+v", l)
+			}
+			return services.ErrListSource
+		}}
+		ctrl := NewListController(repo, svc, mockAuth(1))
+		req := withParam(httptest.NewRequest(method, "/lists", strings.NewReader(`{"source":"","id":99,"isDefault":true,"userId":88}`)), "id", "4")
+		w := httptest.NewRecorder()
+		if method == "PATCH" {
+			ctrl.Update(w, req)
+		} else {
+			ctrl.Create(w, req)
+		}
+		if w.Code != 400 || calls != 1 {
+			t.Errorf("%s: status %d calls %d", method, w.Code, calls)
+		}
+	}
+	svc := &MockListService{del: func(int) error { return fmt.Errorf("delete failed") }}
+	w := httptest.NewRecorder()
+	NewListController(repo, svc, mockAuth(1)).Delete(w, withParam(httptest.NewRequest("DELETE", "/lists/4", nil), "id", "4"))
+	if w.Code != 500 {
+		t.Errorf("failed deletion status %d", w.Code)
+	}
+}
+
+func TestListController_RequestBodyLimits(t *testing.T) {
+	repo := &MockListRepo{FindByIDFunc: func(id int) (*model.List, error) { return &model.List{ID: id, UserID: 1}, nil }}
+	ctrl := NewListController(repo, &MockListService{load: func(*model.List) error { t.Fatal("oversize request got through"); return nil }}, mockAuth(1))
+	for _, method := range []string{"PUT", "PATCH"} {
+		req := withParam(httptest.NewRequest(method, "/lists", strings.NewReader(`{}`)), "id", "1")
+		req.ContentLength = maxListRequestBytes + 1
+		w := httptest.NewRecorder()
+		if method == "PUT" {
+			ctrl.Create(w, req)
+		} else {
+			ctrl.Update(w, req)
+		}
+		if w.Code != http.StatusRequestEntityTooLarge {
+			t.Errorf("%s: status %d", method, w.Code)
+		}
+	}
+	// Use the production decoder with a tiny limit to check unknown-length and
+	// trailing data without allocating a full-sized blocklist fixture.
+	for _, body := range []string{`{"source":"` + strings.Repeat("a", 64) + `"}`, `{}` + strings.Repeat(" ", 64)} {
+		req := httptest.NewRequest("PUT", "/lists", strings.NewReader(body))
+		req.ContentLength = -1
+		w := httptest.NewRecorder()
+		if _, ok := decodeListInput(w, req, &model.List{}, 32); ok || w.Code != 413 {
+			t.Errorf("streamed body status %d", w.Code)
+		}
 	}
 }

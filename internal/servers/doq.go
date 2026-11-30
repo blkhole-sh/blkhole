@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"io"
 	"log"
+	"time"
 
 	"github.com/blkhole-sh/blkhole/internal/services"
 	"github.com/miekg/dns"
@@ -14,8 +15,9 @@ import (
 
 // DoQ application error codes (RFC 9250 section 8.4).
 const (
-	doqInternalError quic.ApplicationErrorCode = 1
-	doqProtocolError quic.ApplicationErrorCode = 2
+	doqInternalError    quic.ApplicationErrorCode = 1
+	doqProtocolError    quic.ApplicationErrorCode = 2
+	doqRequestCancelled quic.StreamErrorCode      = 3
 )
 
 func StartDoQ(ctx context.Context, resolver services.Resolver, domain string, tlsConfig *tls.Config) error {
@@ -68,6 +70,8 @@ func handleDoQConn(ctx context.Context, conn *quic.Conn, resolver services.Resol
 
 func handleDoQStream(conn *quic.Conn, stream *quic.Stream, resolver services.Resolver, deviceHash string) {
 	defer stream.Close()
+	defer stream.CancelRead(doqRequestCancelled)
+	stream.SetDeadline(time.Now().Add(10 * time.Second))
 
 	// Messages are prefixed with a 2-byte length field (RFC 9250 section 4.2)
 	var length uint16

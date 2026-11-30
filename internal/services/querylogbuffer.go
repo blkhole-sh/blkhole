@@ -1,76 +1,78 @@
 package services
 
 import (
-	"context"
 	"log"
+	"sync"
 	"time"
 
+	"github.com/blkhole-sh/blkhole/internal/model"
 	"github.com/blkhole-sh/blkhole/internal/repos"
 )
 
-type queryLogEntry struct {
-	deviceHash string
-	domain     string
-	blocked    bool
-}
-
 // QueryLogBuffer accepts DNS query log entries and flushes them to the repo in batches.
 type QueryLogBuffer struct {
-	ch   chan queryLogEntry
+	mu   sync.RWMutex
+	ch   chan model.QueryLog
+	done chan struct{}
 	repo repos.QueryLogRepo
 }
 
-// NewQueryLogBuffer creates a QueryLogBuffer backed by the given repo.
 func NewQueryLogBuffer(repo repos.QueryLogRepo) *QueryLogBuffer {
-	return &QueryLogBuffer{
-		ch:   make(chan queryLogEntry, 1000),
-		repo: repo,
-	}
+	return &QueryLogBuffer{ch: make(chan model.QueryLog, 1000), done: make(chan struct{}), repo: repo}
 }
 
-// Enqueue adds an entry to the buffer. It is non-blocking: if the channel is full, the entry is dropped.
+// Enqueue never waits for SQLite or a free slot. Entries after Stop are dropped.
 func (b *QueryLogBuffer) Enqueue(deviceHash, domain string, blocked bool) {
+	if !b.mu.TryRLock() {
+		return
+	}
+	defer b.mu.RUnlock()
 	select {
-	case b.ch <- queryLogEntry{deviceHash, domain, blocked}:
+	case b.ch <- model.QueryLog{DeviceHash: deviceHash, Domain: domain, Blocked: blocked, Timestamp: time.Now().Unix()}:
 	default:
 	}
 }
 
-// Start launches the background flush goroutine. It flushes when 50 entries accumulate or every 2 seconds.
-func (b *QueryLogBuffer) Start(ctx context.Context) {
+// Start flushes every 50 entries or two seconds, whichever comes first.
+func (b *QueryLogBuffer) Start() {
+	ch := b.ch
 	go func() {
+		defer close(b.done)
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
-
-		batch := make([]queryLogEntry, 0, 50)
-
+		batch := make([]model.QueryLog, 0, 50)
 		flush := func() {
-			for _, e := range batch {
-				if err := b.repo.Insert(e.deviceHash, e.domain, e.blocked); err != nil {
-					log.Printf("querylog: failed to insert entry: %v", err)
-				}
+			if len(batch) == 0 {
+				return
+			}
+			if err := b.repo.InsertBatch(batch); err != nil {
+				log.Printf("querylog: failed to insert batch of %d: %v", len(batch), err)
 			}
 			batch = batch[:0]
 		}
-
 		for {
 			select {
-			case <-ctx.Done():
-				for len(b.ch) > 0 {
-					batch = append(batch, <-b.ch)
+			case e, ok := <-ch:
+				if !ok {
+					flush()
+					return
 				}
-				flush()
-				return
-			case e := <-b.ch:
 				batch = append(batch, e)
-				if len(batch) >= 50 {
+				if len(batch) == cap(batch) {
 					flush()
 				}
 			case <-ticker.C:
-				if len(batch) > 0 {
-					flush()
-				}
+				flush()
 			}
 		}
 	}()
+}
+
+// Stop drains all accepted entries and waits for the final flush to finish.
+func (b *QueryLogBuffer) Stop() {
+	b.mu.Lock()
+	close(b.ch)
+	b.ch = nil
+	b.mu.Unlock()
+	<-b.done
 }

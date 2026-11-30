@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"encoding/csv"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -43,5 +44,30 @@ func TestQueryLogControllerGetLogsFiltersDeviceAndRange(t *testing.T) {
 	}
 	if response.Total != 12 || len(response.Items) != 1 {
 		t.Fatalf("unexpected response: %#v", response)
+	}
+}
+
+func TestExportLogsNeutralizesFormulaCells(t *testing.T) {
+	values := []string{"=1", "+1", "-1", "@x", "\tx", "\rx", `ok,"quoted"`, ""}
+	var logs []*model.QueryLogDTO
+	for _, v := range values {
+		logs = append(logs, &model.QueryLogDTO{DeviceName: v, Domain: v})
+	}
+	repo := &MockQueryLogRepo{FindFilteredByUserFn: func(int, repos.QueryLogFilter) ([]*model.QueryLogDTO, int, error) { return logs, len(logs), nil }}
+	req := withParam(httptest.NewRequest(http.MethodGet, "/users/1/logs/export", nil), "userId", "1")
+	rr := httptest.NewRecorder()
+	NewQueryLogController(repo, mockAuth(1)).ExportLogs(rr, req)
+	rows, err := csv.NewReader(rr.Body).ReadAll()
+	if err != nil || rr.Code != 200 || len(rows) != len(values)+1 {
+		t.Fatalf("export: status=%d rows=%v err=%v", rr.Code, rows, err)
+	}
+	for i, v := range values {
+		want := v
+		if i < 6 {
+			want = "'" + v
+		}
+		if row := rows[i+1]; row[1] != want || row[2] != want {
+			t.Errorf("device/domain = %q/%q, want %q", row[1], row[2], want)
+		}
 	}
 }

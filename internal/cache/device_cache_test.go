@@ -8,10 +8,10 @@ import (
 
 func TestDeviceCache_GetDeviceID_Hit(t *testing.T) {
 	dc := NewDeviceCache()
-	dc.LoadDevices([]*model.Device{
+	dc.Load([]*model.Device{
 		{ID: 1, Hash: "hash-aaa"},
 		{ID: 2, Hash: "hash-bbb"},
-	})
+	}, nil)
 
 	tests := []struct {
 		hash   string
@@ -47,10 +47,10 @@ func TestDeviceCache_GetDeviceID_EmptyCache(t *testing.T) {
 	}
 }
 
-func TestDeviceCache_LoadDevices_OverwritesEntry(t *testing.T) {
+func TestDeviceCache_Load_OverwritesEntry(t *testing.T) {
 	dc := NewDeviceCache()
-	dc.LoadDevices([]*model.Device{{ID: 1, Hash: "hash-x"}})
-	dc.LoadDevices([]*model.Device{{ID: 99, Hash: "hash-x"}})
+	dc.Load([]*model.Device{{ID: 1, Hash: "hash-x"}}, nil)
+	dc.Load([]*model.Device{{ID: 99, Hash: "hash-x"}}, nil)
 
 	id, ok := dc.GetDeviceID("hash-x")
 	if !ok || id != 99 {
@@ -60,7 +60,7 @@ func TestDeviceCache_LoadDevices_OverwritesEntry(t *testing.T) {
 
 func TestDeviceCache_GetSchedules_Hit(t *testing.T) {
 	dc := NewDeviceCache()
-	dc.LoadDeviceSchedules([]*model.DeviceSchedule{
+	dc.Load(nil, []*model.DeviceSchedule{
 		{DeviceID: 1, ScheduleID: 10},
 		{DeviceID: 1, ScheduleID: 20},
 		{DeviceID: 2, ScheduleID: 30},
@@ -82,7 +82,7 @@ func TestDeviceCache_GetSchedules_Hit(t *testing.T) {
 
 func TestDeviceCache_GetSchedules_ReturnsCopy(t *testing.T) {
 	dc := NewDeviceCache()
-	dc.LoadDeviceSchedules([]*model.DeviceSchedule{{DeviceID: 1, ScheduleID: 10}})
+	dc.Load(nil, []*model.DeviceSchedule{{DeviceID: 1, ScheduleID: 10}})
 
 	schedules := dc.GetSchedules(1)
 	schedules[0] = 999
@@ -101,7 +101,7 @@ func TestDeviceCache_GetSchedules_EmptyCache(t *testing.T) {
 
 func TestDeviceCache_GetSchedules_UnknownDevice(t *testing.T) {
 	dc := NewDeviceCache()
-	dc.LoadDeviceSchedules([]*model.DeviceSchedule{{DeviceID: 1, ScheduleID: 10}})
+	dc.Load(nil, []*model.DeviceSchedule{{DeviceID: 1, ScheduleID: 10}})
 	if schedules := dc.GetSchedules(999); len(schedules) != 0 {
 		t.Errorf("GetSchedules(999) = %v; want empty", schedules)
 	}

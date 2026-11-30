@@ -2,6 +2,8 @@ package controllers
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"log"
 	"net/http"
 	"strconv"
@@ -62,40 +64,79 @@ func (lc *listController) requireList(w http.ResponseWriter, r *http.Request, id
 	return l, true
 }
 
-func (lc *listController) Create(w http.ResponseWriter, r *http.Request) {
-	// Initialize list
-	var l model.List
+// Bound the raw request before decoding (including chunked requests), then
+// separately bound the decoded source. Allow space for JSON escaping and fields.
+const maxListRequestBytes = services.MaxListSourceBytes * 2
 
-	// Encode list from request body
-	if err := json.NewDecoder(r.Body).Decode(&l); err != nil {
-		log.Printf("unable to decode list from request body: %v", err)
-		http.Error(w, "Unable to decode list from request body", http.StatusBadRequest)
+type listInput struct{ Name, Description, Source *string }
+
+func decodeListInput(w http.ResponseWriter, r *http.Request, l *model.List, maxBytes int64) (listInput, bool) {
+	var input listInput
+	if r.ContentLength > maxBytes {
+		http.Error(w, "List request too large", http.StatusRequestEntityTooLarge)
+		return input, false
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBytes))
+	err := dec.Decode(&input)
+	if err == nil {
+		_, err = dec.Token()
+		if err == io.EOF {
+			err = nil
+		} else if err == nil {
+			err = errors.New("multiple JSON values")
+		}
+	}
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			http.Error(w, "List request too large", http.StatusRequestEntityTooLarge)
+		} else {
+			http.Error(w, "Invalid list request", http.StatusBadRequest)
+		}
+		return input, false
+	}
+	if input.Name != nil {
+		l.Name = *input.Name
+	}
+	if input.Description != nil {
+		l.Description = *input.Description
+	}
+	if input.Source != nil {
+		if len(*input.Source) > services.MaxListSourceBytes {
+			http.Error(w, "List source too large", http.StatusRequestEntityTooLarge)
+			return input, false
+		}
+		l.Source = *input.Source
+	}
+	return input, true
+}
+
+func (lc *listController) load(w http.ResponseWriter, r *http.Request, l *model.List) {
+	if err := lc.listService.LoadList(r.Context(), l); err != nil {
+		switch {
+		case errors.Is(err, services.ErrListTooLarge):
+			http.Error(w, "List source too large", http.StatusRequestEntityTooLarge)
+		case errors.Is(err, services.ErrListSource):
+			http.Error(w, "Invalid or unavailable list source", http.StatusBadRequest)
+		default:
+			log.Printf("failed to save list %d: %v", l.ID, err)
+			http.Error(w, "Unable to save list", http.StatusInternalServerError)
+		}
 		return
 	}
+	json.NewEncoder(w).Encode(l.ToDTO())
+}
 
-	// Always create the list for the authenticated user
+func (lc *listController) Create(w http.ResponseWriter, r *http.Request) {
 	user, ok := currentUser(w, r, lc.authService)
 	if !ok {
 		return
 	}
-	l.UserID = user.ID
-
-	// Store list into db
-	if _, err := lc.lists.Create(&l); err != nil {
-		log.Printf("failed to create list: %v", err)
-		http.Error(w, "Unable to create list", http.StatusInternalServerError)
+	l := &model.List{UserID: user.ID}
+	if _, ok := decodeListInput(w, r, l, maxListRequestBytes); !ok {
 		return
 	}
-
-	// Load domains from source if set
-	if l.Source != "" {
-		if err := lc.listService.LoadList(&l); err != nil {
-			log.Printf("failed to load list %d from source: %v", l.ID, err)
-		}
-	}
-
-	// Respond with JSON encoded list DTO
-	json.NewEncoder(w).Encode(l.ToDTO())
+	lc.load(w, r, l)
 }
 
 func (lc *listController) FindByID(w http.ResponseWriter, r *http.Request) {
@@ -160,53 +201,28 @@ func (lc *listController) FindByUser(w http.ResponseWriter, r *http.Request) {
 }
 
 func (lc *listController) Update(w http.ResponseWriter, r *http.Request) {
-	// Initialize list
-	var l model.List
-
-	// Get id from url params
 	id, err := strconv.Atoi(chi.URLParam(r, "id"))
 	if err != nil {
-		log.Printf("unable to parse id from path parameter: %v", err)
-		http.Error(w, "Unable to parse id from path parameter", http.StatusBadRequest)
+		http.Error(w, "Invalid list ID", http.StatusBadRequest)
 		return
 	}
-
-	// Encode list from request body
-	if err := json.NewDecoder(r.Body).Decode(&l); err != nil {
-		log.Printf("unable to decode list from request body: %v", err)
-		http.Error(w, "Unable to decode list from request body", http.StatusBadRequest)
+	l, ok := lc.requireList(w, r, id)
+	if !ok {
 		return
 	}
-
-	// Verify list belongs to the authenticated user
-	if _, ok := lc.requireList(w, r, id); !ok {
+	input, ok := decodeListInput(w, r, l, maxListRequestBytes)
+	if !ok {
 		return
 	}
-
-	// Update list in db
-	if err := lc.lists.Update(id, &l); err != nil {
-		log.Printf("failed to update list with id %d: %v", id, err)
-		http.Error(w, "Unable to update list", http.StatusInternalServerError)
-		return
-	}
-
-	// Fetch the updated list with all relations
-	updatedList, err := lc.lists.FindByID(id)
-	if err != nil {
-		log.Printf("failed to fetch updated list with id %d: %v", id, err)
-		http.Error(w, "Unable to fetch updated list", http.StatusInternalServerError)
-		return
-	}
-
-	// Load domains from source if set
-	if updatedList.Source != "" {
-		if err := lc.listService.LoadList(updatedList); err != nil {
-			log.Printf("failed to load list %d from source: %v", id, err)
+	if input.Source == nil {
+		if err := lc.lists.Update(id, l); err != nil {
+			http.Error(w, "Unable to update list", http.StatusInternalServerError)
+			return
 		}
+		json.NewEncoder(w).Encode(l.ToDTO())
+		return
 	}
-
-	// Respond with JSON encoded list DTO
-	json.NewEncoder(w).Encode(updatedList.ToDTO())
+	lc.load(w, r, l)
 }
 
 func (lc *listController) Delete(w http.ResponseWriter, r *http.Request) {
@@ -229,7 +245,11 @@ func (lc *listController) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Delete blocklist from db
-	lc.lists.Delete(id)
+	if err := lc.listService.Delete(id); err != nil {
+		log.Printf("failed to delete or reload list %d: %v", id, err)
+		http.Error(w, "Unable to delete list", http.StatusInternalServerError)
+		return
+	}
 
 	// Respond with status no content
 	w.WriteHeader(http.StatusNoContent)

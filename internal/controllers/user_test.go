@@ -2,10 +2,12 @@ package controllers
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/blkhole-sh/blkhole/internal/model"
 	"github.com/blkhole-sh/blkhole/internal/services"
@@ -67,7 +69,7 @@ func TestUserController_FindByID_IDOR(t *testing.T) {
 	}
 	mockCrypto := &mockCryptoService{}
 
-	uc := NewUserController(mockUserRepo, mockAuth, mockCrypto)
+	uc := NewUserController(mockUserRepo, &MockContentBlocker{}, mockAuth, mockCrypto, true)
 
 	r := httptest.NewRequest("GET", "/users/2", nil)
 	w := httptest.NewRecorder()
@@ -92,7 +94,7 @@ func TestUserController_FindByID_Success(t *testing.T) {
 	}
 	mockCrypto := &mockCryptoService{}
 
-	uc := NewUserController(mockUserRepo, mockAuth, mockCrypto)
+	uc := NewUserController(mockUserRepo, &MockContentBlocker{}, mockAuth, mockCrypto, true)
 
 	r := httptest.NewRequest("GET", "/users/1", nil)
 	w := httptest.NewRecorder()
@@ -115,7 +117,7 @@ func TestUserController_Update_IDOR(t *testing.T) {
 	mockUserRepo := &mockUserRepo{}
 	mockCrypto := &mockCryptoService{}
 
-	uc := NewUserController(mockUserRepo, mockAuth, mockCrypto)
+	uc := NewUserController(mockUserRepo, &MockContentBlocker{}, mockAuth, mockCrypto, true)
 
 	r := httptest.NewRequest("PATCH", "/users/2", strings.NewReader(`{"name":"New Name"}`))
 	w := httptest.NewRecorder()
@@ -138,7 +140,7 @@ func TestUserController_Delete_IDOR(t *testing.T) {
 	mockUserRepo := &mockUserRepo{}
 	mockCrypto := &mockCryptoService{}
 
-	uc := NewUserController(mockUserRepo, mockAuth, mockCrypto)
+	uc := NewUserController(mockUserRepo, &MockContentBlocker{}, mockAuth, mockCrypto, true)
 
 	r := httptest.NewRequest("DELETE", "/users/2", nil)
 	w := httptest.NewRecorder()
@@ -161,7 +163,7 @@ func TestUserController_Update_Success(t *testing.T) {
 	mockUserRepo := &mockUserRepo{}
 	mockCrypto := &mockCryptoService{}
 
-	uc := NewUserController(mockUserRepo, mockAuth, mockCrypto)
+	uc := NewUserController(mockUserRepo, &MockContentBlocker{}, mockAuth, mockCrypto, true)
 
 	r := httptest.NewRequest("PATCH", "/users/1", strings.NewReader(`{"name":"New Name"}`))
 	w := httptest.NewRecorder()
@@ -184,7 +186,7 @@ func TestUserController_Update_PasswordTooShort(t *testing.T) {
 	mockUserRepo := &mockUserRepo{}
 	mockCrypto := &mockCryptoService{}
 
-	uc := NewUserController(mockUserRepo, mockAuth, mockCrypto)
+	uc := NewUserController(mockUserRepo, &MockContentBlocker{}, mockAuth, mockCrypto, true)
 
 	r := httptest.NewRequest("PATCH", "/users/1", strings.NewReader(`{"currentPassword":"oldpassword12","newPassword":"short"}`))
 	w := httptest.NewRecorder()
@@ -210,7 +212,7 @@ func TestUserController_Delete_Success(t *testing.T) {
 	mockUserRepo := &mockUserRepo{}
 	mockCrypto := &mockCryptoService{}
 
-	uc := NewUserController(mockUserRepo, mockAuth, mockCrypto)
+	uc := NewUserController(mockUserRepo, &MockContentBlocker{}, mockAuth, mockCrypto, true)
 
 	r := httptest.NewRequest("DELETE", "/users/1", nil)
 	w := httptest.NewRecorder()
@@ -223,5 +225,31 @@ func TestUserController_Delete_Success(t *testing.T) {
 
 	if w.Code != http.StatusNoContent {
 		t.Errorf("Expected status No Content (204), got %d", w.Code)
+	}
+	assertAuthCookiesCleared(t, w)
+}
+
+type failingReloadBlocker struct{ MockContentBlocker }
+
+func (*failingReloadBlocker) Reload() error { return errors.New("reload failed") }
+
+func TestUserController_DeleteClearsCookiesOnReloadFailure(t *testing.T) {
+	uc := NewUserController(&mockUserRepo{}, &failingReloadBlocker{}, mockAuth(1), &mockCryptoService{}, true)
+	w := httptest.NewRecorder()
+	uc.Delete(w, withParam(httptest.NewRequest(http.MethodDelete, "/users/1", nil), "id", "1"))
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("reload failure: got %d, want 500", w.Code)
+	}
+	assertAuthCookiesCleared(t, w)
+}
+
+func assertAuthCookiesCleared(t *testing.T, w *httptest.ResponseRecorder) {
+	t.Helper()
+	cleared := map[string]bool{}
+	for _, c := range w.Result().Cookies() {
+		cleared[c.Name] = c.Value == "" && c.Path == "/" && c.HttpOnly && c.Secure && c.SameSite == http.SameSiteLaxMode && !c.Expires.IsZero() && c.Expires.Before(time.Now())
+	}
+	if !cleared["access_token"] || !cleared["refresh_token"] {
+		t.Errorf("expected both auth cookies to be cleared, got %v", w.Header().Values("Set-Cookie"))
 	}
 }

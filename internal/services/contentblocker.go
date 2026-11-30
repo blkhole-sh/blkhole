@@ -3,16 +3,13 @@ package services
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/blkhole-sh/blkhole/internal/cache"
 	"github.com/blkhole-sh/blkhole/internal/repos"
 )
-
-// domainRegex is used to check for valid domain format
-var domainRegex = regexp.MustCompile(`^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$`)
 
 // ContentBlocker defines the interface for content blocking operations
 type ContentBlocker interface {
@@ -35,6 +32,7 @@ type contentBlocker struct {
 	domains     repos.DomainRepo
 	deviceCache cache.DeviceCache
 	caches      atomic.Pointer[contentBlockerSnapshot]
+	reloadMu    sync.Mutex // Serialize snapshot builds so an older build cannot publish last.
 }
 
 // NewContentBlocker creates a new ContentBlocker instance
@@ -75,9 +73,9 @@ func (cb *contentBlocker) buildCacheSnapshot() (*contentBlockerSnapshot, error) 
 		return nil, fmt.Errorf("failed to load rules: %w", err)
 	}
 	domainCache := cache.NewDomainCache()
-	domainCache.Load(domains, rules)
+	domainCache.Load(domains, rules, normalizeListDomain)
 
-	schedules, err := cb.schedules.FindAll()
+	schedules, err := cb.schedules.FindAllRows()
 	if err != nil {
 		return nil, fmt.Errorf("failed to load schedules: %w", err)
 	}
@@ -96,7 +94,7 @@ func (cb *contentBlocker) buildCacheSnapshot() (*contentBlockerSnapshot, error) 
 	scheduleCache := cache.NewScheduleCache()
 	scheduleCache.Load(schedules, scheduleRules, scheduleLists, listRules)
 
-	devices, err := cb.devices.FindAll()
+	devices, err := cb.devices.FindAllRows()
 	if err != nil {
 		return nil, fmt.Errorf("failed to load devices: %w", err)
 	}
@@ -122,6 +120,9 @@ func (cb *contentBlocker) Reload() error {
 
 // Init initializes the content blocker by loading data from database into cache modules
 func (cb *contentBlocker) Init() error {
+	cb.reloadMu.Lock()
+	defer cb.reloadMu.Unlock()
+
 	caches, err := cb.buildCacheSnapshot()
 	if err != nil {
 		return err
@@ -137,7 +138,7 @@ func (cb *contentBlocker) IsBlocked(domain, deviceHash string) (bool, error) {
 	domain = strings.TrimSuffix(domain, ".localdomain")
 
 	// Validate domain format
-	if domain == "" || !domainRegex.MatchString(domain) {
+	if !validDNSName(domain, true) {
 		return false, fmt.Errorf("invalid domain format: %s", domain)
 	}
 
@@ -162,19 +163,7 @@ func (cb *contentBlocker) IsBlocked(domain, deviceHash string) (bool, error) {
 		return false, nil
 	}
 
-	// 3. Resolve domain to ID using longest-prefix match
-	domainID, ok := caches.domainCache.LookupDomainID(domain)
-	if !ok {
-		return false, nil
-	}
-
-	// 4. Get rules for the domain
-	domainRules := caches.domainCache.GetRules(domainID)
-	if len(domainRules) == 0 {
-		return false, nil
-	}
-
-	// 5. Check for intersection: active schedules → rules → domain rules
-	result := caches.scheduleCache.HasRuleIntersection(activeScheduleIDs, domainRules)
-	return result, nil
+	return caches.domainCache.IsBlocked(domain, func(ruleID int) bool {
+		return caches.scheduleCache.HasRule(activeScheduleIDs, ruleID)
+	}), nil
 }

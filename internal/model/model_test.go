@@ -6,7 +6,7 @@ import (
 
 func TestDeviceToDTOIncludesLastQueryAt(t *testing.T) {
 	timestamp := int64(1_756_000_000)
-	dto := (Device{LastQueryAt: &timestamp}).ToDTO(nil, nil)
+	dto := (Device{LastQueryAt: &timestamp}).ToDTO()
 
 	if dto.LastQueryAt == nil || dto.LastQueryAt.Unix() != timestamp {
 		t.Fatalf("expected last query timestamp %d, got %v", timestamp, dto.LastQueryAt)

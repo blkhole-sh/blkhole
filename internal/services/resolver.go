@@ -3,7 +3,7 @@ package services
 import (
 	"fmt"
 	"log"
-	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -31,7 +31,6 @@ type resolver struct {
 	deviceCache    cache.DeviceCache
 	upstreamDNS    string
 	upstreamMu     sync.RWMutex
-	dnsClient      *dns.Client
 	queryLog       *QueryLogBuffer
 }
 
@@ -43,24 +42,14 @@ func NewResolver(contentBlocker ContentBlocker, statsCache cache.StatsCache, dev
 		deviceCache:    deviceCache,
 		upstreamDNS:    upstreamDNS,
 		queryLog:       queryLog,
-		dnsClient: &dns.Client{
-			Timeout:        1 * time.Second,
-			SingleInflight: true,
-		},
 	}
 }
 
 // ValidateUpstreamDNS validates an IP address and port used as an upstream DNS server.
 func ValidateUpstreamDNS(addr string) (string, error) {
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return "", fmt.Errorf("invalid upstream DNS format (expected host:port): %w", err)
-	}
-	if ip := net.ParseIP(host); ip == nil {
-		return "", fmt.Errorf("invalid IP address: %s", host)
-	}
-	if _, err := net.LookupPort("tcp", port); err != nil {
-		return "", fmt.Errorf("invalid port: %s", port)
+	endpoint, err := netip.ParseAddrPort(addr)
+	if err != nil || endpoint.Port() == 0 || endpoint.Addr().Unmap().IsUnspecified() || endpoint.Addr().Zone() != "" {
+		return "", fmt.Errorf("expected an IP address and port (1-65535), got %q", addr)
 	}
 	return addr, nil
 }
@@ -77,67 +66,55 @@ func (r *resolver) UpstreamDNS() string {
 	return r.upstreamDNS
 }
 
-// Resolve proccesses a DNS message and returns the answer message
+// Resolve processes a query for a registered device on any DNS transport.
 func (r *resolver) Resolve(msg *dns.Msg, deviceHash string) (*dns.Msg, error) {
-	// Create the response message
-	response := new(dns.Msg)
-	response.SetReply(msg)
-
-	// Refuse queries for unknown devices
-	if deviceHash != "" {
-		if _, ok := r.deviceCache.GetDeviceID(deviceHash); !ok {
-			response.SetRcode(msg, dns.RcodeRefused)
-			return response, nil
-		}
-
-		// Increment query count for this device
-		r.statsCache.Increment(deviceHash)
+	if _, ok := r.deviceCache.GetDeviceID(deviceHash); !ok || deviceHash == "" {
+		return new(dns.Msg).SetRcode(msg, dns.RcodeRefused), nil
 	}
+	r.statsCache.Increment(deviceHash)
 
-	// Check if any domain should be blocked
-	blocked := false
+	var logDomain string
 	for _, question := range msg.Question {
-		domain := strings.TrimSuffix(question.Name, ".")
-		isBlocked, err := r.contentBlocker.IsBlocked(domain, deviceHash)
+		domain := strings.ToLower(strings.TrimSuffix(question.Name, "."))
+		blocked, err := r.contentBlocker.IsBlocked(domain, deviceHash)
 		if err != nil {
-			// A failed check (e.g. unusual domain format) must not block the query
+			// A failed check (e.g. unusual domain format) must not block the query.
 			log.Printf("content blocker check failed for %q: %v", domain, err)
 			continue
 		}
-		if isBlocked {
-			blocked = true
-			break
-		}
-	}
-
-	// If domain is blocked, return NXDOMAIN
-	if blocked {
-		if deviceHash != "" {
+		if blocked {
 			r.statsCache.IncrementBlocked(deviceHash)
+			if r.queryLog != nil {
+				r.queryLog.Enqueue(deviceHash, domain, true)
+			}
+			return new(dns.Msg).SetRcode(msg, dns.RcodeNameError), nil
 		}
-		if r.queryLog != nil && deviceHash != "" && len(msg.Question) > 0 {
-			domain := strings.TrimSuffix(msg.Question[0].Name, ".")
-			r.queryLog.Enqueue(deviceHash, domain, true)
+		if logDomain == "" {
+			logDomain = domain
 		}
-		response.SetRcode(msg, dns.RcodeNameError)
-		response.Answer = nil
-		return response, nil
+	}
+	if r.queryLog != nil && logDomain != "" {
+		r.queryLog.Enqueue(deviceHash, logDomain, false)
 	}
 
-	if r.queryLog != nil && deviceHash != "" && len(msg.Question) > 0 {
-		domain := strings.TrimSuffix(msg.Question[0].Name, ".")
-		r.queryLog.Enqueue(deviceHash, domain, false)
+	query := msg.Copy()
+	for query.Id == msg.Id {
+		query.Id = dns.Id()
 	}
-
-	// Forward the DNS query to the upstream server
-	res, _, err := r.dnsClient.Exchange(msg, r.UpstreamDNS())
+	const udpSize = 1232 // Fits an IPv6 packet at its minimum MTU.
+	if query.IsEdns0() == nil {
+		query.SetEdns0(udpSize, false)
+	}
+	upstream := r.UpstreamDNS()
+	client := dns.Client{UDPSize: udpSize, Timeout: time.Second}
+	res, _, err := client.Exchange(query, upstream)
+	if err == nil && res.Truncated {
+		client.Net = "tcp"
+		res, _, err = client.Exchange(query, upstream)
+	}
 	if err != nil {
-		// Set SERVFAIL in case of an upstream failure
-		response.SetRcode(msg, dns.RcodeServerFailure)
-		return response, fmt.Errorf("failed to forward dns query to upstream server: %w", err)
+		return new(dns.Msg).SetRcode(msg, dns.RcodeServerFailure), fmt.Errorf("failed to forward dns query to upstream server: %w", err)
 	}
-
-	// Append the answer from the upstream server
-	response.Answer = append(response.Answer, res.Answer...)
-	return response, nil
+	res.Id = msg.Id
+	return res, nil
 }

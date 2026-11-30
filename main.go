@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
-	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -48,7 +47,7 @@ type Config struct {
 	Domain      string
 	Port        string
 	UpstreamDNS string
-	Secret      string
+	Secret      []byte
 	TLSConfig   *tls.Config
 }
 
@@ -104,11 +103,12 @@ func envOrDefault(key, def string) string {
 
 func initConfig() (*Config, error) {
 	var cfg Config
+	var secretHex string
 
 	flag.StringVar(&cfg.Port, "p", envOrDefault("BLKHOLE_PORT", ""), "HTTP port (local mode only, mutually exclusive with -d)")
 	flag.StringVar(&cfg.Domain, "d", envOrDefault("BLKHOLE_DOMAIN", "localhost"), "Domain for HTTPS with autocert (production mode, mutually exclusive with -p)")
 	flag.StringVar(&cfg.UpstreamDNS, "u", envOrDefault("BLKHOLE_UPSTREAM_DNS", "9.9.9.9:53"), "Upstream DNS server")
-	flag.StringVar(&cfg.Secret, "s", envOrDefault("BLKHOLE_SECRET", ""), "JWT secret (hex)")
+	flag.StringVar(&secretHex, "s", envOrDefault("BLKHOLE_SECRET", ""), "JWT secret (32–64 hex-encoded bytes)")
 
 	flag.Parse()
 
@@ -125,7 +125,7 @@ func initConfig() (*Config, error) {
 	if cfg.UpstreamDNS == "" {
 		missing = append(missing, "-u / BLKHOLE_UPSTREAM_DNS")
 	}
-	if cfg.Secret == "" {
+	if secretHex == "" {
 		missing = append(missing, "-s / BLKHOLE_SECRET")
 	}
 
@@ -133,6 +133,11 @@ func initConfig() (*Config, error) {
 		return nil, fmt.Errorf("missing required flags: %v", missing)
 	}
 
+	secret, err := decodeSecret(secretHex)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Secret = secret
 	return &cfg, nil
 }
 
@@ -168,12 +173,15 @@ func initDatabase() *sql.DB {
 	return db
 }
 
-func initSecret(secretHex string) []byte {
+func decodeSecret(secretHex string) ([]byte, error) {
 	secret, err := hex.DecodeString(secretHex)
 	if err != nil {
-		log.Fatalf("failed to decode secret: %v", err)
+		return nil, fmt.Errorf("-s / BLKHOLE_SECRET must be hex-encoded: %w", err)
 	}
-	return secret
+	if len(secret) < 32 || len(secret) > 64 {
+		return nil, fmt.Errorf("-s / BLKHOLE_SECRET must decode to 32–64 bytes (got %d)", len(secret))
+	}
+	return secret, nil
 }
 
 func initRepos(db *sql.DB) {
@@ -197,19 +205,19 @@ func initServices(secret []byte, upstreamDNS string) {
 	queryLogBuffer = services.NewQueryLogBuffer(queryLogs)
 	resolver = services.NewResolver(contentBlocker, statsCache, deviceCache, upstreamDNS, queryLogBuffer)
 	cryptoService = services.NewCryptoService(secret)
-	listService = services.NewListService(lists, rules, domains, contentBlocker)
+	listService = services.NewListService(lists, contentBlocker)
 
 	tokenAuth = jwtauth.New("HS256", secret, nil)
 	authService = services.NewAuthService(users, schedules, cryptoService, tokenAuth)
 }
 
-func initControllers(domain, upstreamDNS string) {
+func initControllers(domain string) {
 	// Production mode serves over HTTPS, so auth cookies must be Secure
 	secureCookies := domain != "" && domain != "localhost"
 
-	deviceController = controllers.NewDeviceController(devices, schedules, cryptoService, authService)
-	userController = controllers.NewUserController(users, authService, cryptoService)
-	dohController = controllers.NewDoHController(resolver, upstreamDNS, domain, statsCache)
+	deviceController = controllers.NewDeviceController(devices, contentBlocker, schedules, cryptoService, authService)
+	userController = controllers.NewUserController(users, contentBlocker, authService, cryptoService, secureCookies)
+	dohController = controllers.NewDoHController(resolver)
 	listController = controllers.NewListController(lists, listService, authService)
 	mobileConfigController = controllers.NewMobileConfigController(domain, devices, authService)
 	scheduleController = controllers.NewScheduleController(schedules, devices, lists, contentBlocker, authService)
@@ -302,7 +310,7 @@ func initTLS(domain string) *tls.Config {
 	// Start ACME HTTP Challenge server on :80 for Let's Encrypt certificate verification
 	go func() {
 		log.Println("starting acme http server on :80")
-		if err := http.ListenAndServe(":80", m.HTTPHandler(nil)); err != nil {
+		if err := servers.NewHTTPServer(":80", m.HTTPHandler(nil)).ListenAndServe(); err != nil {
 			log.Printf("acme http server error: %v", err)
 		}
 	}()
@@ -325,9 +333,7 @@ func initTLS(domain string) *tls.Config {
 	return tlsConfig
 }
 
-func initDependencies(cfg *Config) {
-	db := initDatabase()
-	secret := initSecret(cfg.Secret)
+func initDependencies(cfg *Config, db *sql.DB) {
 	upstreamDNS, err := initUpstreamDNS(cfg.UpstreamDNS)
 	if err != nil {
 		log.Fatalf("failed to initialize upstream dns server: %v", err)
@@ -343,8 +349,8 @@ func initDependencies(cfg *Config) {
 		log.Fatalf("invalid persisted upstream dns setting: %v", err)
 	}
 	initCaches()
-	initServices(secret, upstreamDNS)
-	initControllers(cfg.Domain, upstreamDNS)
+	initServices(cfg.Secret, upstreamDNS)
+	initControllers(cfg.Domain)
 	initWeb()
 }
 
@@ -381,7 +387,7 @@ func initRouter(cfg *Config) *chi.Mux {
 	// Initialize routes
 	routes.InitAPI(r, authController, userController, deviceController, listController, scheduleController, statsController, quoteController, mobileConfigController, settingsController, webController, queryLogController, tokenAuth)
 	routes.InitWeb(r, webController, &webFS, devMode)
-	routes.InitDoH(r, dohController, cfg.Domain, devMode)
+	routes.InitDoH(r, dohController, cfg.Domain)
 
 	return r
 }
@@ -397,7 +403,8 @@ func main() {
 	log.Println("inizializing blkhole ...")
 
 	// Initialize dependencies
-	initDependencies(cfg)
+	db := initDatabase()
+	initDependencies(cfg, db)
 
 	// Initialize TLS configuration (for production mode with domain)
 	cfg.TLSConfig = initTLS(cfg.Domain)
@@ -422,6 +429,11 @@ func main() {
 				log.Printf("failed to seed default schedule for user %d: %v", id, err)
 			}
 		}
+		if len(ids) > 0 {
+			if err := contentBlocker.Reload(); err != nil {
+				log.Printf("failed to reload content blocker after default seeding: %v", err)
+			}
+		}
 	}()
 
 	// Start background tasks
@@ -444,16 +456,16 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	queryLogBuffer.Start(ctx)
+	queryLogBuffer.Start()
 
 	// Initialize error group
-	g, ctx := errgroup.WithContext(ctx)
+	g, serverCtx := errgroup.WithContext(ctx)
 
 	log.Println("supernova detected, collapsing star in progress ...")
 
 	// Start servers
 	g.Go(func() error {
-		err := servers.StartHTTP(ctx, r, cfg.Domain, cfg.Port, cfg.TLSConfig)
+		err := servers.StartHTTP(serverCtx, r, cfg.Domain, cfg.Port, cfg.TLSConfig)
 		if err != nil {
 			log.Printf("http server error: %v", err)
 		}
@@ -462,7 +474,7 @@ func main() {
 
 	if cfg.TLSConfig != nil {
 		g.Go(func() error {
-			err := servers.StartDoT(ctx, resolver, cfg.Domain, cfg.TLSConfig)
+			err := servers.StartDoT(serverCtx, resolver, cfg.Domain, cfg.TLSConfig)
 			if err != nil {
 				log.Printf("dot server error: %v", err)
 			}
@@ -471,7 +483,7 @@ func main() {
 		})
 
 		g.Go(func() error {
-			err := servers.StartDoQ(ctx, resolver, cfg.Domain, cfg.TLSConfig)
+			err := servers.StartDoQ(serverCtx, resolver, cfg.Domain, cfg.TLSConfig)
 			if err != nil {
 				log.Printf("doq server error: %v", err)
 			}
@@ -480,8 +492,13 @@ func main() {
 		})
 	}
 
-	// Catch server errors
-	if err := g.Wait(); err != nil && ctx.Err() == nil {
+	// Stop accepting log entries and wait for the final transaction before closing SQLite.
+	err = g.Wait()
+	queryLogBuffer.Stop()
+	if closeErr := db.Close(); closeErr != nil {
+		log.Printf("failed to close database: %v", closeErr)
+	}
+	if err != nil && ctx.Err() == nil {
 		log.Fatalf("server error: %v", err)
 	}
 }
