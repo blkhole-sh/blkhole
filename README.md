@@ -81,15 +81,6 @@ docker run -d \
 
 Flow: `Client → blkhole:53 → Unbound:5353 → Root DNS servers`
 
-### Fly.io
-
-A ready-made `fly.toml` is included. Set the secret and deploy:
-
-```sh
-fly secrets set BLKHOLE_SECRET=$(openssl rand -hex 32)
-fly deploy
-```
-
 ## Running
 
 blkhole runs in one of two modes.
