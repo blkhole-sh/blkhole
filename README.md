@@ -46,6 +46,11 @@ If both rules name the same domain, the exception wins.
 Queries from hashes it doesn't know get refused, so the server can't be
 used as an open resolver.
 
+Open `https://<instance>/blocked` directly to see the public block page.
+Use the same hostname as the dashboard; no second domain, device hash or
+sign-in is needed. A blocked DNS lookup returns NXDOMAIN, so visiting a
+blocked site does not redirect your browser to this page.
+
 ## Installation
 
 ### go install
