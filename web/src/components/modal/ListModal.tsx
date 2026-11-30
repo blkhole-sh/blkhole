@@ -231,7 +231,7 @@ export default function ListModal(props: Props) {
 								type="text"
 								placeholder="example.com"
 								value={manualDraft()}
-								class="flex-1 min-w-0 py-2 text-sm leading-snug tracking-wider outline-none"
+								class="flex-1 min-w-0 py-2 text-base sm:text-sm leading-snug tracking-wider outline-none"
 								onInput={(event) => {
 									setManualDraft(event.currentTarget.value);
 									setManualError("");

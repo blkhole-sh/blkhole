@@ -28,8 +28,23 @@ func NewSettingsController(settings repos.SettingsRepo, resolver services.Mutabl
 	return &settingsController{settings: settings, resolver: resolver, authService: authService}
 }
 
-// GetSettings returns server configuration that is safe to expose publicly
+func (sc *settingsController) requireAdmin(w http.ResponseWriter, r *http.Request) bool {
+	user, ok := currentUser(w, r, sc.authService)
+	if !ok {
+		return false
+	}
+	if !user.IsAdmin() {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return false
+	}
+	return true
+}
+
+// GetSettings returns the instance administrator's DNS configuration.
 func (sc *settingsController) GetSettings(w http.ResponseWriter, r *http.Request) {
+	if !sc.requireAdmin(w, r) {
+		return
+	}
 	json.NewEncoder(w).Encode(map[string]string{
 		"upstreamDns": sc.resolver.UpstreamDNS(),
 	})
@@ -37,7 +52,7 @@ func (sc *settingsController) GetSettings(w http.ResponseWriter, r *http.Request
 
 // UpdateSettings persists and applies editable server settings.
 func (sc *settingsController) UpdateSettings(w http.ResponseWriter, r *http.Request) {
-	if _, ok := currentUser(w, r, sc.authService); !ok {
+	if !sc.requireAdmin(w, r) {
 		return
 	}
 

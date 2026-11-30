@@ -23,6 +23,9 @@ type AuthController interface {
 	RefreshToken(http.ResponseWriter, *http.Request)
 	Logout(http.ResponseWriter, *http.Request)
 	GetCurrentUser(http.ResponseWriter, *http.Request)
+	StartTwoFactor(http.ResponseWriter, *http.Request)
+	ConfirmTwoFactor(http.ResponseWriter, *http.Request)
+	DisableTwoFactor(http.ResponseWriter, *http.Request)
 }
 
 // authController implements the AuthController interface
@@ -44,6 +47,7 @@ func (c *authController) Login(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Email    string `json:"email"`
 		Password string `json:"password"`
+		Code     string `json:"code"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -57,9 +61,14 @@ func (c *authController) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := c.authService.Login(req.Email, req.Password)
+	w.Header().Set("Cache-Control", "no-store")
+	result, err := c.authService.Login(req.Email, req.Password, req.Code)
+	if errors.Is(err, services.ErrFactorRequired) {
+		json.NewEncoder(w).Encode(map[string]bool{"requiresTwoFactor": true})
+		return
+	}
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnauthorized)
+		writeFactorError(w, err, http.StatusUnauthorized)
 		return
 	}
 
@@ -74,6 +83,7 @@ func (c *authController) Login(w http.ResponseWriter, r *http.Request) {
 // Register handles user registration
 func (c *authController) Register(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		Timezone string `json:"timezone"`
 		Email    string `json:"email"`
 		Password string `json:"password"`
 	}
@@ -99,7 +109,7 @@ func (c *authController) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := c.authService.Register(req.Email, req.Password)
+	result, err := c.authService.Register(req.Email, req.Password, req.Timezone)
 	if errors.Is(err, repos.ErrEmailTaken) {
 		http.Error(w, "Email already registered", http.StatusConflict)
 		return

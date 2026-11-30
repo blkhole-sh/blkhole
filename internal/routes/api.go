@@ -35,7 +35,6 @@ func InitAPI(
 		r.Post("/auth/refresh", authController.RefreshToken)
 		r.Post("/auth/logout", authController.Logout)
 		r.Get("/quote", quoteController.Random)
-		r.Get("/settings", settingsController.GetSettings)
 
 		// Protected routes
 		r.Group(func(r chi.Router) {
@@ -44,11 +43,15 @@ func InitAPI(
 
 			// Auth routes
 			r.Get("/auth/me", authController.GetCurrentUser)
+			r.Post("/auth/2fa/setup", authController.StartTwoFactor)
+			r.Post("/auth/2fa/confirm", authController.ConfirmTwoFactor)
+			r.Post("/auth/2fa/disable", authController.DisableTwoFactor)
 
 			// User API routes
 			r.Get("/users/{id}", userController.FindByID)
 			r.Patch("/users/{id}", userController.Update)
 			r.Delete("/users/{id}", userController.Delete)
+			r.Get("/settings", settingsController.GetSettings)
 			r.Patch("/settings", settingsController.UpdateSettings)
 
 			// Device API routes

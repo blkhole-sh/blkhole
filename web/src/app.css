@@ -20,3 +20,7 @@ input[type="checkbox"]:checked {
 	background-position: center;
 	background-size: 100%;
 }
+
+html:has(#navigation-drawer[open]) {
+	overflow: hidden;
+}

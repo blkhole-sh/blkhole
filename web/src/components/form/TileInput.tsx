@@ -22,18 +22,13 @@ export default function TileInput(props: Props) {
 					{props.label}
 				</p>
 			</Show>
-			<div
-				class="grid gap-2 pt-2"
-				style={{
-					"grid-template-columns": `repeat(${props.options.length}, minmax(0, 1fr))`,
-				}}
-			>
+			<div class="grid grid-cols-[repeat(auto-fit,minmax(min(5rem,100%),1fr))] gap-2 pt-2">
 				<For each={props.options}>
 					{(option) => (
 						<button
 							type="button"
 							onclick={() => props.onChange(option.value)}
-							class="flex flex-col items-center gap-2 p-3 border cursor-pointer"
+							class="flex flex-col items-center gap-2 px-2 py-3 sm:px-3 border cursor-pointer"
 							classList={{
 								"border-black text-black": props.value === option.value,
 								"border-zinc-200 text-zinc-400 hover:border-zinc-400":

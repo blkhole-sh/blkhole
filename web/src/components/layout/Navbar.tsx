@@ -11,20 +11,20 @@ interface Props {
 
 export default function Navbar(props: Props) {
 	return (
-		<header class="sticky top-0 z-10 h-16 px-12 flex flex-row items-center justify-between gap-12 border-b border-zinc-200 bg-white">
-			<div class="min-w-0 flex flex-1 flex-row items-center overflow-hidden">
+		<header class="flex flex-col items-start gap-3 px-4 py-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:px-6 lg:sticky lg:top-0 lg:z-10 lg:h-16 lg:flex-nowrap lg:gap-12 lg:px-12 lg:py-0 border-b border-zinc-200 bg-white">
+			<div class="min-w-0 flex flex-col gap-1 sm:flex-1 lg:flex-row lg:items-center lg:gap-0">
 				<h1 class="flex-shrink-0 font-display text-2xl leading-tight tracking-tight">
 					{props.title}
 				</h1>
 				<div class="min-w-0 flex flex-1 flex-row items-center overflow-hidden">
-					<span class="w-6 flex-shrink-0" />
-					<span class="w-px h-5 flex-shrink-0 bg-zinc-200" />
-					<p class="ml-6 min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-sm text-zinc-500">
+					<span class="hidden lg:block w-6 flex-shrink-0" />
+					<span class="hidden lg:block w-px h-5 flex-shrink-0 bg-zinc-200" />
+					<p class="min-w-0 flex-1 lg:ml-6 lg:truncate text-sm text-zinc-500">
 						{props.description}
 					</p>
 				</div>
 			</div>
-			<div class="flex-shrink-0 flex flex-row items-center gap-6">
+			<div class="max-w-full flex flex-wrap items-center gap-4 lg:gap-6">
 				<Show when={props.cta}>
 					<ActionButton onclick={() => props.onCTA?.()}>
 						{props.cta}

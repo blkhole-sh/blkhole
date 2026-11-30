@@ -29,7 +29,7 @@ func TestAccountCredentials(t *testing.T) {
 	}
 	users := repos.NewUserRepo(conn)
 	crypto := services.NewCryptoService(nil)
-	auth := services.NewAuthService(users, repos.NewScheduleRepo(conn), crypto, jwtauth.New("HS256", []byte("test"), nil))
+	auth := services.NewAuthService(users, repos.NewScheduleRepo(conn), crypto, jwtauth.New("HS256", []byte("test"), nil), repos.NewTwoFactorRepo(conn), []byte("test"))
 	controller := NewAuthController(auth, &MockListService{}, true)
 	original := checkPasswordPwned
 	checkPasswordPwned = func(password string) (bool, error) { return password == "known-breached-password", nil }

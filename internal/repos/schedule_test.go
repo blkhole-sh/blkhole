@@ -19,7 +19,7 @@ func setupScheduleTestDB(t *testing.T) *sql.DB {
 	}
 	queries := []string{
 		`PRAGMA foreign_keys = ON`,
-		`CREATE TABLE user (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL)`,
+		`CREATE TABLE user (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, timezone TEXT NOT NULL DEFAULT 'UTC')`,
 		`CREATE TABLE device (id INTEGER PRIMARY KEY, hash TEXT UNIQUE NOT NULL, name TEXT NOT NULL, os TEXT NOT NULL, user_id INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE)`,
 		`CREATE TABLE schedule (
 			id INTEGER PRIMARY KEY,

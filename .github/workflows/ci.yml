@@ -65,7 +65,11 @@ jobs:
 
       - name: Run Biome
         working-directory: web
-        run: bunx biome check src/
+        run: bunx biome check src/ e2e/ playwright.config.ts
+
+      - name: Run frontend unit tests
+        working-directory: web
+        run: bun test ./src
 
       - name: Run TypeScript check
         working-directory: web
@@ -74,6 +78,14 @@ jobs:
       - name: Build frontend
         working-directory: web
         run: bun run build
+
+      - name: Install Chromium and system dependencies
+        working-directory: web
+        run: bunx playwright install --with-deps --no-shell chromium
+
+      - name: Run frontend browser tests
+        working-directory: web
+        run: bunx playwright test --workers=2
 
   docker:
     name: Docker

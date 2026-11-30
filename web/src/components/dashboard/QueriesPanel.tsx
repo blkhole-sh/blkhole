@@ -1,9 +1,10 @@
 import { Axis, AxisLabel, AxisLine, Chart, Line } from "solid-charts";
-import { Show } from "solid-js";
+import { createMemo, createSignal, onCleanup, Show } from "solid-js";
 import type { QueryStats } from "~/lib/model";
 
 interface Props {
 	stats: QueryStats | undefined;
+	timezone: string;
 	range?: "24h" | "7d" | "30d";
 	tickCount?: number; // number of x-axis ticks, default 4
 }
@@ -20,7 +21,7 @@ export default function QueriesPanel(props: Props) {
 	// Build a map keyed by timestamp so every point carries both series values
 	// as concrete numbers. Series that have no point at a given second default
 	// to 0 — never undefined, so the chart renderer never produces NaN.
-	const data = () => {
+	const data = createMemo(() => {
 		if (!props.stats) return [];
 
 		const byTimestamp = new Map<
@@ -50,14 +51,17 @@ export default function QueriesPanel(props: Props) {
 			byTimestamp.set(ts, row);
 		}
 
-		const format = labelFormats[props.range ?? "24h"] ?? labelFormats["24h"];
-		return [...byTimestamp.values()]
-			.sort((a, b) => a.timestamp - b.timestamp)
-			.map((row) => ({
-				...row,
-				xAxis: new Date(row.timestamp).toLocaleString([], format),
-			}));
-	};
+		return [...byTimestamp.values()].sort((a, b) => a.timestamp - b.timestamp);
+	});
+	const formatter = createMemo(
+		() =>
+			new Intl.DateTimeFormat(undefined, {
+				...labelFormats[props.range ?? "24h"],
+				timeZone: props.timezone,
+				// Keep the two occurrences of an hour distinguishable when clocks go back.
+				...(props.range === "30d" ? {} : { timeZoneName: "shortOffset" }),
+			}),
+	);
 
 	const hasData = () =>
 		data().some((point) => (point.total ?? 0) > 0 || (point.blocked ?? 0) > 0);
@@ -69,22 +73,55 @@ export default function QueriesPanel(props: Props) {
 
 		const first = d[0];
 		if (!first) return [];
-		if (count === 1) return [first.xAxis];
+		const tickCount = Math.min(count, d.length);
+		if (tickCount === 1) return [first.timestamp];
 
-		const ticks: string[] = [];
-		for (let i = 0; i < count; i++) {
-			const idx = Math.floor((i * (d.length - 1)) / (count - 1));
+		const ticks: number[] = [];
+		for (let i = 0; i < tickCount; i++) {
+			const idx = Math.floor((i * (d.length - 1)) / (tickCount - 1));
 			const point = d[idx];
-			if (point) ticks.push(point.xAxis);
+			if (point) ticks.push(point.timestamp);
 		}
 
 		return ticks;
 	};
 
+	const ticks = createMemo(() => getXAxisTicks(props.tickCount ?? 4));
+	// solid-charts estimates tick widths from Latin letters. Measure the actual
+	// localized labels instead so even wide weekdays and offsets fit the SVG.
+	const tickFont = "12px system-ui";
+	const measure = document.createElement("canvas").getContext("2d");
+	const widest = createMemo(() => {
+		if (!measure) return 0;
+		measure.font = tickFont;
+		return Math.max(
+			0,
+			...ticks().map((t) => measure.measureText(formatter().format(t)).width),
+		);
+	});
+	const inset = () => Math.ceil(widest() / 2) + 2;
+	const [plotWidth, setPlotWidth] = createSignal(0);
+	const observeWidth = (line: SVGLineElement) => {
+		const observer = new ResizeObserver(([entry]) =>
+			setPlotWidth(entry?.contentRect.width ?? 0),
+		);
+		observer.observe(line);
+		onCleanup(() => observer.disconnect());
+	};
+	const visibleTicks = createMemo(() => {
+		const all = ticks();
+		if (all.length <= 2) return all;
+		// The categorical axis spaces samples evenly; selected indexes round down.
+		const steps = data().length - 1;
+		const closestGap =
+			(plotWidth() * Math.floor(steps / (all.length - 1))) / steps;
+		return closestGap >= widest() + 8 ? all : [all[0], all[all.length - 1]];
+	});
+
 	return (
 		<div class="pt-8 h-full flex flex-col">
-			<div class="flex flex-row items-center pb-4">
-				<p class="font-medium text-zinc-700 text-sm tracking-wider flex-1">
+			<div class="flex flex-wrap items-center gap-x-4 gap-y-2 pb-4">
+				<p class="font-medium text-zinc-700 text-sm tracking-wider flex-auto">
 					QUERIES PER SECOND
 				</p>
 				<Show when={hasData()}>
@@ -119,7 +156,7 @@ export default function QueriesPanel(props: Props) {
 					</div>
 				</Show>
 			</div>
-			<div class="flex-1">
+			<div class="min-h-0 min-w-0 flex-1">
 				<Show
 					when={hasData()}
 					fallback={
@@ -128,18 +165,23 @@ export default function QueriesPanel(props: Props) {
 						</div>
 					}
 				>
-					<Chart data={data()}>
+					<Chart data={data()} inset={{ left: inset(), right: inset() }}>
 						<Axis axis="y" position="left">
 							<AxisLabel class="text-zinc-400 text-xs" />
 						</Axis>
 						<Axis
 							axis="x"
 							position="bottom"
-							dataKey="xAxis"
-							tickValues={getXAxisTicks(props.tickCount ?? 4)}
+							dataKey="timestamp"
+							tickValues={visibleTicks()}
 						>
-							<AxisLabel class="text-zinc-400 text-xs" />
-							<AxisLine class="stroke-zinc-200" />
+							<AxisLabel
+								interval={1}
+								format={(timestamp) => formatter().format(timestamp)}
+								style={{ font: tickFont }}
+								class="text-zinc-400"
+							/>
+							<AxisLine ref={observeWidth} class="stroke-zinc-200" />
 						</Axis>
 						<Line dataKey="total" stroke-width={2} class="stroke-black" />
 						<Line

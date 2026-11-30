@@ -4,8 +4,11 @@ import { deleteAccountAndLogout } from "./DeleteAccountModal";
 
 const user = {
 	id: 1,
+	twoFactorEnabled: false,
+	isAdmin: true,
 	name: "A",
 	email: "a@example.org",
+	timezone: "UTC",
 	devices: 0,
 	lists: 0,
 	schedules: 0,
