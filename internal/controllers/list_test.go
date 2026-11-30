@@ -21,7 +21,7 @@ type MockListService struct {
 	del  func(int) error
 }
 
-func (m *MockListService) LoadList(_ context.Context, l *model.List) error {
+func (m *MockListService) LoadList(_ context.Context, l *model.List, _ model.ListMetadataPatch) error {
 	if m.load != nil {
 		return m.load(l)
 	}
@@ -38,7 +38,7 @@ func (m *MockListService) SeedDefaults(userID int) error { return nil }
 // MockListRepo satisfies repos.ListRepo
 type MockListRepo struct {
 	CreateFunc     func(l *model.List) (int, error)
-	UpdateFunc     func(id int, l *model.List) error
+	UpdateFunc     func(l *model.List, patch model.ListMetadataPatch) error
 	DeleteFunc     func(id int) error
 	FindByIDFunc   func(id int) (*model.List, error)
 	FindByUserFunc func(userID int) ([]*model.List, error)
@@ -51,9 +51,9 @@ func (m *MockListRepo) Create(l *model.List) (int, error) {
 	l.ID = 1
 	return 1, nil
 }
-func (m *MockListRepo) Update(id int, l *model.List) error {
+func (m *MockListRepo) Update(l *model.List, patch model.ListMetadataPatch) error {
 	if m.UpdateFunc != nil {
-		return m.UpdateFunc(id, l)
+		return m.UpdateFunc(l, patch)
 	}
 	return nil
 }
@@ -85,8 +85,10 @@ func (m *MockListRepo) FindBySchedule(scheduleID int) ([]*model.List, error) {
 	return []*model.List{}, nil
 }
 
-func (m *MockListRepo) EnsureDefault(*model.List) error                   { return nil }
-func (m *MockListRepo) ReplaceRules(*model.List, []repos.ListEntry) error { return nil }
+func (m *MockListRepo) EnsureDefault(*model.List) error { return nil }
+func (m *MockListRepo) ReplaceRules(*model.List, []repos.ListEntry, model.ListMetadataPatch) error {
+	return nil
+}
 
 func TestListController_Create_Success(t *testing.T) {
 	svc := &MockListService{load: func(l *model.List) error {
@@ -255,6 +257,38 @@ func TestListController_ImportErrorsAndOwnership(t *testing.T) {
 	NewListController(repo, svc, mockAuth(1)).Delete(w, withParam(httptest.NewRequest("DELETE", "/lists/4", nil), "id", "4"))
 	if w.Code != 500 {
 		t.Errorf("failed deletion status %d", w.Code)
+	}
+}
+
+func TestListController_CommittedChangeAwaitingDNS(t *testing.T) {
+	repo := &MockListRepo{FindByIDFunc: func(id int) (*model.List, error) {
+		return &model.List{ID: id, UserID: 1}, nil
+	}}
+	pending := fmt.Errorf("%w: temporary database read failure", services.ErrDNSReloadPending)
+	svc := &MockListService{load: func(l *model.List) error {
+		l.ID = 4
+		return pending
+	}, del: func(int) error { return pending }}
+	ctrl := NewListController(repo, svc, mockAuth(1))
+	for _, tc := range []struct {
+		method string
+		handle http.HandlerFunc
+	}{{"PUT", ctrl.Create}, {"PATCH", ctrl.Update}, {"DELETE", ctrl.Delete}} {
+		t.Run(tc.method, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			req := withParam(httptest.NewRequest(tc.method, "/lists/4", strings.NewReader(`{"name":"ads","source":"ads.example"}`)), "id", "4")
+			tc.handle(w, req)
+			var got struct {
+				model.ListDTO
+				Message string `json:"message"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusAccepted || !strings.Contains(got.Message, "DNS refresh pending") {
+				t.Fatalf("expected a committed change with pending DNS, got %d %s", w.Code, w.Body.String())
+			}
+			if tc.method != "DELETE" && (got.ID != 4 || got.Name != "ads") {
+				t.Fatalf("saved list missing from response: %s", w.Body.String())
+			}
+		})
 	}
 }
 

@@ -16,7 +16,7 @@ import (
 
 var (
 	adblockPattern = regexp.MustCompile(`^(@@)?\|\|([^\s^]+)\^$`)
-	hostsPattern   = regexp.MustCompile(`^(?:0\.0\.0\.0|127\.0\.0\.1)\s+([^\s#]+)\s*(?:#.*)?$`)
+	hostsPattern   = regexp.MustCompile(`^(?:0\.0\.0\.0|127\.0\.0\.1)\s+`)
 )
 
 // defaultLists are the curated blocklists seeded for every new user.
@@ -29,7 +29,7 @@ var defaultLists = []struct{ name, description, source string }{
 }
 
 type ListService interface {
-	LoadList(context.Context, *model.List) error
+	LoadList(context.Context, *model.List, model.ListMetadataPatch) error
 	Delete(int) error
 	SeedDefaults(userID int) error
 }
@@ -57,21 +57,24 @@ func parseList(r io.Reader) ([]repos.ListEntry, error) {
 		if line == "" || strings.ContainsRune("#![", rune(line[0])) {
 			continue
 		}
-		candidate := line
+		candidates := []string{line}
 		allowed, hosts := false, false
 		if match := adblockPattern.FindStringSubmatch(line); match != nil {
-			candidate, allowed = match[2], match[1] == "@@"
-		} else if match := hostsPattern.FindStringSubmatch(line); match != nil {
-			candidate, hosts = match[1], true
+			candidates[0], allowed = match[2], match[1] == "@@"
+		} else if prefix := hostsPattern.FindString(line); prefix != "" {
+			names, _, _ := strings.Cut(line[len(prefix):], "#")
+			candidates, hosts = strings.Fields(names), true
 		}
-		domain, ok := normalizeListDomain(candidate)
-		if !ok || (hosts && domain == "localhost.localdomain") {
-			continue
+		for _, candidate := range candidates {
+			domain, ok := normalizeListDomain(candidate)
+			if !ok || (hosts && domain == "localhost.localdomain") {
+				continue
+			}
+			if len(entries) >= 500_000 {
+				return nil, ErrListTooLarge
+			}
+			entries = append(entries, repos.ListEntry{Domain: domain, Allowed: allowed})
 		}
-		if len(entries) >= 500_000 {
-			return nil, ErrListTooLarge
-		}
-		entries = append(entries, repos.ListEntry{Domain: domain, Allowed: allowed})
 	}
 	if limited.N == 0 {
 		return nil, ErrListTooLarge
@@ -91,7 +94,7 @@ func (ls *listService) SeedDefaults(userID int) error {
 		l := &model.List{Name: d.name, Description: d.description, Source: d.source, UserID: userID, IsDefault: true}
 		err := ls.lists.EnsureDefault(l)
 		if err == nil && l.RuleCount == 0 {
-			err = ls.LoadList(context.Background(), l)
+			err = ls.LoadList(context.Background(), l, model.ListMetadataPatch{})
 		}
 		if err != nil {
 			failures = append(failures, fmt.Errorf("seed %q: %w", d.name, err))
@@ -100,12 +103,12 @@ func (ls *listService) SeedDefaults(userID int) error {
 	return errors.Join(failures...)
 }
 
-func (ls *listService) LoadList(ctx context.Context, l *model.List) error {
+func (ls *listService) LoadList(ctx context.Context, l *model.List, patch model.ListMetadataPatch) error {
 	entries, err := ls.readSource(ctx, l.Source)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrListSource, err)
 	}
-	if err := ls.lists.ReplaceRules(l, entries); err != nil {
+	if err := ls.lists.ReplaceRules(l, entries, patch); err != nil {
 		return err
 	}
 	return ls.contentBlocker.Reload()

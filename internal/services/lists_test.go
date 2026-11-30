@@ -126,7 +126,7 @@ func TestListImportEffectiveRules(t *testing.T) {
 	other := &model.List{Name: "other", UserID: user, Source: "shared.example"}
 	load := func(l *model.List) {
 		t.Helper()
-		if err := svc.LoadList(t.Context(), l); err != nil {
+		if err := svc.LoadList(t.Context(), l, model.ListMetadataPatch{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -180,7 +180,7 @@ func TestListImportEffectiveRules(t *testing.T) {
 	svc.client.Transport = listTransport(func(*http.Request) (*http.Response, error) { return listResponse(404, "missing"), nil })
 	for _, bad := range []string{"invalid source", "https://source.test/missing"} {
 		main.Source = bad
-		if err := svc.LoadList(t.Context(), main); !errors.Is(err, ErrListSource) {
+		if err := svc.LoadList(t.Context(), main, model.ListMetadataPatch{}); !errors.Is(err, ErrListSource) {
 			t.Fatal(err)
 		}
 		stored(1, "new.example")
@@ -191,7 +191,7 @@ func TestListImportEffectiveRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	main.Source = "replacement.example"
-	if err := svc.LoadList(t.Context(), main); err == nil {
+	if err := svc.LoadList(t.Context(), main, model.ListMetadataPatch{}); err == nil {
 		t.Fatal("expected transaction failure")
 	}
 	stored(1, "new.example")

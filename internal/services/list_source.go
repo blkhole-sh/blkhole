@@ -67,11 +67,22 @@ func publicListIP(ip netip.Addr) bool {
 }
 
 func dialListHost(ctx context.Context, network, address string) (net.Conn, error) {
+	return dialListHostWith(ctx, network, address, net.DefaultResolver.LookupNetIP, new(net.Dialer).DialContext)
+}
+
+func dialListHostWith(ctx context.Context, network, address string,
+	lookup func(context.Context, string, string) ([]netip.Addr, error),
+	dial func(context.Context, string, string) (net.Conn, error),
+) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
 		return nil, err
 	}
-	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	// Transport may dial without the request deadline. Leave time within the
+	// client's 30s budget for TLS and the response, even if DNS or TCP stalls.
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	ips, err := lookup(ctx, "ip", host)
 	if err != nil {
 		return nil, err
 	}
@@ -80,11 +91,16 @@ func dialListHost(ctx context.Context, network, address string) (net.Conn, error
 			return nil, errors.New("blocklist destination is not public")
 		}
 	}
-	// Dial only the addresses we validated; do not resolve the hostname again.
-	var dialer net.Dialer
-	for _, ip := range ips {
+	// Share the remaining time among the validated IPs; never resolve again.
+	deadline, _ := ctx.Deadline()
+	for i, ip := range ips {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		attempt, cancelAttempt := context.WithTimeout(ctx, time.Until(deadline)/time.Duration(len(ips)-i))
 		var conn net.Conn
-		conn, err = dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		conn, err = dial(attempt, network, net.JoinHostPort(ip.String(), port))
+		cancelAttempt()
 		if err == nil {
 			return conn, nil
 		}

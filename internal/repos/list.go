@@ -13,7 +13,7 @@ import (
 // ListRepo defines the interface for list repository operations
 type ListRepo interface {
 	Create(l *model.List) (int, error)
-	Update(id int, l *model.List) error
+	Update(l *model.List, patch model.ListMetadataPatch) error
 	Delete(id int) error
 	LinkSchedule(id int, scheduleID int) error
 	LoadRules(id int) ([]model.Rule, error)
@@ -25,7 +25,7 @@ type ListRepo interface {
 	FindByUser(userID int) ([]*model.List, error)
 	FindBySchedule(scheduleID int) ([]*model.List, error)
 	EnsureDefault(l *model.List) error
-	ReplaceRules(l *model.List, entries []ListEntry) error
+	ReplaceRules(l *model.List, entries []ListEntry, patch model.ListMetadataPatch) error
 }
 
 // listRepo implements the ListRepo interface
@@ -50,11 +50,12 @@ func (lr *listRepo) Create(l *model.List) (int, error) {
 	return l.ID, err
 }
 
-// Update modifies an existing list with given ID in the database
-func (lr *listRepo) Update(id int, l *model.List) error {
-	query := "UPDATE list SET name=?, description=? WHERE id=?"
-	_, err := lr.db.ExecContext(lr.ctx, query, l.Name, l.Description, id)
-	return err
+// Update applies only the supplied metadata, using current DB values for the response.
+func (lr *listRepo) Update(l *model.List, patch model.ListMetadataPatch) error {
+	const query = `UPDATE list SET name=COALESCE(?, name), description=COALESCE(?, description)
+    WHERE id=? AND user_id=? RETURNING name, COALESCE(description,''), COALESCE(source,''),
+    (SELECT COUNT(*) FROM list_rule WHERE list_id=list.id)`
+	return lr.db.QueryRowContext(lr.ctx, query, patch.Name, patch.Description, l.ID, l.UserID).Scan(&l.Name, &l.Description, &l.Source, &l.RuleCount)
 }
 
 // Delete removes an existing list with given ID from the database

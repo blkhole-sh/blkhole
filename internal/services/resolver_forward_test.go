@@ -43,6 +43,8 @@ func TestResolver_UpstreamReply(t *testing.T) {
 		{"nxdomain", dns.RcodeNameError, 0, false},
 		{"servfail", dns.RcodeServerFailure, 123, true},
 		{"large", dns.RcodeSuccess, 23, false},
+		{"extended-edns", dns.RcodeBadVers, 41, true},
+		{"extended-no-edns", dns.RcodeBadVers, 42, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			msg := newTestDNSMsg("test.example")
@@ -77,6 +79,7 @@ func TestResolver_UpstreamReply(t *testing.T) {
 					chunk := strings.Repeat("x", 240)
 					res.Answer = []dns.RR{&dns.TXT{Hdr: dns.RR_Header{Name: "test.example.", Rrtype: dns.TypeTXT, Class: dns.ClassINET}, Txt: []string{chunk, chunk, chunk}}}
 				}
+				res.SetEdns0(1232, tc.edns)
 				if err := w.WriteMsg(res); err != nil {
 					t.Error(err)
 				}
@@ -86,7 +89,23 @@ func TestResolver_UpstreamReply(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if res.Rcode != tc.rcode || res.Id != tc.id || !res.RecursionAvailable {
+			wantRcode := tc.rcode
+			if tc.rcode == dns.RcodeBadVers && !tc.edns {
+				wantRcode = dns.RcodeServerFailure
+			}
+			wire, err := res.Pack()
+			if err != nil {
+				t.Fatal(err)
+			}
+			res = new(dns.Msg)
+			if err := res.Unpack(wire); err != nil {
+				t.Fatal(err)
+			}
+			opt := res.IsEdns0()
+			if (opt != nil) != tc.edns || (opt != nil && (!opt.Do() || opt.UDPSize() != 1232)) {
+				t.Fatalf("unexpected response OPT for client EDNS=%v: %v", tc.edns, opt)
+			}
+			if res.Rcode != wantRcode || res.Id != tc.id || !res.RecursionAvailable {
 				t.Fatalf("bad reply header: %+v", res.MsgHdr)
 			}
 			if tc.rcode == dns.RcodeNameError && (len(res.Ns) != 1 || res.Ns[0].Header().Rrtype != dns.TypeSOA || len(res.Extra) != 1 || res.Extra[0].Header().Rrtype != dns.TypeA) {

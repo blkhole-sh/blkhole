@@ -198,7 +198,13 @@ func (uc *userController) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	clearAuthCookies(w, uc.secureCookies)
-	if !reloadBlocker(w, uc.contentBlocker) {
+	if err := uc.contentBlocker.Reload(); err != nil {
+		if errors.Is(err, services.ErrDNSReloadPending) {
+			writeDNSPending(w, err, nil)
+		} else {
+			log.Printf("account deleted but DNS refresh unavailable: %v", err)
+			http.Error(w, "Account deleted but DNS refresh unavailable", http.StatusServiceUnavailable)
+		}
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

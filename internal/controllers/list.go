@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -68,7 +69,10 @@ func (lc *listController) requireList(w http.ResponseWriter, r *http.Request, id
 // separately bound the decoded source. Allow space for JSON escaping and fields.
 const maxListRequestBytes = services.MaxListSourceBytes * 2
 
-type listInput struct{ Name, Description, Source *string }
+type listInput struct {
+	model.ListMetadataPatch
+	Source *string
+}
 
 func decodeListInput(w http.ResponseWriter, r *http.Request, l *model.List, maxBytes int64) (listInput, bool) {
 	var input listInput
@@ -111,9 +115,14 @@ func decodeListInput(w http.ResponseWriter, r *http.Request, l *model.List, maxB
 	return input, true
 }
 
-func (lc *listController) load(w http.ResponseWriter, r *http.Request, l *model.List) {
-	if err := lc.listService.LoadList(r.Context(), l); err != nil {
+func (lc *listController) load(w http.ResponseWriter, r *http.Request, l *model.List, patch model.ListMetadataPatch) {
+	if err := lc.listService.LoadList(r.Context(), l, patch); err != nil {
 		switch {
+		case errors.Is(err, services.ErrDNSReloadPending):
+			dto := l.ToDTO()
+			writeDNSPending(w, err, &dto)
+		case errors.Is(err, sql.ErrNoRows):
+			http.Error(w, "List no longer exists", http.StatusConflict)
 		case errors.Is(err, services.ErrListTooLarge):
 			http.Error(w, "List source too large", http.StatusRequestEntityTooLarge)
 		case errors.Is(err, services.ErrListSource):
@@ -133,10 +142,11 @@ func (lc *listController) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	l := &model.List{UserID: user.ID}
-	if _, ok := decodeListInput(w, r, l, maxListRequestBytes); !ok {
+	input, ok := decodeListInput(w, r, l, maxListRequestBytes)
+	if !ok {
 		return
 	}
-	lc.load(w, r, l)
+	lc.load(w, r, l, input.ListMetadataPatch)
 }
 
 func (lc *listController) FindByID(w http.ResponseWriter, r *http.Request) {
@@ -215,14 +225,18 @@ func (lc *listController) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.Source == nil {
-		if err := lc.lists.Update(id, l); err != nil {
+		if err := lc.lists.Update(l, input.ListMetadataPatch); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				http.Error(w, "List no longer exists", http.StatusConflict)
+				return
+			}
 			http.Error(w, "Unable to update list", http.StatusInternalServerError)
 			return
 		}
 		json.NewEncoder(w).Encode(l.ToDTO())
 		return
 	}
-	lc.load(w, r, l)
+	lc.load(w, r, l, input.ListMetadataPatch)
 }
 
 func (lc *listController) Delete(w http.ResponseWriter, r *http.Request) {
@@ -246,7 +260,11 @@ func (lc *listController) Delete(w http.ResponseWriter, r *http.Request) {
 
 	// Delete blocklist from db
 	if err := lc.listService.Delete(id); err != nil {
-		log.Printf("failed to delete or reload list %d: %v", id, err)
+		if errors.Is(err, services.ErrDNSReloadPending) {
+			writeDNSPending(w, err, nil)
+			return
+		}
+		log.Printf("failed to delete list %d: %v", id, err)
 		http.Error(w, "Unable to delete list", http.StatusInternalServerError)
 		return
 	}

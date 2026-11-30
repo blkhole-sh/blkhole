@@ -425,6 +425,7 @@ func TestContentBlocker_ReloadFailureKeepsPublishedCache(t *testing.T) {
 	domains := repos.NewDomainRepo(db)
 
 	contentBlocker := NewContentBlocker(devices, rules, schedules, domains, cache.NewDeviceCache())
+	defer contentBlocker.Stop()
 	userID := createTestUser(t, users)
 	deviceHash := createTestDevice(t, devices, userID)
 	listID := createTestList(t, lists, rules, domains, userID, []string{"still-blocked.com"})

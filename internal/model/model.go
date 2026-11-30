@@ -50,6 +50,11 @@ type Rule struct {
 	Allowed  bool `json:"allowed"`
 }
 
+// ListMetadataPatch distinguishes omitted PATCH fields from an explicit empty value.
+type ListMetadataPatch struct {
+	Name, Description *string
+}
+
 // List represents a list of domain rules
 type List struct {
 	Name        string `json:"name"`

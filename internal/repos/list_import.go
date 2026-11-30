@@ -14,17 +14,19 @@ type ListEntry struct {
 
 // ReplaceRules commits the list metadata, shared rules, list-specific links and
 // count together. Only this list's links are removed, never the shared rules.
-func (lr *listRepo) ReplaceRules(l *model.List, entries []ListEntry) error {
+func (lr *listRepo) ReplaceRules(l *model.List, entries []ListEntry, patch model.ListMetadataPatch) error {
 	tx, err := lr.db.BeginTx(lr.ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	id := l.ID
+	name, description := l.Name, l.Description
 	if id == 0 {
 		err = tx.QueryRow(`INSERT INTO list (name, description, source, user_id, is_default) VALUES (?, ?, ?, ?, ?) RETURNING id`, l.Name, l.Description, l.Source, l.UserID, l.IsDefault).Scan(&id)
 	} else {
-		err = tx.QueryRow(`UPDATE list SET name=?, description=?, source=? WHERE id=? AND user_id=? RETURNING id`, l.Name, l.Description, l.Source, id, l.UserID).Scan(&id)
+		err = tx.QueryRow(`UPDATE list SET name=COALESCE(?, name), description=COALESCE(?, description), source=?
+      WHERE id=? AND user_id=? RETURNING name, COALESCE(description,'')`, patch.Name, patch.Description, l.Source, id, l.UserID).Scan(&name, &description)
 	}
 	if err != nil {
 		return err
@@ -44,6 +46,7 @@ func (lr *listRepo) ReplaceRules(l *model.List, entries []ListEntry) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	l.Name, l.Description = name, description
 	l.ID, l.Count, l.RuleCount, l.Rules = id, count, count, nil
 	return nil
 }
