@@ -1,6 +1,7 @@
 /**
  * API client for authenticated requests to the blkhole server backend
  */
+import { setDnsRefreshPending } from "./dnsRefreshNotice";
 import type {
 	Device,
 	List,
@@ -14,128 +15,140 @@ import type {
 
 const API_BASE = "/api";
 
-/**
- * Login user with email and password
- * Backend will set secure HttpOnly cookies automatically
- * @param email - User email
- * @param password - User password
- * @returns Promise containing user data
- * @throws Error on login failure
- */
-export const login = async (email: string, password: string) => {
-	const response = await fetch(`${API_BASE}/auth/login`, {
-		method: "POST",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({ email, password }),
-		credentials: "include", // Include cookies in request
-	});
+const SIGNED_OUT = "blkhole:signed-out";
+export const isSignedOut = () => localStorage.getItem(SIGNED_OUT) !== null;
 
-	if (!response.ok) {
-		throw new Error(await response.text());
-	}
+export class RefreshRejected extends Error {}
+export class SessionChanged extends Error {}
 
-	const responseData = await response.json();
-	const { user: userData } = responseData;
-
-	// Store user data in localStorage (not sensitive)
-	localStorage.setItem("user", JSON.stringify(userData));
-
-	return { user: userData };
-};
-
-/**
- * Register user with email and password
- * Backend will set secure HttpOnly cookies automatically
- * @param email - User email
- * @param password - User password
- * @returns Promise containing user data
- * @throws Error on registration failure
- */
-export const register = async (email: string, password: string) => {
-	const response = await fetch(`${API_BASE}/auth/register`, {
-		method: "POST",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({ email, password }),
-		credentials: "include", // Include cookies in request
-	});
-
-	if (!response.ok) {
-		throw new Error(await response.text());
-	}
-
-	const responseData = await response.json();
-	const { user: userData } = responseData;
-
-	// Store user data in localStorage (not sensitive)
-	localStorage.setItem("user", JSON.stringify(userData));
-
-	return { user: userData };
-};
-
-/**
- * Logout user by calling backend logout endpoint
- * @returns Promise that resolves when logout is complete
- */
-export const logout = async () => {
-	try {
-		await fetch(`${API_BASE}/auth/logout`, {
-			method: "POST",
-			credentials: "include",
-		});
-	} catch (error) {
-		// Logout endpoint might fail, but we still want to clear local data
-		console.warn("Logout endpoint failed:", error);
-	}
-
-	// Clear local user data
-	localStorage.removeItem("user");
-};
-
-class RefreshRejected extends Error {}
-
+let identity = 0;
+let identityChange: Promise<unknown> | undefined;
 let refreshInFlight: Promise<{ user: User }> | undefined;
 let refreshGeneration = 0;
 
-const requestRefresh = async (): Promise<{ user: User }> => {
+function requireIdentity(expected: number) {
+	if (identity !== expected) throw new SessionChanged("Session changed");
+}
+
+// Set-Cookie is applied by the browser before JS sees the response. Drain any
+// earlier cookie writer, even on failure, before sending the next identity change.
+function changeIdentity<T>(
+	action: (current: number) => Promise<T>,
+): Promise<T> {
+	const current = ++identity;
+	const previous = identityChange ?? refreshInFlight;
+	const run = () => action(current);
+	const pending = (previous ? previous.then(run, run) : run()).finally(() => {
+		if (identityChange === pending) identityChange = undefined;
+	});
+	identityChange = pending;
+	return pending;
+}
+
+const authenticate = (
+	endpoint: "login" | "register",
+	email: string,
+	password: string,
+) =>
+	changeIdentity(async (current) => {
+		const response = await fetch(`${API_BASE}/auth/${endpoint}`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ email, password }),
+			credentials: "include",
+		});
+		if (!response.ok) throw new Error(await response.text());
+		const { user }: { user: User } = await response.json();
+		requireIdentity(current);
+		localStorage.setItem("user", JSON.stringify(user));
+		localStorage.removeItem(SIGNED_OUT);
+		return { user };
+	});
+
+export const login = (email: string, password: string) =>
+	authenticate("login", email, password);
+export const register = (email: string, password: string) =>
+	authenticate("register", email, password);
+
+export const logout = () => {
+	// HttpOnly cookies can survive a failed POST. Only a new, explicit login or
+	// registration is allowed to restore the session after a local sign-out.
+	localStorage.setItem(SIGNED_OUT, "1");
+	localStorage.removeItem("user");
+	return changeIdentity(async () => {
+		try {
+			const response = await fetch(`${API_BASE}/auth/logout`, {
+				method: "POST",
+				credentials: "include",
+			});
+			if (!response.ok) throw new Error(`HTTP ${response.status}`);
+		} catch (error) {
+			console.warn("Logout endpoint failed:", error);
+		}
+	});
+};
+
+const requestRefresh = async (current: number): Promise<{ user: User }> => {
 	const response = await fetch(`${API_BASE}/auth/refresh`, {
 		method: "POST",
 		credentials: "include",
 	});
+	requireActiveSession(current);
 	if (response.status === 401 || response.status === 403) {
 		localStorage.removeItem("user");
 		throw new RefreshRejected("Authentication failed");
 	}
 	if (!response.ok) throw new Error(`Token refresh failed: ${response.status}`);
 	const { user } = await response.json();
+	requireActiveSession(current);
 	localStorage.setItem("user", JSON.stringify(user));
 	refreshGeneration++;
 	return { user };
 };
 
-export const refreshAuth = () => {
-	refreshInFlight ??= requestRefresh().finally(() => {
+function requireActiveSession(current: number) {
+	requireIdentity(current);
+	if (isSignedOut()) throw new RefreshRejected("Signed out");
+	if (identityChange) throw new SessionChanged("Session changing");
+}
+
+export const refreshAuth = async () => {
+	const current = identity;
+	requireActiveSession(current);
+	refreshInFlight ??= requestRefresh(current).finally(() => {
 		refreshInFlight = undefined;
 	});
-	return refreshInFlight;
+	try {
+		return await refreshInFlight;
+	} catch (error) {
+		requireIdentity(current);
+		throw error;
+	}
 };
 
 const authenticatedFetch = async (endpoint: string, options?: RequestInit) => {
+	const current = identity;
 	const generation = refreshGeneration;
 	const request = () =>
 		fetch(`${API_BASE}${endpoint}`, { ...options, credentials: "include" });
+	requireActiveSession(current);
 	let response = await request();
+	requireActiveSession(current);
 	if (response.status === 401) {
 		// Another request may already have refreshed while this 401 was in transit.
 		if (generation === refreshGeneration) {
 			try {
 				await refreshAuth();
 			} catch (error) {
+				requireIdentity(current);
 				if (error instanceof RefreshRejected)
 					window.location.href = "/auth/signin";
 				throw error;
 			}
 		}
+		requireActiveSession(current);
 		response = await request();
+		requireActiveSession(current);
 	}
 	if (!response.ok) throw new Error(`API Error: ${response.status}`);
 	return response;
@@ -146,6 +159,14 @@ const api = async <T>(endpoint: string, options?: RequestInit): Promise<T> => {
 		headers: { "Content-Type": "application/json" },
 		...options,
 	});
+	if (
+		response.status === 202 &&
+		((options?.method === "PUT" && endpoint === "/lists") ||
+			(options?.method === "PATCH" && /^\/lists\/\d+$/.test(endpoint)) ||
+			(options?.method === "DELETE" && /^\/(lists|users)\/\d+$/.test(endpoint)))
+	) {
+		setDnsRefreshPending(true);
+	}
 	return response.status === 204 ? (undefined as T) : response.json();
 };
 
@@ -221,13 +242,11 @@ export const deleteDevice = (id: number): Promise<void> =>
 /** Update a blocklist by ID */
 export const updateList = (
 	id: number,
-	name: string,
-	description: string,
-	source: string,
+	{ name, source }: Partial<Pick<List, "name" | "source">>,
 ): Promise<List> =>
 	api(`/lists/${id}`, {
 		method: "PATCH",
-		body: JSON.stringify({ name, description, source }),
+		body: JSON.stringify({ name, source }),
 	});
 
 /** Delete a blocklist by ID */

@@ -8,6 +8,7 @@ import {
 	onMount,
 	type ResourceReturn,
 	Show,
+	untrack,
 } from "solid-js";
 import ActivityPanel from "~/components/dashboard/ActivityPanel";
 import DashboardSidebar from "~/components/dashboard/DashboardSidebar";
@@ -29,12 +30,22 @@ import {
 type TimeRange = "24h" | "7d" | "30d";
 const LOG_PAGE_SIZE = 8;
 
-// Keep the last successful response mounted while refreshing or retrying.
-function panelData<T>([resource, { refetch }]: ResourceReturn<T>) {
+// Keep the last successful response mounted only for the filters it belongs to.
+function panelData<T>(
+	[resource, { refetch }]: ResourceReturn<T>,
+	key = () => "",
+) {
+	const snapshot = createMemo<{ key: string; data: T } | undefined>(
+		(previous) =>
+			resource.state === "ready"
+				? { key: untrack(key), data: resource.latest }
+				: previous,
+	);
 	return {
-		data: createMemo<T | undefined>((previous) =>
-			resource.state === "ready" ? resource.latest : previous,
-		),
+		data: () => {
+			const last = snapshot();
+			return last?.key === key() ? last.data : undefined;
+		},
 		failed: () => !!resource.error,
 		retry: () => {
 			if (resource.error) void refetch();
@@ -48,6 +59,7 @@ export default function Dashboard() {
 	const [deviceId, setDeviceId] = createSignal("");
 	const [logPage, setLogPage] = createSignal(0);
 	const [exportOpen, setExportOpen] = createSignal(false);
+	const statsKey = () => `${range()}:${deviceId()}`;
 	const stats = panelData(
 		createResource(
 			() => ({ tick: tick(), range: range(), deviceId: deviceId() }),
@@ -57,6 +69,7 @@ export default function Dashboard() {
 					source.deviceId ? Number(source.deviceId) : undefined,
 				),
 		),
+		statsKey,
 	);
 	const schedules = panelData(
 		createResource(
@@ -82,6 +95,7 @@ export default function Dashboard() {
 					offset: source.page * LOG_PAGE_SIZE,
 				}),
 		),
+		() => `${statsKey()}:${logPage()}`,
 	);
 	const panels = [stats, logs, schedules, devices, lists];
 	const selectDevice = (id: string) =>

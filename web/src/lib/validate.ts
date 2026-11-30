@@ -22,9 +22,12 @@ export const url =
 	(v: string): string | undefined => {
 		const value = v.trim();
 		if (!value) return undefined;
-		return /^https:\/\/[^/\\\s][^\\\s]*$/.test(value) && URL.canParse(value)
-			? undefined
-			: msg;
+		if (!/^https:\/\/[^/@?#\\\s]+(?:[/?#][^\\\s]*)?$/i.test(value)) return msg;
+		try {
+			return new URL(value).hostname ? undefined : msg;
+		} catch {
+			return msg;
+		}
 	};
 
 /** Returns an error if the value isn't a valid DNS hostname. */
