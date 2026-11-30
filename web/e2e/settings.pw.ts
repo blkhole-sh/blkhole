@@ -4,12 +4,13 @@ for (const [id, isAdmin] of [
 	[1, true],
 	[2, false],
 ] as const) {
-	test(`account ${id} can save its email${isAdmin ? " and instance DNS" : " without accessing DNS"}`, async ({
+	test(`account ${id} can save email and timezone${isAdmin ? " and instance DNS" : " without accessing DNS"}`, async ({
 		page,
 	}) => {
 		const user = {
 			id,
 			email: "old@example.test",
+			timezone: "US/Eastern",
 			isAdmin,
 			name: "Test",
 			lists: 0,
@@ -17,7 +18,12 @@ for (const [id, isAdmin] of [
 			devices: 0,
 		};
 		const calls: string[] = [];
-		let email = user.email;
+		const edits: unknown[] = [];
+		if (!isAdmin) {
+			await page.addInitScript(() =>
+				Reflect.deleteProperty(Intl, "supportedValuesOf"),
+			);
+		}
 		let upstreamDns = "9.9.9.9:53";
 		await page.addInitScript(
 			(stale) => localStorage.setItem("user", JSON.stringify(stale)),
@@ -30,8 +36,10 @@ for (const [id, isAdmin] of [
 			if (key === "POST /api/auth/refresh")
 				return route.fulfill({ json: { user } });
 			if (key === `PATCH /api/users/${id}`) {
-				email = req.postDataJSON().email;
-				return route.fulfill({ json: { ...user, email } });
+				const patch = req.postDataJSON();
+				edits.push(patch);
+				Object.assign(user, patch);
+				return route.fulfill({ status: isAdmin ? 200 : 202, json: user });
 			}
 			if (isAdmin && key === "GET /api/settings")
 				return route.fulfill({ json: { upstreamDns } });
@@ -52,12 +60,30 @@ for (const [id, isAdmin] of [
 		} else {
 			await expect(dns).toHaveCount(0);
 		}
+		const zone = page.getByRole("combobox", { name: "TIMEZONE" });
+		await expect(zone).toHaveValue("US/Eastern");
+		await zone.fill("Asia/Kathmandu");
 		await page.getByLabel("EMAIL", { exact: true }).fill("new@example.test");
-		await page.getByRole("button", { name: "SAVE", exact: true }).click();
-		await expect.poll(() => email).toBe("new@example.test");
-		await expect(
-			page.getByRole("button", { name: "SAVE", exact: true }),
-		).toBeVisible();
+		const save = page.getByRole("button", { name: "SAVE", exact: true });
+		await save.click();
+		await expect
+			.poll(() => edits)
+			.toEqual([{ email: "new@example.test", timezone: "Asia/Kathmandu" }]);
+		await expect(save).toBeVisible();
+		await zone.fill("UTC");
+		await save.click();
+		await expect.poll(() => edits.at(1)).toEqual({ timezone: "UTC" });
+		await expect
+			.poll(() =>
+				page.evaluate(
+					() => JSON.parse(localStorage.getItem("user") ?? "null")?.timezone,
+				),
+			)
+			.toBe("UTC");
+		if (!isAdmin)
+			await expect(
+				page.getByText("Your change was saved.", { exact: false }),
+			).toBeVisible();
 		expect(calls.filter((call) => call.endsWith("/api/settings"))).toEqual(
 			isAdmin ? ["GET /api/settings", "PATCH /api/settings"] : [],
 		);

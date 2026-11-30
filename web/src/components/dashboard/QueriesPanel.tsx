@@ -1,9 +1,10 @@
 import { Axis, AxisLabel, AxisLine, Chart, Line } from "solid-charts";
-import { Show } from "solid-js";
+import { createMemo, Show } from "solid-js";
 import type { QueryStats } from "~/lib/model";
 
 interface Props {
 	stats: QueryStats | undefined;
+	timezone: string;
 	range?: "24h" | "7d" | "30d";
 	tickCount?: number; // number of x-axis ticks, default 4
 }
@@ -20,7 +21,7 @@ export default function QueriesPanel(props: Props) {
 	// Build a map keyed by timestamp so every point carries both series values
 	// as concrete numbers. Series that have no point at a given second default
 	// to 0 — never undefined, so the chart renderer never produces NaN.
-	const data = () => {
+	const data = createMemo(() => {
 		if (!props.stats) return [];
 
 		const byTimestamp = new Map<
@@ -50,14 +51,17 @@ export default function QueriesPanel(props: Props) {
 			byTimestamp.set(ts, row);
 		}
 
-		const format = labelFormats[props.range ?? "24h"] ?? labelFormats["24h"];
-		return [...byTimestamp.values()]
-			.sort((a, b) => a.timestamp - b.timestamp)
-			.map((row) => ({
-				...row,
-				xAxis: new Date(row.timestamp).toLocaleString([], format),
-			}));
-	};
+		return [...byTimestamp.values()].sort((a, b) => a.timestamp - b.timestamp);
+	});
+	const formatter = createMemo(
+		() =>
+			new Intl.DateTimeFormat(undefined, {
+				...labelFormats[props.range ?? "24h"],
+				timeZone: props.timezone,
+				// Keep the two occurrences of an hour distinguishable when clocks go back.
+				...(props.range === "30d" ? {} : { timeZoneName: "shortOffset" }),
+			}),
+	);
 
 	const hasData = () =>
 		data().some((point) => (point.total ?? 0) > 0 || (point.blocked ?? 0) > 0);
@@ -69,13 +73,14 @@ export default function QueriesPanel(props: Props) {
 
 		const first = d[0];
 		if (!first) return [];
-		if (count === 1) return [first.xAxis];
+		const tickCount = Math.min(count, d.length);
+		if (tickCount === 1) return [first.timestamp];
 
-		const ticks: string[] = [];
-		for (let i = 0; i < count; i++) {
-			const idx = Math.floor((i * (d.length - 1)) / (count - 1));
+		const ticks: number[] = [];
+		for (let i = 0; i < tickCount; i++) {
+			const idx = Math.floor((i * (d.length - 1)) / (tickCount - 1));
 			const point = d[idx];
-			if (point) ticks.push(point.xAxis);
+			if (point) ticks.push(point.timestamp);
 		}
 
 		return ticks;
@@ -135,10 +140,13 @@ export default function QueriesPanel(props: Props) {
 						<Axis
 							axis="x"
 							position="bottom"
-							dataKey="xAxis"
+							dataKey="timestamp"
 							tickValues={getXAxisTicks(props.tickCount ?? 4)}
 						>
-							<AxisLabel class="text-zinc-400 text-xs" />
+							<AxisLabel
+								format={(timestamp) => formatter().format(timestamp)}
+								class="text-zinc-400 text-xs"
+							/>
 							<AxisLine class="stroke-zinc-200" />
 						</Axis>
 						<Line dataKey="total" stroke-width={2} class="stroke-black" />

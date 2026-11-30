@@ -11,6 +11,7 @@ const user = {
 	isAdmin: false,
 	name: "User",
 	email: "user@example.com",
+	timezone: "UTC",
 	devices: 0,
 	lists: 0,
 	schedules: 0,

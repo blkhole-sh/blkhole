@@ -9,6 +9,7 @@ interface Props {
 	onInput?: JSX.EventHandlerUnion<HTMLInputElement, InputEvent>;
 	type?: "text" | "email" | "password";
 	placeholder?: string;
+	list?: string;
 	hint?: string;
 	error?: string | undefined;
 	validate?: (value: string) => string | undefined;
@@ -39,6 +40,7 @@ export default function TextInput(props: Props) {
 						<input
 							id={props.label}
 							type={props.type ?? "text"}
+							list={props.list}
 							placeholder={props.placeholder ?? ""}
 							value={props.value}
 							onInput={props.onInput}

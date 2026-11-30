@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -196,14 +197,20 @@ func TestStatsController_GetQueryStats_DeviceFilter(t *testing.T) {
 			}
 			return []model.DomainStat{{Domain: "example.com", Count: 4, Blocked: 1}}, nil
 		},
-		GetHourlyActivityFn: func(_ []string, _, _ time.Time) (map[string][]int, error) {
+		GetHourlyActivityFn: func(_ []string, from, to time.Time) (map[string][]int, error) {
+			if from.Location().String() != "Asia/Kathmandu" || to.Sub(from) != 24*time.Hour {
+				t.Fatalf("activity range = %s to %s; want 24 hours in the user's timezone", from, to)
+			}
 			return map[string][]int{"mac": make([]int, 24)}, nil
 		},
 		GetLastQueriesFn: func(_ []string) (map[string]time.Time, error) {
 			return map[string]time.Time{}, nil
 		},
 	}
-	controller := NewStatsController(statsCache, deviceRepo, queryLogs, mockAuth(1))
+	auth := &MockAuthService{UserFromContextFunc: func(context.Context) (*model.User, error) {
+		return &model.User{ID: 1, Timezone: "Asia/Kathmandu"}, nil
+	}}
+	controller := NewStatsController(statsCache, deviceRepo, queryLogs, auth)
 	req := withParam(httptest.NewRequest(http.MethodGet, "/users/1/stats?range=24h&deviceId=1", nil), "userId", "1")
 	rr := httptest.NewRecorder()
 

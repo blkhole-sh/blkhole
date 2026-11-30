@@ -8,6 +8,7 @@ type User struct {
 	ID           int    `json:"id"`
 	Name         string `json:"name"`
 	Email        string `json:"email"`
+	Timezone     string `json:"timezone"`
 	PasswordHash string `json:"-"`
 	DeviceIDs    []int  `json:"deviceIds"`
 	ListIDs      []int  `json:"listIds"`
@@ -90,6 +91,9 @@ type Schedule struct {
 	Sunday      bool     `json:"sunday"`
 	ID          int      `json:"id"`
 	IsDefault   bool     `json:"isDefault"`
+
+	// OwnerTimezone comes from the user record, not the schedule request body.
+	OwnerTimezone string `json:"-"`
 }
 
 // QueryLog represents a single logged DNS query
@@ -157,6 +161,7 @@ func (u User) ToDTO() UserDTO {
 		ID:        u.ID,
 		Name:      u.Name,
 		Email:     u.Email,
+		Timezone:  u.Timezone,
 		IsAdmin:   u.IsAdmin(),
 		Devices:   len(u.DeviceIDs),
 		Lists:     len(u.ListIDs),

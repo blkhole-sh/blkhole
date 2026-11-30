@@ -23,11 +23,12 @@ type ScheduleCache interface {
 // scheduleWindow holds a schedule's active days and time-of-day window with
 // 5-minute slot precision
 type scheduleWindow struct {
+	location  *time.Location
 	active    bool
 	days      uint8 // Monday=bit0, Tuesday=bit1, ..., Sunday=bit6
 	allDay    bool
 	startSlot uint16 // inclusive, 0-287
-	endSlot   uint16 // inclusive, 0-287
+	endSlot   uint16 // exclusive, 0-287
 }
 
 type scheduleSnapshot struct {
@@ -136,9 +137,14 @@ func convertToWindow(schedule *model.Schedule) scheduleWindow {
 		}
 	}
 
+	location, err := model.LoadTimezone(schedule.OwnerTimezone)
+	if err != nil {
+		location = time.UTC
+	}
 	return scheduleWindow{
-		active: schedule.Active,
-		days:   days,
+		location: location,
+		active:   schedule.Active,
+		days:     days,
 		// Equal start and end time means all day
 		allDay:    schedule.StartTime == schedule.EndTime,
 		startSlot: timeStringToSlot(schedule.StartTime),
@@ -151,7 +157,7 @@ func convertToWindow(schedule *model.Schedule) scheduleWindow {
 // midnight (e.g. 22:00-06:00).
 func (w scheduleWindow) coversSlot(day uint8, slot uint16) bool {
 	// For the after-midnight tail, day selection belongs to the previous day.
-	if w.startSlot > w.endSlot && slot <= w.endSlot {
+	if w.startSlot > w.endSlot && slot < w.endSlot {
 		day = (day + 6) % 7
 	}
 	if !w.active || w.days&(1<<day) == 0 {
@@ -161,10 +167,10 @@ func (w scheduleWindow) coversSlot(day uint8, slot uint16) bool {
 		return true
 	}
 	if w.startSlot <= w.endSlot {
-		return w.startSlot <= slot && slot <= w.endSlot
+		return w.startSlot <= slot && slot < w.endSlot
 	}
 	// Overnight window
-	return slot >= w.startSlot || slot <= w.endSlot
+	return slot >= w.startSlot || slot < w.endSlot
 }
 
 // timeStringToSlot converts "HH:MM" format to 5-minute slot number (0-287)
@@ -211,12 +217,13 @@ func (sc *scheduleCache) HasRule(scheduleIDs []int, ruleID int) bool {
 
 // ScheduleActiveAt evaluates an uncached schedule with the same window as DNS lookups.
 func ScheduleActiveAt(schedule *model.Schedule, now time.Time) bool {
-	return convertToWindow(schedule).coversSlot(scheduleSlot(now))
+	return convertToWindow(schedule).activeAt(now)
 }
 
-func scheduleSlot(now time.Time) (uint8, uint16) {
+func (w scheduleWindow) activeAt(now time.Time) bool {
+	local := now.In(w.location)
 	// Convert Go's Sunday=0 to Monday=0, then truncate to the five-minute slot.
-	return uint8((now.Weekday() + 6) % 7), uint16(now.Hour()*slotsPerHour + now.Minute()/5)
+	return w.coversSlot(uint8((local.Weekday()+6)%7), uint16(local.Hour()*slotsPerHour+local.Minute()/5))
 }
 
 // FilterActiveSchedules returns only the schedules that are active at the current time
@@ -227,13 +234,13 @@ func (sc *scheduleCache) FilterActiveSchedules(scheduleIDs []int) []int {
 
 	snapshot := sc.current()
 
-	day, slot := scheduleSlot(time.Now())
+	now := time.Now()
 
 	// Pre-allocate slice with capacity to avoid reallocations
 	activeScheduleIDs := make([]int, 0, len(scheduleIDs))
 
 	for _, scheduleID := range scheduleIDs {
-		if window, exists := snapshot.scheduleWindows[scheduleID]; exists && window.coversSlot(day, slot) {
+		if window, exists := snapshot.scheduleWindows[scheduleID]; exists && window.activeAt(now) {
 			activeScheduleIDs = append(activeScheduleIDs, scheduleID)
 		}
 	}

@@ -155,43 +155,10 @@ func createTestList(t *testing.T, lists repos.ListRepo, rules repos.RuleRepo, do
 // Returns:
 //   - int: The ID of the created schedule
 func createTestSchedule(t *testing.T, schedules repos.ScheduleRepo, rules repos.RuleRepo, domainRepo repos.DomainRepo, devices repos.DeviceRepo, deviceHash string, listIDs []int, directDomains []string, userID int) int {
-	// Create a schedule that is active NOW for testing
-	// This ensures that blocking rules will be applied during the test
-	now := time.Now()
-	startTime := now.Add(-time.Hour)
-	endTime := now.Add(time.Hour)
-
-	startStr := now.Format("15:04")
-	endStr := now.Add(24 * time.Hour).Format("15:04")
-
-	// Round times to 5-minute boundaries to satisfy SQL constraints
-	startMinute := (startTime.Minute() / 5) * 5
-	endMinute := (endTime.Minute() / 5) * 5
-	startTime = time.Date(startTime.Year(), startTime.Month(), startTime.Day(), startTime.Hour(), startMinute, 0, 0, startTime.Location())
-	endTime = time.Date(endTime.Year(), endTime.Month(), endTime.Day(), endTime.Hour(), endMinute, 0, 0, endTime.Location())
-
-	startStr = startTime.Format("15:04")
-	endStr = endTime.Format("15:04")
-
-	// Handle midnight wrap-around or invalid range by using full day
-	if startStr >= endStr {
-		startStr = "00:00"
-		endStr = "23:55"
-	}
-
 	schedule := &model.Schedule{
-		Name:      "Test Schedule",              // Human-readable name
-		UserID:    userID,                       // Links schedule to its owner
-		Active:    true,                         // Schedule is enabled
-		StartTime: startStr,                     // Start time in HH:MM format
-		EndTime:   endStr,                       // End time in HH:MM format
-		Monday:    now.Weekday() == time.Monday, // Active on current day
-		Tuesday:   now.Weekday() == time.Tuesday,
-		Wednesday: now.Weekday() == time.Wednesday,
-		Thursday:  now.Weekday() == time.Thursday,
-		Friday:    now.Weekday() == time.Friday,
-		Saturday:  now.Weekday() == time.Saturday,
-		Sunday:    now.Weekday() == time.Sunday,
+		Name: "Test Schedule", UserID: userID, Active: true,
+		StartTime: "00:00", EndTime: "00:00",
+		Monday: true, Tuesday: true, Wednesday: true, Thursday: true, Friday: true, Saturday: true, Sunday: true,
 	}
 
 	scheduleID, err := schedules.Create(schedule)
@@ -479,7 +446,7 @@ func TestContentBlocker_TimeBasedBlocking(t *testing.T) {
 	listID := createTestList(t, lists, rules, domains, userID, blockedDomains)
 
 	// Create schedule that is NOT currently active (yesterday's day pattern)
-	yesterday := time.Now().Add(-24 * time.Hour)
+	yesterday := time.Now().UTC().Add(-24 * time.Hour)
 
 	// Round times to 5-minute boundaries to satisfy SQL constraints
 	startMinute := (yesterday.Minute() / 5) * 5

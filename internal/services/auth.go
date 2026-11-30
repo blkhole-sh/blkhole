@@ -29,7 +29,7 @@ type LoginResult struct {
 // AuthService defines the interface for authentication operations
 type AuthService interface {
 	Login(email, password string) (*LoginResult, error)
-	Register(email, password string) (*LoginResult, error)
+	Register(email, password, timezone string) (*LoginResult, error)
 	RefreshToken(refreshToken string) (*LoginResult, error)
 	UserFromContext(ctx context.Context) (*model.User, error)
 }
@@ -72,7 +72,7 @@ func (as *authService) Login(email, password string) (*LoginResult, error) {
 }
 
 // Register creates a new user and returns tokens
-func (as *authService) Register(email, password string) (*LoginResult, error) {
+func (as *authService) Register(email, password, timezone string) (*LoginResult, error) {
 	// Check if user already exists
 	existingUser, err := as.userRepo.FindByEmail(email)
 	if err == nil && existingUser != nil {
@@ -90,6 +90,7 @@ func (as *authService) Register(email, password string) (*LoginResult, error) {
 		Name:         email, // Use email as name initially
 		Email:        email,
 		PasswordHash: passwordHash,
+		Timezone:     timezone,
 	}
 
 	if err := as.userRepo.Create(user); err != nil {

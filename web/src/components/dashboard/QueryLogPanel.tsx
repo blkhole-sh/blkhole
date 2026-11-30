@@ -4,6 +4,7 @@ import ActionButton from "../ui/ActionButton";
 
 interface Props {
 	logs: QueryLogPage | undefined;
+	timezone: string;
 	page: number;
 	pageSize: number;
 	onPrevious: () => void;
@@ -17,6 +18,7 @@ export default function QueryLogPanel(props: Props) {
 		Math.min((props.page + 1) * props.pageSize, props.logs?.total ?? 0);
 	const time = (timestamp: number) =>
 		new Date(timestamp * 1000).toLocaleTimeString([], {
+			timeZone: props.timezone,
 			hour: "2-digit",
 			minute: "2-digit",
 			second: "2-digit",

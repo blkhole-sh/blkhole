@@ -59,7 +59,7 @@ func (m *mockAuthService) UserFromContext(ctx context.Context) (*model.User, err
 func (m *mockAuthService) Login(email, password string) (*services.LoginResult, error) {
 	return nil, nil
 }
-func (m *mockAuthService) Register(email, password string) (*services.LoginResult, error) {
+func (m *mockAuthService) Register(email, password, timezone string) (*services.LoginResult, error) {
 	return nil, nil
 }
 func (m *mockAuthService) RefreshToken(refreshToken string) (*services.LoginResult, error) {

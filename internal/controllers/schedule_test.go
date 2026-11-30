@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -10,9 +11,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/blkhole-sh/blkhole/internal/cache"
+	schema "github.com/blkhole-sh/blkhole/internal/db"
 	"github.com/blkhole-sh/blkhole/internal/model"
 	"github.com/blkhole-sh/blkhole/internal/repos"
+	"github.com/blkhole-sh/blkhole/internal/services"
 )
 
 // MockContentBlocker satisfies services.ContentBlocker
@@ -248,6 +254,66 @@ func TestScheduleController_FilterEffectiveSchedules(t *testing.T) {
 			t.Fatalf("%q: response %s, err %v", tc.suffix, w.Body, err)
 		}
 	}
+}
+
+func TestEffectiveSchedulesAndDNSAfterTimezoneChange(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := schema.Init(db); err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`
+		INSERT INTO user (id,name,email,password_hash) VALUES (1,'Owner','owner@example.test','hash');
+		INSERT INTO device (id,name,os,hash,user_id) VALUES (1,'Phone','iOS','phone',1);
+		INSERT INTO schedule (id,name,start_time,end_time,days,user_id) VALUES (1,'Monday office hours','09:00','17:00',1,1);
+		INSERT INTO device_schedule (device_id,schedule_id) VALUES (1,1);
+		INSERT INTO domain (id,name) VALUES (1,'blocked.example');
+		INSERT INTO rule (id,allowed,domain_id) VALUES (1,0,1);
+		INSERT INTO schedule_rule (schedule_id,rule_id) VALUES (1,1);
+	`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	users, devices, schedules := repos.NewUserRepo(db), repos.NewDeviceRepo(db), repos.NewScheduleRepo(db)
+	blocker := services.NewContentBlocker(devices, repos.NewRuleRepo(db), schedules, repos.NewDomainRepo(db), cache.NewDeviceCache())
+	defer blocker.Stop()
+	if err := blocker.Init(); err != nil {
+		t.Fatal(err)
+	}
+	auth := &MockAuthService{UserFromContextFunc: func(context.Context) (*model.User, error) { return users.FindByID(1) }}
+	sc := NewScheduleController(schedules, devices, repos.NewListRepo(db), blocker, auth)
+	uc := NewUserController(users, blocker, auth, &MockCryptoService{}, true)
+
+	synctest.Test(t, func(t *testing.T) {
+		check := func(wantActive bool) {
+			t.Helper()
+			w := httptest.NewRecorder()
+			sc.FindByUser(w, withParam(httptest.NewRequest(http.MethodGet, "/api/users/1/schedules?effective=true", nil), "userId", "1"))
+			var got []model.ScheduleDTO
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil {
+				t.Fatalf("effective schedules: %d %s", w.Code, w.Body)
+			}
+			if (wantActive && (len(got) != 1 || got[0].ID != 1)) || (!wantActive && len(got) != 0) {
+				t.Errorf("%s: effective schedules %s, want active %v", time.Now(), w.Body, wantActive)
+			}
+			if blocked, err := blocker.IsBlocked("blocked.example", "phone"); err != nil || blocked != wantActive {
+				t.Errorf("%s: IsBlocked = %v, %v; want %v", time.Now(), blocked, err, wantActive)
+			}
+		}
+		time.Sleep(time.Until(time.Date(2026, time.November, 30, 21, 59, 59, 0, time.UTC)))
+		check(false) // Monday, 21:59:59 UTC, the default owner timezone.
+		w := httptest.NewRecorder()
+		uc.Update(w, withParam(httptest.NewRequest(http.MethodPatch, "/api/users/1", strings.NewReader(`{"timezone":"America/New_York"}`)), "id", "1"))
+		if w.Code != http.StatusOK {
+			t.Fatalf("change timezone: %d %s", w.Code, w.Body)
+		}
+		check(true) // Same instant: Monday, 16:59:59 in New York.
+		time.Sleep(time.Second)
+		check(false) // 17:00:00 ends the schedule in both paths.
+	})
 }
 
 func TestScheduleController_FindByID_BadParam(t *testing.T) {

@@ -18,6 +18,7 @@ type QueryLogRepo interface {
 	FindFilteredByUser(userID int, filter QueryLogFilter) ([]*model.QueryLogDTO, int, error)
 	DeleteOlderThan(days int) error
 	GetDomainStats(deviceHashes []string, from, to time.Time, blockedOnly bool, limit int) ([]model.DomainStat, error)
+	// GetHourlyActivity groups the UTC interval [from,to) into wall-clock hours in from.Location().
 	GetHourlyActivity(deviceHashes []string, from, to time.Time) (map[string][]int, error)
 	GetLastQueries(deviceHashes []string) (map[string]time.Time, error)
 	GetQPSPeaks(deviceHashes []string, from, to time.Time, window time.Duration) (total, blocked []model.StatCount, err error)
@@ -175,31 +176,40 @@ func (r *queryLogRepo) GetHourlyActivity(deviceHashes []string, from, to time.Ti
 		return activity, nil
 	}
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(deviceHashes)), ",")
-	query := `SELECT device_hash, CAST(strftime('%H', timestamp, 'unixepoch', 'localtime') AS INTEGER) AS hour, COUNT(*) AS count
+	// The index still bounds the UTC range. Across a clock change, aggregate
+	// each constant-offset interval separately and add repeated local hours.
+	query := `SELECT device_hash, CAST(strftime('%H', timestamp + ?, 'unixepoch') AS INTEGER) AS hour, COUNT(*) AS count
 		FROM query_log
 		WHERE device_hash IN (` + placeholders + `) AND timestamp >= ? AND timestamp < ?
 		GROUP BY device_hash, hour`
-	args := make([]any, 0, len(deviceHashes)+2)
+	args := make([]any, 1, len(deviceHashes)+3)
 	for _, hash := range deviceHashes {
 		args = append(args, hash)
 	}
-	args = append(args, from.Unix(), to.Unix())
-	rows, err := r.db.QueryContext(r.ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var hash string
-		var hour, count int
-		if err := rows.Scan(&hash, &hour, &count); err != nil {
+	for cursor := from; cursor.Before(to); {
+		_, offset := cursor.Zone()
+		_, end := cursor.ZoneBounds()
+		// Go can report an already-ended POSIX extension at the tail of a leap year.
+		if !end.IsZero() && !end.After(cursor) {
+			end = cursor.UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
+		}
+		if end.IsZero() || end.After(to) {
+			end = to
+		}
+		args[0] = offset
+		var counts []struct {
+			DeviceHash  string
+			Hour, Count int
+		}
+		if err := sqlscan.Select(r.ctx, r.db, &counts, query, append(args, cursor.Unix(), end.Unix())...); err != nil {
 			return nil, err
 		}
-		if hour >= 0 && hour < 24 {
-			activity[hash][hour] = count
+		for _, row := range counts {
+			activity[row.DeviceHash][row.Hour] += row.Count
 		}
+		cursor = end.In(from.Location())
 	}
-	return activity, rows.Err()
+	return activity, nil
 }
 
 func (r *queryLogRepo) GetLastQueries(deviceHashes []string) (map[string]time.Time, error) {
@@ -223,7 +233,7 @@ func (r *queryLogRepo) GetLastQueries(deviceHashes []string) (map[string]time.Ti
 		if err := rows.Scan(&hash, &timestamp); err != nil {
 			return nil, err
 		}
-		lastSeen[hash] = time.Unix(timestamp, 0)
+		lastSeen[hash] = time.Unix(timestamp, 0).UTC()
 	}
 	return lastSeen, rows.Err()
 }

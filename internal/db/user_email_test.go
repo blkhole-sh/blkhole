@@ -55,7 +55,7 @@ func TestUserEmailMigration(t *testing.T) {
 	if err := Init(db); err != nil {
 		t.Fatal(err)
 	}
-	assertAccountCount(`SELECT COUNT(*) FROM user WHERE id=1 AND email='müller@example.com'`)
+	assertAccountCount(`SELECT COUNT(*) FROM user WHERE id=1 AND email='müller@example.com' AND timezone='UTC'`)
 	assertAccountCount(`SELECT COUNT(*) FROM user WHERE id=2 AND email='two@example.com'`)
 	for _, stmt := range []string{
 		`INSERT INTO user (name,email,password_hash) VALUES ('new',' TWO@example.com ','hash')`,

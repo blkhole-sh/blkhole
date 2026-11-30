@@ -25,7 +25,7 @@ func TestAuthService_Register(t *testing.T) {
 	email := "test@example.com"
 	password := "password123"
 
-	result, err := authService.Register(email, password)
+	result, err := authService.Register(email, password, "Asia/Kathmandu")
 	if err != nil {
 		t.Fatalf("Register failed: %v", err)
 	}
@@ -45,12 +45,15 @@ func TestAuthService_Register(t *testing.T) {
 	if err != nil {
 		t.Fatalf("User not found in DB: %v", err)
 	}
+	if user.Timezone != "Asia/Kathmandu" || result.User.Timezone != user.Timezone {
+		t.Errorf("registered timezone = %q, stored timezone = %q", result.User.Timezone, user.Timezone)
+	}
 	if user.Email != email {
 		t.Errorf("Expected DB email %s, got %s", email, user.Email)
 	}
 
 	// Test Case 2: Duplicate Email
-	_, err = authService.Register(email, "newpassword")
+	_, err = authService.Register(email, "newpassword", "")
 	if !errors.Is(err, repos.ErrEmailTaken) {
 		t.Errorf("duplicate registration: got %v, want ErrEmailTaken", err)
 	}
@@ -70,7 +73,7 @@ func TestAuthService_Login(t *testing.T) {
 	// Create user
 	email := "login@example.com"
 	password := "password123"
-	_, err := authService.Register(email, password)
+	_, err := authService.Register(email, password, "")
 	if err != nil {
 		t.Fatalf("Register failed: %v", err)
 	}
@@ -105,7 +108,7 @@ func TestAuthService_RefreshCredentials(t *testing.T) {
 	crypto := NewCryptoService(secret)
 	tokens := jwtauth.New("HS256", secret, nil)
 	auth := NewAuthService(users, repos.NewScheduleRepo(db), crypto, tokens)
-	login, err := auth.Register("refresh@example.com", "my old password")
+	login, err := auth.Register("refresh@example.com", "my old password", "")
 	if err != nil {
 		t.Fatal(err)
 	}

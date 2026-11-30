@@ -24,11 +24,11 @@ func TestSettingsAccess(t *testing.T) {
 	cfg := &Config{UpstreamDNS: "9.9.9.9:53", Secret: []byte("test-secret")}
 	initDependencies(cfg, db)
 	r := initRouter(cfg)
-	admin, err := authService.Register("one@example.test", "test password")
+	admin, err := authService.Register("one@example.test", "test password", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	member, err := authService.Register("two@example.test", "test password")
+	member, err := authService.Register("two@example.test", "test password", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestSettingsAccess(t *testing.T) {
 	}
 	initDependencies(cfg, reopened)
 	r = initRouter(cfg)
-	next, err := authService.Register("new@example.test", "test password")
+	next, err := authService.Register("new@example.test", "test password", "")
 	if err != nil {
 		t.Fatal(err)
 	}

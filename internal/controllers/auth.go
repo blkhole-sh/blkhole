@@ -74,6 +74,7 @@ func (c *authController) Login(w http.ResponseWriter, r *http.Request) {
 // Register handles user registration
 func (c *authController) Register(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		Timezone string `json:"timezone"`
 		Email    string `json:"email"`
 		Password string `json:"password"`
 	}
@@ -99,7 +100,7 @@ func (c *authController) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := c.authService.Register(req.Email, req.Password)
+	result, err := c.authService.Register(req.Email, req.Password, req.Timezone)
 	if errors.Is(err, repos.ErrEmailTaken) {
 		http.Error(w, "Email already registered", http.StatusConflict)
 		return
