@@ -1,5 +1,5 @@
 import { Axis, AxisLabel, AxisLine, Chart, Line } from "solid-charts";
-import { createMemo, Show } from "solid-js";
+import { createMemo, createSignal, onCleanup, Show } from "solid-js";
 import type { QueryStats } from "~/lib/model";
 
 interface Props {
@@ -86,6 +86,38 @@ export default function QueriesPanel(props: Props) {
 		return ticks;
 	};
 
+	const ticks = createMemo(() => getXAxisTicks(props.tickCount ?? 4));
+	// solid-charts estimates tick widths from Latin letters. Measure the actual
+	// localized labels instead so even wide weekdays and offsets fit the SVG.
+	const tickFont = "12px system-ui";
+	const measure = document.createElement("canvas").getContext("2d");
+	const widest = createMemo(() => {
+		if (!measure) return 0;
+		measure.font = tickFont;
+		return Math.max(
+			0,
+			...ticks().map((t) => measure.measureText(formatter().format(t)).width),
+		);
+	});
+	const inset = () => Math.ceil(widest() / 2) + 2;
+	const [plotWidth, setPlotWidth] = createSignal(0);
+	const observeWidth = (line: SVGLineElement) => {
+		const observer = new ResizeObserver(([entry]) =>
+			setPlotWidth(entry?.contentRect.width ?? 0),
+		);
+		observer.observe(line);
+		onCleanup(() => observer.disconnect());
+	};
+	const visibleTicks = createMemo(() => {
+		const all = ticks();
+		if (all.length <= 2) return all;
+		// The categorical axis spaces samples evenly; selected indexes round down.
+		const steps = data().length - 1;
+		const closestGap =
+			(plotWidth() * Math.floor(steps / (all.length - 1))) / steps;
+		return closestGap >= widest() + 8 ? all : [all[0], all[all.length - 1]];
+	});
+
 	return (
 		<div class="pt-8 h-full flex flex-col">
 			<div class="flex flex-wrap items-center gap-x-4 gap-y-2 pb-4">
@@ -133,7 +165,7 @@ export default function QueriesPanel(props: Props) {
 						</div>
 					}
 				>
-					<Chart data={data()}>
+					<Chart data={data()} inset={{ left: inset(), right: inset() }}>
 						<Axis axis="y" position="left">
 							<AxisLabel class="text-zinc-400 text-xs" />
 						</Axis>
@@ -141,13 +173,15 @@ export default function QueriesPanel(props: Props) {
 							axis="x"
 							position="bottom"
 							dataKey="timestamp"
-							tickValues={getXAxisTicks(props.tickCount ?? 4)}
+							tickValues={visibleTicks()}
 						>
 							<AxisLabel
+								interval={1}
 								format={(timestamp) => formatter().format(timestamp)}
-								class="text-zinc-400 text-xs"
+								style={{ font: tickFont }}
+								class="text-zinc-400"
 							/>
-							<AxisLine class="stroke-zinc-200" />
+							<AxisLine ref={observeWidth} class="stroke-zinc-200" />
 						</Axis>
 						<Line dataKey="total" stroke-width={2} class="stroke-black" />
 						<Line

@@ -2,15 +2,13 @@ import { expect, test } from "@playwright/test";
 
 test.use({ locale: "en-US", timezoneId: "Asia/Tokyo" });
 
-test("dashboard uses account time and keeps both repeated hours on the chart", async ({
-	page,
-}) => {
+test.beforeEach(async ({ page }) => {
 	const user = {
 		id: 2,
 		email: "user@example.test",
 		timezone: "America/New_York",
 	};
-	const qps = ["04:30", "05:30", "06:30", "07:30"].map((time, i) => ({
+	const qps = ["05:30", "05:50", "06:10", "06:30"].map((time, i) => ({
 		timestamp: `2026-11-01T${time}:00Z`,
 		count: i + 1,
 	}));
@@ -49,13 +47,47 @@ test("dashboard uses account time and keeps both repeated hours on the chart", a
 			});
 		return route.fulfill({ json: [] });
 	});
-	await page.goto("/");
-	await expect(page.getByText("01:30:17", { exact: true })).toBeVisible();
-	const early = page.locator("svg text").filter({ hasText: /01:30 AM GMT-4/ });
-	const late = page.locator("svg text").filter({ hasText: /01:30 AM GMT-5/ });
-	await expect(early).toBeVisible();
-	await expect(late).toBeVisible();
-	const x = (element: SVGElement | HTMLElement) =>
-		element.getBoundingClientRect().left;
-	expect(await late.evaluate(x)).toBeGreaterThan(await early.evaluate(x));
 });
+
+for (const width of [375, 768]) {
+	test(`QPS ticks fit at ${width}px and distinguish repeated account hours`, async ({
+		page,
+	}) => {
+		await page.setViewportSize({ width, height: 900 });
+		await page.goto("/");
+		await expect(page.getByText("01:30:17", { exact: true })).toBeVisible();
+		const labels = page.locator("svg text").filter({ hasText: /GMT/ });
+		for (const [range, prefix] of [
+			["24h", ""],
+			["7d", "Sun, "],
+		] as const) {
+			await page.getByRole("combobox", { name: "Range" }).selectOption(range);
+			await expect(labels.first()).toHaveText(`${prefix}01:30 AM GMT-4`);
+			await expect(labels.last()).toHaveText(`${prefix}01:30 AM GMT-5`);
+			if (width === 768 && range === "24h") await expect(labels).toHaveCount(4);
+			await page.evaluate(() => document.fonts.ready);
+			const bounds = await labels.evaluateAll((elements) => {
+				const svg = elements[0]?.closest("svg")?.getBoundingClientRect();
+				if (!svg) throw new Error("Missing QPS chart");
+				return {
+					width: svg.width,
+					labels: elements.map((element) => {
+						const r = element.getBoundingClientRect();
+						return { left: r.left - svg.left, right: r.right - svg.left };
+					}),
+				};
+			});
+			let minimumLeft = 0;
+			for (const label of bounds.labels) {
+				expect(
+					label.left,
+					`${range}: clipped or overlapping tick`,
+				).toBeGreaterThanOrEqual(minimumLeft);
+				expect(label.right, `${range}: right edge clipped`).toBeLessThanOrEqual(
+					bounds.width,
+				);
+				minimumLeft = label.right + 4;
+			}
+		}
+	});
+}
