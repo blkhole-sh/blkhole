@@ -2,11 +2,11 @@ package controllers
 
 import (
 	"encoding/base64"
+	"errors"
 	"io"
 	"log"
 	"net/http"
 
-	"github.com/blkhole-sh/blkhole/internal/cache"
 	"github.com/blkhole-sh/blkhole/internal/middleware"
 	"github.com/blkhole-sh/blkhole/internal/services"
 
@@ -18,22 +18,13 @@ type DoHController interface {
 	DNSQuery(http.ResponseWriter, *http.Request)
 }
 
-// doHController implements the DnsController interface
 type dohController struct {
-	resolver    services.Resolver
-	upstreamDNS string
-	domain      string
-	statsCache  cache.StatsCache
+	resolver services.Resolver
 }
 
-// NewDoHController creates a new DnsController instance
-func NewDoHController(resolver services.Resolver, upstreamDNS string, domain string, statsCache cache.StatsCache) DoHController {
-	return &dohController{
-		resolver:    resolver,
-		upstreamDNS: upstreamDNS,
-		domain:      domain,
-		statsCache:  statsCache,
-	}
+// NewDoHController creates a DNS-over-HTTPS controller.
+func NewDoHController(resolver services.Resolver) DoHController {
+	return &dohController{resolver: resolver}
 }
 
 // DNSQuery handles GET and POST requests to process DNS queries
@@ -56,8 +47,13 @@ func (dc *dohController) DNSQuery(w http.ResponseWriter, r *http.Request) {
 
 	case "POST":
 		// POST request: read the DNS message directly from the body
-		dnsMsg, err = io.ReadAll(r.Body)
+		dnsMsg, err = io.ReadAll(http.MaxBytesReader(w, r.Body, dns.MaxMsgSize))
 		if err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				http.Error(w, "DNS message exceeds 65535 bytes", http.StatusRequestEntityTooLarge)
+				return
+			}
 			log.Printf("failed to read dns query from body: %v", err)
 			http.Error(w, "Failed to read DNS query from body", http.StatusBadRequest)
 			return

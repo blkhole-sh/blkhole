@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/blkhole-sh/blkhole/internal/cache"
 	"github.com/blkhole-sh/blkhole/internal/middleware"
 	"github.com/miekg/dns"
 )
@@ -24,25 +23,6 @@ func (m *MockResolver) Resolve(msg *dns.Msg, deviceHash string) (*dns.Msg, error
 		return m.ResolveFunc(msg, deviceHash)
 	}
 	return nil, errors.New("ResolveFunc not implemented")
-}
-
-// MockStatsCache is a mock implementation of cache.StatsCache
-type MockStatsCache struct {
-	cache.StatsCache     // Embed the interface to satisfy the compiler
-	IncrementFunc        func(deviceHash string)
-	IncrementBlockedFunc func(deviceHash string)
-}
-
-func (m *MockStatsCache) Increment(deviceHash string) {
-	if m.IncrementFunc != nil {
-		m.IncrementFunc(deviceHash)
-	}
-}
-
-func (m *MockStatsCache) IncrementBlocked(deviceHash string) {
-	if m.IncrementBlockedFunc != nil {
-		m.IncrementBlockedFunc(deviceHash)
-	}
 }
 
 func createValidDNSMsg() []byte {
@@ -63,9 +43,8 @@ func TestDOHController_DNSQuery_GET(t *testing.T) {
 			return resp, nil
 		},
 	}
-	mockStatsCache := &MockStatsCache{}
 
-	controller := NewDoHController(mockResolver, "8.8.8.8:53", "example.com", mockStatsCache)
+	controller := NewDoHController(mockResolver)
 
 	dnsMsg := createValidDNSMsg()
 	encodedMsg := base64.RawURLEncoding.EncodeToString(dnsMsg)
@@ -91,9 +70,8 @@ func TestDOHController_DNSQuery_POST(t *testing.T) {
 			return resp, nil
 		},
 	}
-	mockStatsCache := &MockStatsCache{}
 
-	controller := NewDoHController(mockResolver, "8.8.8.8:53", "example.com", mockStatsCache)
+	controller := NewDoHController(mockResolver)
 
 	dnsMsg := createValidDNSMsg()
 
@@ -109,9 +87,8 @@ func TestDOHController_DNSQuery_POST(t *testing.T) {
 
 func TestDOHController_DNSQuery_UnsupportedMethod(t *testing.T) {
 	mockResolver := &MockResolver{}
-	mockStatsCache := &MockStatsCache{}
 
-	controller := NewDoHController(mockResolver, "8.8.8.8:53", "example.com", mockStatsCache)
+	controller := NewDoHController(mockResolver)
 
 	req := httptest.NewRequest(http.MethodPut, "/dns-query", nil)
 	w := httptest.NewRecorder()
@@ -125,9 +102,8 @@ func TestDOHController_DNSQuery_UnsupportedMethod(t *testing.T) {
 
 func TestDOHController_DNSQuery_GET_DecodeError(t *testing.T) {
 	mockResolver := &MockResolver{}
-	mockStatsCache := &MockStatsCache{}
 
-	controller := NewDoHController(mockResolver, "8.8.8.8:53", "example.com", mockStatsCache)
+	controller := NewDoHController(mockResolver)
 
 	req := httptest.NewRequest(http.MethodGet, "/dns-query?dns=invalid_base64!", nil)
 	w := httptest.NewRecorder()
@@ -147,9 +123,8 @@ func (e *errorReader) Read(p []byte) (n int, err error) {
 
 func TestDOHController_DNSQuery_POST_ReadError(t *testing.T) {
 	mockResolver := &MockResolver{}
-	mockStatsCache := &MockStatsCache{}
 
-	controller := NewDoHController(mockResolver, "8.8.8.8:53", "example.com", mockStatsCache)
+	controller := NewDoHController(mockResolver)
 
 	req := httptest.NewRequest(http.MethodPost, "/dns-query", &errorReader{})
 	w := httptest.NewRecorder()
@@ -163,9 +138,8 @@ func TestDOHController_DNSQuery_POST_ReadError(t *testing.T) {
 
 func TestDOHController_DNSQuery_UnpackError(t *testing.T) {
 	mockResolver := &MockResolver{}
-	mockStatsCache := &MockStatsCache{}
 
-	controller := NewDoHController(mockResolver, "8.8.8.8:53", "example.com", mockStatsCache)
+	controller := NewDoHController(mockResolver)
 
 	// Invalid DNS message
 	req := httptest.NewRequest(http.MethodPost, "/dns-query", bytes.NewReader([]byte("not a dns msg")))
@@ -184,9 +158,8 @@ func TestDOHController_DNSQuery_ResolveError(t *testing.T) {
 			return nil, errors.New("resolve error")
 		},
 	}
-	mockStatsCache := &MockStatsCache{}
 
-	controller := NewDoHController(mockResolver, "8.8.8.8:53", "example.com", mockStatsCache)
+	controller := NewDoHController(mockResolver)
 
 	dnsMsg := createValidDNSMsg()
 
@@ -219,9 +192,8 @@ func TestDOHController_DNSQuery_DeviceHash(t *testing.T) {
 			return resp, nil
 		},
 	}
-	mockStatsCache := &MockStatsCache{}
 
-	controller := NewDoHController(mockResolver, "8.8.8.8:53", "example.com", mockStatsCache)
+	controller := NewDoHController(mockResolver)
 
 	dnsMsg := createValidDNSMsg()
 
@@ -233,5 +205,20 @@ func TestDOHController_DNSQuery_DeviceHash(t *testing.T) {
 
 	if w.Code != http.StatusOK {
 		t.Errorf("Expected status %d, got %d", http.StatusOK, w.Code)
+	}
+}
+
+func TestDOHController_DNSQuery_POST_TooLarge(t *testing.T) {
+	controller := NewDoHController(&MockResolver{})
+	body := bytes.NewReader(make([]byte, dns.MaxMsgSize+128))
+	req := httptest.NewRequest(http.MethodPost, "/dns-query", body)
+	req.ContentLength = -1 // The body limit must not rely on a Content-Length header.
+	w := httptest.NewRecorder()
+	controller.DNSQuery(w, req)
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized POST: status %d, want 413", w.Code)
+	}
+	if body.Len() == 0 {
+		t.Error("read beyond the DNS body limit")
 	}
 }

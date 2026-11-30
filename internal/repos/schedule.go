@@ -25,17 +25,14 @@ type ScheduleRepo interface {
 	LinkDevice(scheduleID int, deviceID int) error
 	LinkRule(id int, ruleID int) error
 	LinkList(id int, listID int) error
-	LoadDeviceIDs(id int) ([]int, error)
 	LoadRuleIDs(id int) ([]int, error)
-	LoadListIDs(id int) ([]int, error)
 	LoadRelations(s *model.Schedule) error
 	FindByID(id int) (*model.Schedule, error)
 	FindByUser(userID int) ([]*model.Schedule, error)
-	FindNamesByDeviceID(deviceID int) ([]string, error)
 	FindByDevice(deviceHash string) ([]*model.Schedule, error)
 	FindByRule(ruleID int) ([]*model.Schedule, error)
 	FindByList(listID int) ([]*model.Schedule, error)
-	FindAll() ([]*model.Schedule, error)
+	FindAllRows() ([]*model.Schedule, error)
 	FindScheduleRule() ([]*model.ScheduleRule, error)
 	FindScheduleList() ([]*model.ScheduleList, error)
 	FindListRule() ([]*model.ListRule, error)
@@ -265,23 +262,6 @@ func (sr *scheduleRepo) linkList(exec scheduleExecer, scheduleID int, listID int
 	return nil
 }
 
-// LoadDeviceIDs returns ids of all devices linked to schedule with given id
-func (sr *scheduleRepo) LoadDeviceIDs(id int) ([]int, error) {
-	query := "SELECT DISTINCT ds.device_id FROM device_schedule ds WHERE ds.schedule_id = ?"
-	var deviceIDs []int
-
-	err := sqlscan.Select(sr.ctx, sr.db, &deviceIDs, query, id)
-	if err != nil {
-		return nil, err
-	}
-
-	if deviceIDs == nil {
-		return []int{}, nil
-	}
-
-	return deviceIDs, nil
-}
-
 // LoadRuleIDs returns rule IDs linked to schedule with given id
 func (sr *scheduleRepo) LoadRuleIDs(id int) ([]int, error) {
 	query := "SELECT DISTINCT sr.rule_id FROM schedule_rule sr WHERE sr.schedule_id = ?"
@@ -299,28 +279,13 @@ func (sr *scheduleRepo) LoadRuleIDs(id int) ([]int, error) {
 	return ruleIDs, nil
 }
 
-// LoadListIDs returns ids of all lists linked to schedule with given id
-func (sr *scheduleRepo) LoadListIDs(id int) ([]int, error) {
-	query := "SELECT DISTINCT ls.list_id FROM list_schedule ls JOIN schedule s ON ls.schedule_id = s.id WHERE s.id = ?"
-	var listIDs []int
-
-	err := sqlscan.Select(sr.ctx, sr.db, &listIDs, query, id)
-	if err != nil {
-		return nil, err
-	}
-
-	if listIDs == nil {
-		return []int{}, nil
-	}
-
-	return listIDs, nil
-}
-
-// LoadRelations loads all relations (hashes, domains, ids) for schedule with given id
+// LoadRelations loads ordered device/list IDs and names, and the linked rule IDs.
 func (sr *scheduleRepo) LoadRelations(s *model.Schedule) error {
 	var err error
 
-	if s.DeviceIDs, err = sr.LoadDeviceIDs(s.ID); err != nil {
+	const devices = `SELECT d.id, d.name FROM device_schedule ds JOIN device d ON d.id = ds.device_id
+		WHERE ds.schedule_id = ? ORDER BY d.id`
+	if s.DeviceIDs, s.DeviceNames, err = loadNamedRelations(sr.ctx, sr.db, devices, s.ID); err != nil {
 		return err
 	}
 
@@ -328,7 +293,9 @@ func (sr *scheduleRepo) LoadRelations(s *model.Schedule) error {
 		return err
 	}
 
-	if s.ListIDs, err = sr.LoadListIDs(s.ID); err != nil {
+	const lists = `SELECT l.id, l.name FROM list_schedule ls JOIN list l ON l.id = ls.list_id
+		WHERE ls.schedule_id = ? ORDER BY l.id`
+	if s.ListIDs, s.ListNames, err = loadNamedRelations(sr.ctx, sr.db, lists, s.ID); err != nil {
 		return err
 	}
 
@@ -418,8 +385,8 @@ func (sr *scheduleRepo) FindByUser(userID int) ([]*model.Schedule, error) {
 	return schedules, nil
 }
 
-// FindAll returns all existing schedules from the database
-func (sr *scheduleRepo) FindAll() ([]*model.Schedule, error) {
+// FindAllRows returns schedule rows only; the cache loads relations in bulk.
+func (sr *scheduleRepo) FindAllRows() ([]*model.Schedule, error) {
 	query := "SELECT id, name, start_time, end_time, days, active, user_id, is_default FROM schedule"
 	var dbRows []dbSchedule
 
@@ -427,37 +394,11 @@ func (sr *scheduleRepo) FindAll() ([]*model.Schedule, error) {
 		return nil, err
 	}
 
-	// Ensure we return empty slice instead of nil
-	if dbRows == nil {
-		return []*model.Schedule{}, nil
-	}
-
-	var schedules []*model.Schedule
+	schedules := make([]*model.Schedule, 0, len(dbRows))
 	for _, row := range dbRows {
-		s := row.toSchedule()
-		if err := sr.LoadRelations(s); err != nil {
-			return nil, err
-		}
-		schedules = append(schedules, s)
+		schedules = append(schedules, row.toSchedule())
 	}
-
 	return schedules, nil
-}
-
-// FindNamesByDeviceID returns the names of all schedules assigned to the device with given ID
-func (sr *scheduleRepo) FindNamesByDeviceID(deviceID int) ([]string, error) {
-	query := `SELECT DISTINCT s.name FROM device_schedule ds JOIN schedule s ON ds.schedule_id = s.id WHERE ds.device_id = ?`
-	var names []string
-
-	if err := sqlscan.Select(sr.ctx, sr.db, &names, query, deviceID); err != nil {
-		return nil, err
-	}
-
-	if names == nil {
-		return []string{}, nil
-	}
-
-	return names, nil
 }
 
 // FindByDevice returns all existing schedules that are assigned to device with given hash
@@ -469,7 +410,7 @@ func (sr *scheduleRepo) FindByDevice(deviceHash string) ([]*model.Schedule, erro
 		return nil, err
 	}
 
-	query := `SELECT DISTINCT s.id, s.name, s.start_time, s.end_time, s.days, s.user_id 
+	query := `SELECT DISTINCT s.id, s.name, s.start_time, s.end_time, s.days, s.active, s.user_id, s.is_default
           FROM device_schedule ds JOIN schedule s ON ds.schedule_id = s.id WHERE ds.device_id = ?`
 	var dbRows []dbSchedule
 
@@ -496,7 +437,7 @@ func (sr *scheduleRepo) FindByDevice(deviceHash string) ([]*model.Schedule, erro
 
 // FindByRule returns all existing schedules that are linked with rule with given ID
 func (sr *scheduleRepo) FindByRule(ruleID int) ([]*model.Schedule, error) {
-	query := `SELECT DISTINCT s.id, s.name, s.start_time, s.end_time, s.days, s.user_id
+	query := `SELECT DISTINCT s.id, s.name, s.start_time, s.end_time, s.days, s.active, s.user_id, s.is_default
           FROM schedule_rule sr JOIN schedule s ON sr.schedule_id = s.id WHERE sr.rule_id = ?`
 	var dbRows []dbSchedule
 
@@ -523,7 +464,7 @@ func (sr *scheduleRepo) FindByRule(ruleID int) ([]*model.Schedule, error) {
 
 // FindByList returns all existing schedules that are linked with list with given id
 func (sr *scheduleRepo) FindByList(listID int) ([]*model.Schedule, error) {
-	query := `SELECT DISTINCT s.id, s.name, s.start_time, s.end_time, s.days, s.user_id
+	query := `SELECT DISTINCT s.id, s.name, s.start_time, s.end_time, s.days, s.active, s.user_id, s.is_default
           FROM list_schedule ls JOIN schedule s ON ls.schedule_id = s.id WHERE ls.list_id = ?`
 	var dbRows []dbSchedule
 

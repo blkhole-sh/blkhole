@@ -15,14 +15,12 @@ import (
 
 // MockDeviceRepo satisfies repos.DeviceRepo
 type MockDeviceRepo struct {
-	CreateFunc                func(d *model.Device) error
-	UpdateFunc                func(id int, d *model.Device) error
-	DeleteFunc                func(id int) error
-	LoadScheduleIDsFunc       func(id int) ([]int, error)
-	FindByIDFunc              func(id int) (*model.Device, error)
-	FindByHashFunc            func(hash string) (*model.Device, error)
-	FindByUserFunc            func(userID int) ([]*model.Device, error)
-	FindNamesByScheduleIDFunc func(scheduleID int) ([]string, error)
+	CreateFunc     func(d *model.Device) error
+	UpdateFunc     func(id int, d *model.Device) error
+	DeleteFunc     func(id int) error
+	FindByIDFunc   func(id int) (*model.Device, error)
+	FindByHashFunc func(hash string) (*model.Device, error)
+	FindByUserFunc func(userID int) ([]*model.Device, error)
 }
 
 func (m *MockDeviceRepo) Create(d *model.Device) error {
@@ -44,12 +42,6 @@ func (m *MockDeviceRepo) Delete(id int) error {
 	return nil
 }
 func (m *MockDeviceRepo) LinkSchedule(id int, scheduleID int) error { return nil }
-func (m *MockDeviceRepo) LoadScheduleIDs(id int) ([]int, error) {
-	if m.LoadScheduleIDsFunc != nil {
-		return m.LoadScheduleIDsFunc(id)
-	}
-	return []int{}, nil
-}
 func (m *MockDeviceRepo) FindByID(id int) (*model.Device, error) {
 	if m.FindByIDFunc != nil {
 		return m.FindByIDFunc(id)
@@ -68,24 +60,16 @@ func (m *MockDeviceRepo) FindByUser(userID int) ([]*model.Device, error) {
 	}
 	return []*model.Device{}, nil
 }
-func (m *MockDeviceRepo) FindNamesByScheduleID(scheduleID int) ([]string, error) {
-	if m.FindNamesByScheduleIDFunc != nil {
-		return m.FindNamesByScheduleIDFunc(scheduleID)
-	}
-	return []string{}, nil
-}
 func (m *MockDeviceRepo) FindBySchedule(scheduleID int) ([]*model.Device, error) {
 	return []*model.Device{}, nil
 }
-func (m *MockDeviceRepo) FindAll() ([]*model.Device, error) { return []*model.Device{}, nil }
+func (m *MockDeviceRepo) FindAllRows() ([]*model.Device, error) { return []*model.Device{}, nil }
 func (m *MockDeviceRepo) FindDeviceSchedule() ([]*model.DeviceSchedule, error) {
 	return []*model.DeviceSchedule{}, nil
 }
 
 // MockScheduleRepo satisfies repos.ScheduleRepo
-type MockScheduleRepo struct {
-	FindNamesByDeviceIDFunc func(deviceID int) ([]string, error)
-}
+type MockScheduleRepo struct{}
 
 func (m *MockScheduleRepo) Create(s *model.Schedule) (int, error)         { return 0, nil }
 func (m *MockScheduleRepo) Update(id int, s *model.Schedule) error        { return nil }
@@ -93,21 +77,13 @@ func (m *MockScheduleRepo) Delete(id int) error                           { retu
 func (m *MockScheduleRepo) LinkDevice(scheduleID int, deviceID int) error { return nil }
 func (m *MockScheduleRepo) LinkRule(id int, ruleID int) error             { return nil }
 func (m *MockScheduleRepo) LinkList(id int, listID int) error             { return nil }
-func (m *MockScheduleRepo) LoadDeviceIDs(id int) ([]int, error)           { return []int{}, nil }
 func (m *MockScheduleRepo) LoadRuleIDs(id int) ([]int, error)             { return []int{}, nil }
-func (m *MockScheduleRepo) LoadListIDs(id int) ([]int, error)             { return []int{}, nil }
 func (m *MockScheduleRepo) LoadRelations(s *model.Schedule) error         { return nil }
 func (m *MockScheduleRepo) FindByID(id int) (*model.Schedule, error) {
 	return nil, fmt.Errorf("not found")
 }
 func (m *MockScheduleRepo) FindByUser(userID int) ([]*model.Schedule, error) {
 	return []*model.Schedule{}, nil
-}
-func (m *MockScheduleRepo) FindNamesByDeviceID(deviceID int) ([]string, error) {
-	if m.FindNamesByDeviceIDFunc != nil {
-		return m.FindNamesByDeviceIDFunc(deviceID)
-	}
-	return []string{}, nil
 }
 func (m *MockScheduleRepo) FindByDevice(deviceHash string) ([]*model.Schedule, error) {
 	return []*model.Schedule{}, nil
@@ -118,7 +94,7 @@ func (m *MockScheduleRepo) FindByRule(ruleID int) ([]*model.Schedule, error) {
 func (m *MockScheduleRepo) FindByList(listID int) ([]*model.Schedule, error) {
 	return []*model.Schedule{}, nil
 }
-func (m *MockScheduleRepo) FindAll() ([]*model.Schedule, error) { return []*model.Schedule{}, nil }
+func (m *MockScheduleRepo) FindAllRows() ([]*model.Schedule, error) { return []*model.Schedule{}, nil }
 func (m *MockScheduleRepo) FindScheduleRule() ([]*model.ScheduleRule, error) {
 	return []*model.ScheduleRule{}, nil
 }
@@ -170,7 +146,7 @@ func TestDeviceController_Create_Success(t *testing.T) {
 			return nil
 		},
 	}
-	controller := NewDeviceController(deviceRepo, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
+	controller := NewDeviceController(deviceRepo, &MockContentBlocker{}, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
 
 	body, _ := json.Marshal(map[string]interface{}{"name": "Test Device", "os": "iOS", "userId": 1})
 	req := httptest.NewRequest(http.MethodPost, "/devices", bytes.NewBuffer(body))
@@ -183,7 +159,7 @@ func TestDeviceController_Create_Success(t *testing.T) {
 }
 
 func TestDeviceController_Create_InvalidJSON(t *testing.T) {
-	controller := NewDeviceController(&MockDeviceRepo{}, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
+	controller := NewDeviceController(&MockDeviceRepo{}, &MockContentBlocker{}, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
 
 	req := httptest.NewRequest(http.MethodPost, "/devices", bytes.NewBufferString("not-json"))
 	rr := httptest.NewRecorder()
@@ -198,7 +174,7 @@ func TestDeviceController_Create_HashError(t *testing.T) {
 	crypto := &MockCryptoService{
 		RandomHashFunc: func() (string, error) { return "", fmt.Errorf("crypto fail") },
 	}
-	controller := NewDeviceController(&MockDeviceRepo{}, &MockScheduleRepo{}, crypto, mockAuth(1))
+	controller := NewDeviceController(&MockDeviceRepo{}, &MockContentBlocker{}, &MockScheduleRepo{}, crypto, mockAuth(1))
 
 	body, _ := json.Marshal(map[string]interface{}{"name": "D", "os": "iOS", "userId": 1})
 	req := httptest.NewRequest(http.MethodPost, "/devices", bytes.NewBuffer(body))
@@ -216,7 +192,7 @@ func TestDeviceController_FindByID_Success(t *testing.T) {
 			return &model.Device{ID: id, Name: "Found", OS: model.MacOS, UserID: 1}, nil
 		},
 	}
-	controller := NewDeviceController(deviceRepo, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
+	controller := NewDeviceController(deviceRepo, &MockContentBlocker{}, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
 
 	req := withParam(httptest.NewRequest(http.MethodGet, "/devices/1", nil), "id", "1")
 	rr := httptest.NewRecorder()
@@ -233,7 +209,7 @@ func TestDeviceController_FindByID_OtherUsersDevice_Forbidden(t *testing.T) {
 			return &model.Device{ID: id, Name: "Found", OS: model.MacOS, UserID: 2}, nil
 		},
 	}
-	controller := NewDeviceController(deviceRepo, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
+	controller := NewDeviceController(deviceRepo, &MockContentBlocker{}, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
 
 	req := withParam(httptest.NewRequest(http.MethodGet, "/devices/1", nil), "id", "1")
 	rr := httptest.NewRecorder()
@@ -245,7 +221,7 @@ func TestDeviceController_FindByID_OtherUsersDevice_Forbidden(t *testing.T) {
 }
 
 func TestDeviceController_FindByID_BadParam(t *testing.T) {
-	controller := NewDeviceController(&MockDeviceRepo{}, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
+	controller := NewDeviceController(&MockDeviceRepo{}, &MockContentBlocker{}, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
 
 	req := withParam(httptest.NewRequest(http.MethodGet, "/devices/abc", nil), "id", "abc")
 	rr := httptest.NewRecorder()
@@ -262,7 +238,7 @@ func TestDeviceController_FindByID_NotFound(t *testing.T) {
 			return nil, fmt.Errorf("not found")
 		},
 	}
-	controller := NewDeviceController(deviceRepo, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
+	controller := NewDeviceController(deviceRepo, &MockContentBlocker{}, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
 
 	req := withParam(httptest.NewRequest(http.MethodGet, "/devices/99", nil), "id", "99")
 	rr := httptest.NewRecorder()
@@ -280,7 +256,7 @@ func TestDeviceController_Delete_Success(t *testing.T) {
 		},
 		DeleteFunc: func(id int) error { return nil },
 	}
-	controller := NewDeviceController(deviceRepo, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
+	controller := NewDeviceController(deviceRepo, &MockContentBlocker{}, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
 
 	req := withParam(httptest.NewRequest(http.MethodDelete, "/devices/1", nil), "id", "1")
 	rr := httptest.NewRecorder()
@@ -292,7 +268,7 @@ func TestDeviceController_Delete_Success(t *testing.T) {
 }
 
 func TestDeviceController_Delete_BadParam(t *testing.T) {
-	controller := NewDeviceController(&MockDeviceRepo{}, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
+	controller := NewDeviceController(&MockDeviceRepo{}, &MockContentBlocker{}, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
 
 	req := withParam(httptest.NewRequest(http.MethodDelete, "/devices/abc", nil), "id", "abc")
 	rr := httptest.NewRecorder()

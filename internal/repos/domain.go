@@ -30,23 +30,12 @@ func NewDomainRepo(db *sql.DB) DomainRepo {
 
 // CreateOrGet stores a new domain into the database or returns existing one
 func (dr *domainRepo) CreateOrGet(d *model.Domain) (int, error) {
-	// First, try to find existing domain
-	query := "SELECT id FROM domain WHERE name = ?"
-	err := dr.db.QueryRowContext(dr.ctx, query, d.Name).Scan(&d.ID)
-	if err == nil {
-		// Domain already exists, return its ID
-		return d.ID, nil
-	}
-
-	// Domain doesn't exist, create it
+	const insert = `INSERT INTO domain (name) VALUES (?) ON CONFLICT(name) DO NOTHING RETURNING id`
+	err := dr.db.QueryRowContext(dr.ctx, insert, d.Name).Scan(&d.ID)
 	if err == sql.ErrNoRows {
-		query := "INSERT INTO domain (name) VALUES (?) RETURNING id"
-		err = dr.db.QueryRowContext(dr.ctx, query, d.Name).Scan(&d.ID)
-		return d.ID, err
+		err = dr.db.QueryRowContext(dr.ctx, "SELECT id FROM domain WHERE name=?", d.Name).Scan(&d.ID)
 	}
-
-	// Other error occurred
-	return 0, err
+	return d.ID, err
 }
 
 // Update modifies an existing domain with given ID in the database if not referenced

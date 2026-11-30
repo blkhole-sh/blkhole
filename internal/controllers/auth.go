@@ -4,12 +4,15 @@ import (
 	"bufio"
 	"crypto/sha1"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
+	"net/mail"
 	"strings"
 	"time"
 
+	"github.com/blkhole-sh/blkhole/internal/repos"
 	"github.com/blkhole-sh/blkhole/internal/services"
 )
 
@@ -48,7 +51,8 @@ func (c *authController) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if strings.TrimSpace(req.Email) == "" || strings.TrimSpace(req.Password) == "" {
+	req.Email = repos.NormalizeEmail(req.Email)
+	if req.Email == "" || strings.TrimSpace(req.Password) == "" {
 		http.Error(w, "Email and password required", http.StatusBadRequest)
 		return
 	}
@@ -79,22 +83,27 @@ func (c *authController) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if strings.TrimSpace(req.Email) == "" || strings.TrimSpace(req.Password) == "" {
+	req.Email = repos.NormalizeEmail(req.Email)
+	if req.Email == "" || strings.TrimSpace(req.Password) == "" {
 		http.Error(w, "Email and password required", http.StatusBadRequest)
 		return
 	}
 
-	if len(req.Password) < 12 {
-		http.Error(w, "Password must be at least 12 characters", http.StatusBadRequest)
+	if !validEmail(req.Email) {
+		http.Error(w, "Invalid email", http.StatusBadRequest)
 		return
 	}
 
-	if pwned, err := checkPasswordPwned(req.Password); err == nil && pwned {
-		http.Error(w, "Password has appeared in known data breaches, please choose a different one", http.StatusBadRequest)
+	if err := validateNewPassword(req.Password); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
 	result, err := c.authService.Register(req.Email, req.Password)
+	if errors.Is(err, repos.ErrEmailTaken) {
+		http.Error(w, "Email already registered", http.StatusConflict)
+		return
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -125,7 +134,7 @@ func (c *authController) RefreshToken(w http.ResponseWriter, r *http.Request) {
 	result, err := c.authService.RefreshToken(refreshCookie.Value)
 	if err != nil {
 		// Clear invalid cookies
-		c.clearAuthCookies(w)
+		clearAuthCookies(w, c.secureCookies)
 		http.Error(w, err.Error(), http.StatusUnauthorized)
 		return
 	}
@@ -140,7 +149,7 @@ func (c *authController) RefreshToken(w http.ResponseWriter, r *http.Request) {
 
 // Logout handles user logout
 func (c *authController) Logout(w http.ResponseWriter, r *http.Request) {
-	c.clearAuthCookies(w)
+	clearAuthCookies(w, c.secureCookies)
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(map[string]string{"message": "Logged out successfully"})
 }
@@ -168,6 +177,22 @@ func (c *authController) setSecureCookie(w http.ResponseWriter, name, value stri
 		SameSite: http.SameSiteLaxMode, // CSRF protection but allows same-site navigation
 	}
 	http.SetCookie(w, cookie)
+}
+
+func validEmail(email string) bool {
+	address, err := mail.ParseAddress(email)
+	_, domain, _ := strings.Cut(email, "@")
+	return err == nil && address.Address == email && strings.Contains(domain, ".")
+}
+
+func validateNewPassword(password string) error {
+	if strings.TrimSpace(password) == "" || len(password) < 12 {
+		return errors.New("Password must be at least 12 characters")
+	}
+	if pwned, err := checkPasswordPwned(password); err == nil && pwned {
+		return errors.New("Password has appeared in known data breaches, please choose a different one")
+	}
+	return nil
 }
 
 // checkPasswordPwned is a package-level indirection so tests can stub out the
@@ -214,25 +239,16 @@ func isPasswordPwned(password string) (bool, error) {
 }
 
 // clearAuthCookies clears authentication cookies
-func (c *authController) clearAuthCookies(w http.ResponseWriter) {
-	accessCookie := &http.Cookie{
-		Name:     "access_token",
-		Value:    "",
-		Path:     "/",
-		Expires:  time.Unix(0, 0),
-		HttpOnly: true,
-		Secure:   c.secureCookies,
-		SameSite: http.SameSiteLaxMode,
+func clearAuthCookies(w http.ResponseWriter, secure bool) {
+	for _, name := range []string{"access_token", "refresh_token"} {
+		http.SetCookie(w, &http.Cookie{
+			Name:     name,
+			Path:     "/",
+			Expires:  time.Unix(0, 0),
+			MaxAge:   -1,
+			HttpOnly: true,
+			Secure:   secure,
+			SameSite: http.SameSiteLaxMode,
+		})
 	}
-	refreshCookie := &http.Cookie{
-		Name:     "refresh_token",
-		Value:    "",
-		Path:     "/",
-		Expires:  time.Unix(0, 0),
-		HttpOnly: true,
-		Secure:   c.secureCookies,
-		SameSite: http.SameSiteLaxMode,
-	}
-	http.SetCookie(w, accessCookie)
-	http.SetCookie(w, refreshCookie)
 }

@@ -114,16 +114,17 @@ func (sc *statsController) GetQueryStats(w http.ResponseWriter, r *http.Request)
 	// The cache is authoritative for buckets it has (the DB may lag behind
 	// unflushed query logs); DB-only buckets fill in pre-restart history.
 	var stepSec int64
-	var span time.Duration
+	var span, qpsWindow time.Duration
 	switch timeRange {
 	case cache.Range24h:
-		stepSec, span = 60, 24*time.Hour
+		stepSec, span, qpsWindow = 60, 24*time.Hour, 5*time.Minute
 	case cache.Range7d:
-		stepSec, span = 300, 7*24*time.Hour
+		stepSec, span, qpsWindow = 300, 7*24*time.Hour, 30*time.Minute
 	case cache.Range30d:
-		stepSec, span = 3600, 30*24*time.Hour
+		stepSec, span, qpsWindow = 3600, 30*24*time.Hour, 2*time.Hour
 	}
-	end := time.Now().UTC().Truncate(time.Duration(stepSec) * time.Second).Add(time.Duration(stepSec) * time.Second)
+	now := time.Now().UTC()
+	end := now.Truncate(time.Duration(stepSec) * time.Second).Add(time.Duration(stepSec) * time.Second)
 	start := end.Add(-span)
 
 	dbTotal, dbBlocked, err := sc.queryLogs.GetAggregatedStats(deviceHashes, start, end, stepSec)
@@ -164,27 +165,18 @@ func (sc *statsController) GetQueryStats(w http.ResponseWriter, r *http.Request)
 		stats.Activity = append(stats.Activity, row)
 	}
 
-	// QPS series: peak queries/sec per tumbling window over the range. The
-	// cache only holds the last 24h of seconds; for longer ranges the query
-	// log reconstruction below supplies the older history.
-	totalSec := sc.statsCache.GetUserSecondCounts(deviceHashes)
-	blockedSec := sc.statsCache.GetUserBlockedSecondCounts(deviceHashes)
-
-	// Reconstruct per-second counts from the query log to recover history
-	// lost across restarts. Where both have a sample the larger count wins,
-	// same rule as mergeCounts: the cache leads while flushes lag, the DB
-	// leads for seconds straddling a restart.
-	qpsEnd := time.Now().UTC().Truncate(time.Second).Add(time.Second)
-	dbTotalSec, dbBlockedSec, err := sc.queryLogs.GetAggregatedStats(deviceHashes, qpsEnd.Add(-span), qpsEnd, 1)
+	// Taking the larger cache/DB count per second, then the window maximum,
+	// is equivalent to taking the larger of the two independent window peaks.
+	qpsEnd := now.Truncate(qpsWindow).Add(qpsWindow)
+	qpsStart := qpsEnd.Add(-span)
+	stats.QPS, stats.BlockedQPS = sc.statsCache.GetUserQPS(deviceHashes, qpsStart, qpsEnd, qpsWindow)
+	dbQPS, dbBlockedQPS, err := sc.queryLogs.GetQPSPeaks(deviceHashes, qpsStart, now.Truncate(time.Second).Add(time.Second), qpsWindow)
 	if err != nil {
 		log.Printf("failed to get db qps stats: %v", err)
 	} else {
-		mergeSeconds(totalSec, dbTotalSec)
-		mergeSeconds(blockedSec, dbBlockedSec)
+		mergePeaks(stats.QPS, dbQPS, qpsStart, qpsWindow)
+		mergePeaks(stats.BlockedQPS, dbBlockedQPS, qpsStart, qpsWindow)
 	}
-
-	stats.QPS = cache.WindowQPSMaxima(totalSec, timeRange)
-	stats.BlockedQPS = cache.WindowQPSMaxima(blockedSec, timeRange)
 
 	// Return JSON response
 	w.Header().Set("Content-Type", "application/json")
@@ -193,13 +185,11 @@ func (sc *statsController) GetQueryStats(w http.ResponseWriter, r *http.Request)
 	}
 }
 
-// mergeSeconds folds DB-reconstructed per-second counts into the cache's,
-// taking the larger count where both have a sample for the same second.
-func mergeSeconds(cacheSec map[int64]int, dbSec map[time.Time]int) {
-	for ts, count := range dbSec {
-		sec := ts.Unix()
-		if count > cacheSec[sec] {
-			cacheSec[sec] = count
+func mergePeaks(windows, dbPeaks []model.StatCount, start time.Time, width time.Duration) {
+	for _, p := range dbPeaks {
+		dst := &windows[p.Timestamp.Sub(start)/width]
+		if p.Count > dst.Count || (p.Count == dst.Count && p.Timestamp.Before(dst.Timestamp)) {
+			*dst = p
 		}
 	}
 }

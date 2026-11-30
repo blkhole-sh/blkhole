@@ -36,8 +36,8 @@ func deviceHashFromServerName(serverName, domain string) string {
 	return ""
 }
 
-func StartDoT(ctx context.Context, resolver services.Resolver, domain string, tlsConfig *tls.Config) error {
-	server := &dns.Server{
+func newDoTServer(resolver services.Resolver, domain string, tlsConfig *tls.Config) *dns.Server {
+	return &dns.Server{
 		Addr:      ":853",
 		Net:       "tcp-tls",
 		TLSConfig: tlsConfig,
@@ -60,7 +60,10 @@ func StartDoT(ctx context.Context, resolver services.Resolver, domain string, tl
 			w.WriteMsg(resp)
 		}),
 	}
+}
 
+func StartDoT(ctx context.Context, resolver services.Resolver, domain string, tlsConfig *tls.Config) error {
+	server := newDoTServer(resolver, domain, tlsConfig)
 	go func() {
 		<-ctx.Done()
 		log.Println("Shutting down dot server...")

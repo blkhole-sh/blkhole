@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/blkhole-sh/blkhole/internal/services"
 	"github.com/miekg/dns"
 	"github.com/quic-go/quic-go"
 )
@@ -67,7 +68,7 @@ func selfSignedTLSConfig(t *testing.T) *tls.Config {
 }
 
 // startTestDoQ starts a DoQ server on an ephemeral UDP port and returns its address.
-func startTestDoQ(t *testing.T, resolver *mockResolver) string {
+func startTestDoQ(t *testing.T, resolver services.Resolver) string {
 	t.Helper()
 	tlsConf := selfSignedTLSConfig(t)
 	tlsConf.NextProtos = []string{"doq"}

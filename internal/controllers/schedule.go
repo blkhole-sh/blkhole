@@ -1,12 +1,18 @@
 package controllers
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
+	"regexp"
+	"slices"
 	"strconv"
+	"strings"
+	"time"
 
+	"github.com/blkhole-sh/blkhole/internal/cache"
 	"github.com/blkhole-sh/blkhole/internal/model"
 	"github.com/blkhole-sh/blkhole/internal/repos"
 	"github.com/blkhole-sh/blkhole/internal/services"
@@ -68,23 +74,26 @@ func (sc *scheduleController) requireSchedule(w http.ResponseWriter, r *http.Req
 	return s, true
 }
 
-// reloadBlocker rebuilds the content blocker cache so schedule changes take
-// effect on DNS blocking immediately. On failure it writes an error response
-// and returns false; the schedule change is already persisted at that point.
-func (sc *scheduleController) reloadBlocker(w http.ResponseWriter) bool {
-	if err := sc.contentBlocker.Reload(); err != nil {
-		log.Printf("failed to reload content blocker: %v", err)
-		http.Error(w, "Schedule was saved but could not be applied to DNS blocking", http.StatusInternalServerError)
-		return false
-	}
-	return true
-}
-
 // IsBlocked handles GET requests to check if a domain is blocked
 func (sc *scheduleController) IsBlocked(w http.ResponseWriter, r *http.Request) {
-	// Extract query parameters
+	user, ok := currentUser(w, r, sc.authService)
+	if !ok {
+		return
+	}
+
 	domain := r.URL.Query().Get("domain")
 	deviceHash := r.URL.Query().Get("deviceHash")
+
+	device, err := sc.devices.FindByHash(deviceHash)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		log.Printf("failed to look up device: %v", err)
+		http.Error(w, "Unable to look up device", http.StatusInternalServerError)
+		return
+	}
+	if err != nil || device.UserID != user.ID {
+		http.Error(w, "Device not found", http.StatusNotFound)
+		return
+	}
 
 	// Check if the domain is blocked
 	blocked, err := sc.contentBlocker.IsBlocked(domain, deviceHash)
@@ -95,6 +104,35 @@ func (sc *scheduleController) IsBlocked(w http.ResponseWriter, r *http.Request) 
 
 	// Return JSON result
 	json.NewEncoder(w).Encode(map[string]bool{"blocked": blocked})
+}
+
+var scheduleTime = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][05]$`)
+
+func uniqueIDs(ids []int) []int {
+	seen := make(map[int]bool, len(ids))
+	unique := ids[:0]
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			unique = append(unique, id)
+		}
+	}
+	return unique
+}
+
+func validateSchedule(s *model.Schedule) error {
+	if strings.TrimSpace(s.Name) == "" {
+		return errors.New("Schedule name is required")
+	}
+	if !scheduleTime.MatchString(s.StartTime) || !scheduleTime.MatchString(s.EndTime) {
+		return errors.New("Schedule times must use HH:MM in 5-minute increments")
+	}
+	if !(s.Monday || s.Tuesday || s.Wednesday || s.Thursday || s.Friday || s.Saturday || s.Sunday) {
+		return errors.New("Select at least one day")
+	}
+	s.DeviceIDs = uniqueIDs(s.DeviceIDs)
+	s.ListIDs = uniqueIDs(s.ListIDs)
+	return nil
 }
 
 func (sc *scheduleController) Create(w http.ResponseWriter, r *http.Request) {
@@ -114,6 +152,11 @@ func (sc *scheduleController) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.UserID = user.ID
+	s.IsDefault = false
+	if err := validateSchedule(&s); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 
 	// Store schedule into db
 	if _, err := sc.schedules.Create(&s); err != nil {
@@ -126,12 +169,18 @@ func (sc *scheduleController) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !sc.reloadBlocker(w) {
+	if !reloadBlocker(w, sc.contentBlocker) {
+		return
+	}
+
+	if err := sc.schedules.LoadRelations(&s); err != nil {
+		log.Printf("failed to load relations for schedule %d: %v", s.ID, err)
+		http.Error(w, "Unable to load schedule relations", http.StatusInternalServerError)
 		return
 	}
 
 	// Respond with JSON encoded schedule DTO
-	json.NewEncoder(w).Encode(s.ToDTO(nil, nil))
+	json.NewEncoder(w).Encode(s.ToDTO())
 }
 
 func (sc *scheduleController) FindByID(w http.ResponseWriter, r *http.Request) {
@@ -150,7 +199,7 @@ func (sc *scheduleController) FindByID(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Respond with JSON encoded schedule DTO
-	json.NewEncoder(w).Encode(s.ToDTO(nil, nil))
+	json.NewEncoder(w).Encode(s.ToDTO())
 }
 
 func (sc *scheduleController) FindByUser(w http.ResponseWriter, r *http.Request) {
@@ -180,25 +229,15 @@ func (sc *scheduleController) FindByUser(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	if r.URL.Query().Get("effective") == "true" {
+		now := time.Now()
+		s = slices.DeleteFunc(s, func(schedule *model.Schedule) bool { return !cache.ScheduleActiveAt(schedule, now) })
+	}
+
 	// Convert to DTOs with device and list names
-	var scheduleDTOs []model.ScheduleDTO
-	if s == nil {
-		scheduleDTOs = []model.ScheduleDTO{}
-	} else {
-		scheduleDTOs = make([]model.ScheduleDTO, len(s))
-		for i, schedule := range s {
-			deviceNames, err := sc.devices.FindNamesByScheduleID(schedule.ID)
-			if err != nil {
-				log.Printf("failed to load device names for schedule %d: %v", schedule.ID, err)
-				deviceNames = []string{}
-			}
-			listNames, err := sc.lists.FindNamesByScheduleID(schedule.ID)
-			if err != nil {
-				log.Printf("failed to load list names for schedule %d: %v", schedule.ID, err)
-				listNames = []string{}
-			}
-			scheduleDTOs[i] = schedule.ToDTO(deviceNames, listNames)
-		}
+	scheduleDTOs := make([]model.ScheduleDTO, len(s))
+	for i, schedule := range s {
+		scheduleDTOs[i] = schedule.ToDTO()
 	}
 
 	// Respond with JSON encoded schedule DTOs
@@ -228,8 +267,13 @@ func (sc *scheduleController) Update(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if existing.IsDefault && !s.Active {
-		http.Error(w, "Default schedules cannot be deactivated", http.StatusForbidden)
+	if existing.IsDefault && (s.Name != existing.Name || !s.Active || s.StartTime != "00:00" || s.EndTime != "00:00" ||
+		!(s.Monday && s.Tuesday && s.Wednesday && s.Thursday && s.Friday && s.Saturday && s.Sunday)) {
+		http.Error(w, "Only device and list assignments can change on default schedules", http.StatusForbidden)
+		return
+	}
+	if err := validateSchedule(&s); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
@@ -244,7 +288,7 @@ func (sc *scheduleController) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !sc.reloadBlocker(w) {
+	if !reloadBlocker(w, sc.contentBlocker) {
 		return
 	}
 
@@ -256,20 +300,8 @@ func (sc *scheduleController) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Load device and list names for the schedule
-	deviceNames, err := sc.devices.FindNamesByScheduleID(id)
-	if err != nil {
-		log.Printf("failed to load device names for schedule %d: %v", id, err)
-		deviceNames = []string{}
-	}
-	listNames, err := sc.lists.FindNamesByScheduleID(id)
-	if err != nil {
-		log.Printf("failed to load list names for schedule %d: %v", id, err)
-		listNames = []string{}
-	}
-
 	// Respond with JSON encoded schedule DTO
-	json.NewEncoder(w).Encode(updatedSchedule.ToDTO(deviceNames, listNames))
+	json.NewEncoder(w).Encode(updatedSchedule.ToDTO())
 }
 
 func (sc *scheduleController) Delete(w http.ResponseWriter, r *http.Request) {
@@ -298,7 +330,7 @@ func (sc *scheduleController) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !sc.reloadBlocker(w) {
+	if !reloadBlocker(w, sc.contentBlocker) {
 		return
 	}
 

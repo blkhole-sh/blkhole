@@ -25,19 +25,21 @@ type DeviceController interface {
 
 // deviceController implements the DeviceController interface
 type deviceController struct {
-	devices       repos.DeviceRepo
-	schedules     repos.ScheduleRepo
-	cryptoService services.CryptoService
-	authService   services.AuthService
+	contentBlocker services.ContentBlocker
+	devices        repos.DeviceRepo
+	schedules      repos.ScheduleRepo
+	cryptoService  services.CryptoService
+	authService    services.AuthService
 }
 
 // NewDeviceController creates a new DeviceController instance
-func NewDeviceController(deviceRepo repos.DeviceRepo, scheduleRepo repos.ScheduleRepo, cryptoService services.CryptoService, authService services.AuthService) DeviceController {
+func NewDeviceController(deviceRepo repos.DeviceRepo, contentBlocker services.ContentBlocker, scheduleRepo repos.ScheduleRepo, cryptoService services.CryptoService, authService services.AuthService) DeviceController {
 	return &deviceController{
-		devices:       deviceRepo,
-		schedules:     scheduleRepo,
-		cryptoService: cryptoService,
-		authService:   authService,
+		contentBlocker: contentBlocker,
+		devices:        deviceRepo,
+		schedules:      scheduleRepo,
+		cryptoService:  cryptoService,
+		authService:    authService,
 	}
 }
 
@@ -99,8 +101,12 @@ func (dc *deviceController) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !reloadBlocker(w, dc.contentBlocker) {
+		return
+	}
+
 	// Respond with JSON encoded device DTO
-	json.NewEncoder(w).Encode(d.ToDTO(nil, nil))
+	json.NewEncoder(w).Encode(d.ToDTO())
 }
 
 func (dc *deviceController) FindByID(w http.ResponseWriter, r *http.Request) {
@@ -117,7 +123,7 @@ func (dc *deviceController) FindByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	json.NewEncoder(w).Encode(d.ToDTO(nil, nil))
+	json.NewEncoder(w).Encode(d.ToDTO())
 }
 
 func (dc *deviceController) FindByHash(w http.ResponseWriter, r *http.Request) {
@@ -131,7 +137,7 @@ func (dc *deviceController) FindByHash(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	json.NewEncoder(w).Encode(d.ToDTO(nil, nil))
+	json.NewEncoder(w).Encode(d.ToDTO())
 }
 
 func (dc *deviceController) FindByUser(w http.ResponseWriter, r *http.Request) {
@@ -162,24 +168,9 @@ func (dc *deviceController) FindByUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Convert to DTOs with schedule IDs and names
-	var deviceDTOs []model.DeviceDTO
-	if d == nil {
-		deviceDTOs = []model.DeviceDTO{}
-	} else {
-		deviceDTOs = make([]model.DeviceDTO, len(d))
-		for i, device := range d {
-			ids, err := dc.devices.LoadScheduleIDs(device.ID)
-			if err != nil {
-				log.Printf("failed to load schedule IDs for device %d: %v", device.ID, err)
-				ids = []int{}
-			}
-			names, err := dc.schedules.FindNamesByDeviceID(device.ID)
-			if err != nil {
-				log.Printf("failed to load schedule names for device %d: %v", device.ID, err)
-				names = []string{}
-			}
-			deviceDTOs[i] = device.ToDTO(ids, names)
-		}
+	deviceDTOs := make([]model.DeviceDTO, len(d))
+	for i, device := range d {
+		deviceDTOs[i] = device.ToDTO()
 	}
 
 	// Respond with JSON encoded device DTOs
@@ -225,20 +216,8 @@ func (dc *deviceController) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Load schedule IDs and names for the device
-	scheduleIDs, err := dc.devices.LoadScheduleIDs(id)
-	if err != nil {
-		log.Printf("failed to load schedule IDs for device %d: %v", id, err)
-		scheduleIDs = []int{}
-	}
-	scheduleNames, err := dc.schedules.FindNamesByDeviceID(id)
-	if err != nil {
-		log.Printf("failed to load schedule names for device %d: %v", id, err)
-		scheduleNames = []string{}
-	}
-
 	// Respond with JSON encoded device DTO
-	json.NewEncoder(w).Encode(updatedDevice.ToDTO(scheduleIDs, scheduleNames))
+	json.NewEncoder(w).Encode(updatedDevice.ToDTO())
 }
 
 func (dc *deviceController) Delete(w http.ResponseWriter, r *http.Request) {
@@ -259,6 +238,10 @@ func (dc *deviceController) Delete(w http.ResponseWriter, r *http.Request) {
 	if err := dc.devices.Delete(id); err != nil {
 		log.Printf("failed to delete device with id %d: %v", id, err)
 		http.Error(w, "Unable to delete device", http.StatusInternalServerError)
+		return
+	}
+
+	if !reloadBlocker(w, dc.contentBlocker) {
 		return
 	}
 
