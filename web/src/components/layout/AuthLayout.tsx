@@ -26,7 +26,7 @@ export default function AuthLayout(props: ParentProps) {
 			when={checked() && auth.isAuthenticated()}
 			fallback={
 				<Show when={checked() === false}>
-					<main class="min-h-screen flex flex-col gap-4 items-center justify-center">
+					<main class="min-h-dvh flex flex-col gap-4 items-center justify-center">
 						<p>Unable to verify your session.</p>
 						<button type="button" onClick={() => refetch()}>
 							Try again
@@ -35,7 +35,7 @@ export default function AuthLayout(props: ParentProps) {
 				</Show>
 			}
 		>
-			<div class="min-h-screen flex flex-row">
+			<div class="min-h-dvh flex flex-col md:flex-row">
 				<Sidebar />
 				<div class="min-w-0 flex-1 flex flex-col">
 					<div class="flex-1 flex flex-col">{props.children}</div>

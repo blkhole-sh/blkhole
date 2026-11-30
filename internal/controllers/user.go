@@ -99,6 +99,7 @@ func (uc *userController) Update(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name            string  `json:"name"`
 		Email           *string `json:"email"`
+		Timezone        *string `json:"timezone"`
 		CurrentPassword string  `json:"currentPassword"`
 		NewPassword     string  `json:"newPassword"`
 	}
@@ -109,7 +110,7 @@ func (uc *userController) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	u := model.User{ID: id, Name: currentUser.Name, Email: currentUser.Email}
+	u := model.User{ID: id, Name: currentUser.Name, Email: currentUser.Email, TwoFactorEnabled: currentUser.TwoFactorEnabled}
 	if req.Name != "" {
 		u.Name = req.Name
 	}
@@ -119,6 +120,15 @@ func (uc *userController) Update(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Invalid email", http.StatusBadRequest)
 			return
 		}
+	}
+
+	timezoneChanged := req.Timezone != nil && *req.Timezone != currentUser.Timezone
+	if req.Timezone != nil && *req.Timezone == "" {
+		http.Error(w, model.ErrInvalidTimezone.Error(), http.StatusBadRequest)
+		return
+	}
+	if timezoneChanged {
+		u.Timezone = *req.Timezone
 	}
 
 	// If a password change is requested, verify current password first
@@ -151,6 +161,10 @@ func (uc *userController) Update(w http.ResponseWriter, r *http.Request) {
 
 	// Update user in db
 	if err := uc.users.Update(id, &u); err != nil {
+		if errors.Is(err, model.ErrInvalidTimezone) {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		if errors.Is(err, repos.ErrEmailTaken) {
 			http.Error(w, "Email already registered", http.StatusConflict)
 			return
@@ -165,8 +179,24 @@ func (uc *userController) Update(w http.ResponseWriter, r *http.Request) {
 		log.Printf("failed to load relations for user %d: %v", id, err)
 	}
 
-	// Respond with JSON encoded user
-	json.NewEncoder(w).Encode(u.ToDTO())
+	dto := u.ToDTO()
+	if timezoneChanged {
+		if err := uc.contentBlocker.Reload(); err != nil {
+			log.Printf("timezone saved for user %d but DNS refresh failed: %v", id, err)
+			if errors.Is(err, services.ErrDNSReloadPending) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusAccepted)
+				json.NewEncoder(w).Encode(struct {
+					model.UserDTO
+					Message string `json:"message"`
+				}{dto, "Timezone saved; DNS refresh pending. The server will retry automatically."})
+			} else {
+				http.Error(w, "Timezone saved but DNS refresh unavailable", http.StatusServiceUnavailable)
+			}
+			return
+		}
+	}
+	json.NewEncoder(w).Encode(dto)
 }
 
 func (uc *userController) Delete(w http.ResponseWriter, r *http.Request) {

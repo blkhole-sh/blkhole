@@ -11,12 +11,12 @@ interface Props<T extends string> {
 
 export default function TabBar<T extends string>(props: Props<T>) {
 	return (
-		<div class="flex flex-row border-b border-zinc-200">
+		<div class="flex flex-wrap gap-x-3 sm:gap-x-6 border-b border-zinc-200">
 			{props.tabs.map((tab) => (
 				<button
 					type="button"
 					onclick={() => props.onChange(tab.key)}
-					class="pb-2 mr-6 text-sm tracking-wider cursor-pointer"
+					class="max-sm:min-h-11 pb-2 text-sm tracking-wider cursor-pointer"
 					classList={{
 						"border-b-2 border-black text-black -mb-px":
 							props.active === tab.key,

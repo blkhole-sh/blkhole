@@ -29,7 +29,7 @@ func setupSessionTest(t *testing.T) (services.AuthService, repos.UserRepo, *jwta
 	secret := []byte("test-secret")
 	users := repos.NewUserRepo(db)
 	tokens := jwtauth.New("HS256", secret, nil)
-	return services.NewAuthService(users, repos.NewScheduleRepo(db), services.NewCryptoService(secret), tokens), users, tokens
+	return services.NewAuthService(users, repos.NewScheduleRepo(db), services.NewCryptoService(secret), tokens, repos.NewTwoFactorRepo(db), secret), users, tokens
 }
 
 func TestAuthController_ExpiredRefreshCookie(t *testing.T) {
@@ -37,7 +37,7 @@ func TestAuthController_ExpiredRefreshCookie(t *testing.T) {
 	controller := NewAuthController(auth, nil, false)
 
 	synctest.Test(t, func(t *testing.T) {
-		login, err := auth.Register("test@example.com", "my test password")
+		login, err := auth.Register("test@example.com", "my test password", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -72,7 +72,7 @@ func TestAuthController_AccessCookieAfterPasswordChange(t *testing.T) {
 			t.Errorf("GET /api/auth/me: got %d, want %d", w.Code, want)
 		}
 	}
-	login, err := auth.Register("test@example.com", "my old password")
+	login, err := auth.Register("test@example.com", "my old password", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestAuthController_AccessCookieAfterPasswordChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkMe(login.AccessToken, http.StatusUnauthorized)
-	fresh, err := auth.Login(login.User.Email, "my new password")
+	fresh, err := auth.Login(login.User.Email, "my new password", "")
 	if err != nil {
 		t.Fatal(err)
 	}

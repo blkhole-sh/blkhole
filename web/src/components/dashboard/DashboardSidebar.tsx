@@ -50,7 +50,7 @@ export default function DashboardSidebar(props: Props) {
 	};
 
 	return (
-		<aside class="pl-12 w-72 flex-shrink-0 border-l border-zinc-200">
+		<aside class="pt-6 border-t border-zinc-200 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-6 lg:w-52 xl:pl-12 xl:w-72">
 			<section class="pb-8 border-b border-zinc-200">
 				<h2 class="pb-4 font-medium text-zinc-700 text-sm tracking-wider">
 					ACTIVE SCHEDULES
@@ -71,7 +71,7 @@ export default function DashboardSidebar(props: Props) {
 									class="flex flex-col text-left cursor-pointer"
 									onclick={() => navigate(`/schedules#schedule-${schedule.id}`)}
 								>
-									<span class="font-medium text-sm tracking-wider">
+									<span class="max-w-full break-words font-medium text-sm tracking-wider">
 										{schedule.name}
 									</span>
 									<span class="text-zinc-500 text-sm tracking-wider">

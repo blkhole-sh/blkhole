@@ -38,17 +38,17 @@ export default function DeviceTile(props: Props) {
 	return (
 		<div
 			id={`device-${props.device.id}`}
-			class="py-5 col-span-full grid grid-cols-subgrid items-center gap-x-8"
+			class="py-5 grid grid-cols-1 gap-3 xl:col-span-full xl:grid-cols-subgrid xl:items-center xl:gap-x-8"
 			classList={{ "pt-0": props.first }}
 		>
-			<div class="flex-shrink-0 flex flex-row items-center gap-4 min-h-6.5">
-				<OSIcon os={props.device.os} />
-				<p class="min-w-44 flex-shrink-0 whitespace-nowrap font-medium tracking-wider">
+			<div class="min-w-0 min-h-6.5 flex items-center gap-4">
+				<OSIcon os={props.device.os} class="shrink-0" />
+				<p class="wrap-anywhere font-medium tracking-wider xl:min-w-44">
 					{props.device.name}
 				</p>
 			</div>
 			<p
-				class="w-24 flex-shrink-0 whitespace-nowrap text-sm text-zinc-500"
+				class="whitespace-nowrap text-sm text-zinc-500"
 				title={
 					props.device.lastQueryAt
 						? new Date(props.device.lastQueryAt).toLocaleString()
@@ -57,7 +57,7 @@ export default function DeviceTile(props: Props) {
 			>
 				{lastQueryAt()}
 			</p>
-			<div class="ml-30 flex-1 min-w-0 flex flex-row flex-wrap justify-start gap-2 pl-1">
+			<div class="min-w-0 flex flex-wrap gap-2 wrap-anywhere xl:ml-30 xl:pl-1">
 				<Show
 					when={props.device.scheduleNames.length > 0}
 					fallback={<p class="text-zinc-500">—</p>}
@@ -75,7 +75,7 @@ export default function DeviceTile(props: Props) {
 					</Index>
 				</Show>
 			</div>
-			<div class="w-48 flex-shrink-0 flex flex-row justify-end gap-6">
+			<div class="flex flex-wrap gap-6 xl:justify-end">
 				<ActionButton onclick={() => setSetupDeviceOpen(true)}>
 					SETUP
 				</ActionButton>

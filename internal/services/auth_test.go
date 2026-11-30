@@ -19,13 +19,13 @@ func TestAuthService_Register(t *testing.T) {
 	scheduleRepo := repos.NewScheduleRepo(db)
 	cryptoService := NewCryptoService([]byte("secret"))
 	tokenAuth := jwtauth.New("HS256", []byte("secret"), nil)
-	authService := NewAuthService(userRepo, scheduleRepo, cryptoService, tokenAuth)
+	authService := NewAuthService(userRepo, scheduleRepo, cryptoService, tokenAuth, repos.NewTwoFactorRepo(db), []byte("secret"))
 
 	// Test Case 1: Successful Registration
 	email := "test@example.com"
 	password := "password123"
 
-	result, err := authService.Register(email, password)
+	result, err := authService.Register(email, password, "Asia/Kathmandu")
 	if err != nil {
 		t.Fatalf("Register failed: %v", err)
 	}
@@ -45,12 +45,15 @@ func TestAuthService_Register(t *testing.T) {
 	if err != nil {
 		t.Fatalf("User not found in DB: %v", err)
 	}
+	if user.Timezone != "Asia/Kathmandu" || result.User.Timezone != user.Timezone {
+		t.Errorf("registered timezone = %q, stored timezone = %q", result.User.Timezone, user.Timezone)
+	}
 	if user.Email != email {
 		t.Errorf("Expected DB email %s, got %s", email, user.Email)
 	}
 
 	// Test Case 2: Duplicate Email
-	_, err = authService.Register(email, "newpassword")
+	_, err = authService.Register(email, "newpassword", "")
 	if !errors.Is(err, repos.ErrEmailTaken) {
 		t.Errorf("duplicate registration: got %v, want ErrEmailTaken", err)
 	}
@@ -65,18 +68,18 @@ func TestAuthService_Login(t *testing.T) {
 	scheduleRepo := repos.NewScheduleRepo(db)
 	cryptoService := NewCryptoService([]byte("secret"))
 	tokenAuth := jwtauth.New("HS256", []byte("secret"), nil)
-	authService := NewAuthService(userRepo, scheduleRepo, cryptoService, tokenAuth)
+	authService := NewAuthService(userRepo, scheduleRepo, cryptoService, tokenAuth, repos.NewTwoFactorRepo(db), []byte("secret"))
 
 	// Create user
 	email := "login@example.com"
 	password := "password123"
-	_, err := authService.Register(email, password)
+	_, err := authService.Register(email, password, "")
 	if err != nil {
 		t.Fatalf("Register failed: %v", err)
 	}
 
 	// Test Case 1: Successful Login
-	result, err := authService.Login(email, password)
+	result, err := authService.Login(email, password, "")
 	if err != nil {
 		t.Fatalf("Login failed: %v", err)
 	}
@@ -85,13 +88,13 @@ func TestAuthService_Login(t *testing.T) {
 	}
 
 	// Test Case 2: Wrong Password
-	_, err = authService.Login(email, "wrongpassword")
+	_, err = authService.Login(email, "wrongpassword", "")
 	if err == nil {
 		t.Error("Expected error for wrong password, got nil")
 	}
 
 	// Test Case 3: Non-existent User
-	_, err = authService.Login("nonexistent@example.com", password)
+	_, err = authService.Login("nonexistent@example.com", password, "")
 	if err == nil {
 		t.Error("Expected error for non-existent user, got nil")
 	}
@@ -104,8 +107,8 @@ func TestAuthService_RefreshCredentials(t *testing.T) {
 	secret := []byte("test-secret")
 	crypto := NewCryptoService(secret)
 	tokens := jwtauth.New("HS256", secret, nil)
-	auth := NewAuthService(users, repos.NewScheduleRepo(db), crypto, tokens)
-	login, err := auth.Register("refresh@example.com", "my old password")
+	auth := NewAuthService(users, repos.NewScheduleRepo(db), crypto, tokens, repos.NewTwoFactorRepo(db), secret)
+	login, err := auth.Register("refresh@example.com", "my old password", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +117,7 @@ func TestAuthService_RefreshCredentials(t *testing.T) {
 		t.Fatalf("refresh before password change: %v", err)
 	}
 	expires := time.Now().Add(RefreshTokenExpiry).Unix()
-	version := credentialVersion(login.User.PasswordHash)
+	version := credentialVersion(login.User)
 	for name, claims := range map[string]map[string]any{
 		"legacy":            {"exp": expires},
 		"no expiration":     {"credential_version": version},
@@ -142,7 +145,7 @@ func TestAuthService_RefreshCredentials(t *testing.T) {
 			t.Error("accepted refresh token issued before password change")
 		}
 	}
-	fresh, err := auth.Login(login.User.Email, "my new password")
+	fresh, err := auth.Login(login.User.Email, "my new password", "")
 	if err != nil {
 		t.Fatal(err)
 	}

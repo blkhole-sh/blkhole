@@ -18,22 +18,23 @@ import (
 
 // MockAuthService is a mock implementation of AuthService
 type MockAuthService struct {
+	services.AuthService
 	LoginFunc           func(email, password string) (*services.LoginResult, error)
-	RegisterFunc        func(email, password string) (*services.LoginResult, error)
+	RegisterFunc        func(email, password, timezone string) (*services.LoginResult, error)
 	RefreshTokenFunc    func(refreshToken string) (*services.LoginResult, error)
 	UserFromContextFunc func(ctx context.Context) (*model.User, error)
 }
 
-func (m *MockAuthService) Login(email, password string) (*services.LoginResult, error) {
+func (m *MockAuthService) Login(email, password, code string) (*services.LoginResult, error) {
 	if m.LoginFunc != nil {
 		return m.LoginFunc(email, password)
 	}
 	return nil, fmt.Errorf("LoginFunc not implemented")
 }
 
-func (m *MockAuthService) Register(email, password string) (*services.LoginResult, error) {
+func (m *MockAuthService) Register(email, password, timezone string) (*services.LoginResult, error) {
 	if m.RegisterFunc != nil {
-		return m.RegisterFunc(email, password)
+		return m.RegisterFunc(email, password, timezone)
 	}
 	return nil, fmt.Errorf("RegisterFunc not implemented")
 }
@@ -108,7 +109,7 @@ func TestAuthController_Login(t *testing.T) {
 				"password": "wrong",
 			},
 			mockLogin: func(email, password string) (*services.LoginResult, error) {
-				return nil, fmt.Errorf("Invalid credentials")
+				return nil, services.ErrInvalidCredentials
 			},
 			expectedStatus: http.StatusUnauthorized,
 			expectedBody:   "Invalid credentials",
@@ -167,7 +168,7 @@ func TestAuthController_Register(t *testing.T) {
 	tests := []struct {
 		name           string
 		requestBody    any
-		mockRegister   func(email, password string) (*services.LoginResult, error)
+		mockRegister   func(email, password, timezone string) (*services.LoginResult, error)
 		expectedStatus int
 		expectedBody   string
 		checkCookies   bool
@@ -178,7 +179,7 @@ func TestAuthController_Register(t *testing.T) {
 				"email":    "newuser@example.com",
 				"password": "strongpassword123",
 			},
-			mockRegister: func(email, password string) (*services.LoginResult, error) {
+			mockRegister: func(email, password, timezone string) (*services.LoginResult, error) {
 				return &services.LoginResult{
 					User: &model.User{
 						ID:    2,
@@ -229,7 +230,7 @@ func TestAuthController_Register(t *testing.T) {
 				"email":    "existing@example.com",
 				"password": "password123456",
 			},
-			mockRegister: func(email, password string) (*services.LoginResult, error) {
+			mockRegister: func(email, password, timezone string) (*services.LoginResult, error) {
 				return nil, repos.ErrEmailTaken
 			},
 			expectedStatus: http.StatusConflict,

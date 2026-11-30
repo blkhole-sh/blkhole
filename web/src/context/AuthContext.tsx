@@ -14,10 +14,15 @@ import {
 	SessionChanged,
 } from "~/lib/api";
 import type { User } from "~/lib/model";
+import { browserTimezone } from "~/lib/timezone";
 
 type AuthStore = {
 	user: () => User | null;
-	login: (email: string, password: string) => Promise<void>;
+	login: (
+		email: string,
+		password: string,
+		code?: string,
+	) => Promise<"authenticated" | "requiresTwoFactor">;
 	register: (email: string, password: string) => Promise<void>;
 	logout: () => Promise<void>;
 	isAuthenticated: () => boolean;
@@ -48,13 +53,14 @@ const loadUser = (): User | null => {
 export function createAuthStore(): AuthStore {
 	const [user, setUser] = createSignal<User | null>(loadUser());
 
-	const login = async (email: string, password: string) => {
-		await apiLogin(email, password);
+	const login: AuthStore["login"] = async (email, password, code) => {
+		const result = await apiLogin(email, password, code);
 		setUser(loadUser());
+		return result.requiresTwoFactor ? "requiresTwoFactor" : "authenticated";
 	};
 
 	const register = async (email: string, password: string) => {
-		await apiRegister(email, password);
+		await apiRegister(email, password, browserTimezone());
 		setUser(loadUser());
 	};
 

@@ -34,7 +34,7 @@ export default function FileInput(props: Props) {
 			</p>
 			<label
 				for={inputId}
-				class="border-2 border-dashed p-8 flex flex-col items-center gap-2 cursor-pointer"
+				class="border-2 border-dashed p-4 sm:p-8 text-center flex flex-col items-center gap-2 cursor-pointer"
 				classList={{
 					"border-black": dragOver(),
 					"border-zinc-200": !dragOver(),
@@ -52,7 +52,9 @@ export default function FileInput(props: Props) {
 						<p class="text-sm text-zinc-400">Drop a file or click to browse</p>
 					}
 				>
-					<p class="text-sm text-black">{props.fileName}</p>
+					<p class="max-w-full [overflow-wrap:anywhere] text-sm text-black">
+						{props.fileName}
+					</p>
 					<p class="text-xs text-zinc-400">Click to replace</p>
 				</Show>
 				<input

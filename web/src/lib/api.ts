@@ -18,6 +18,12 @@ const API_BASE = "/api";
 const SIGNED_OUT = "blkhole:signed-out";
 export const isSignedOut = () => localStorage.getItem(SIGNED_OUT) !== null;
 
+export class APIError extends Error {
+	constructor(readonly status: number) {
+		super(`API Error: ${status}`);
+	}
+}
+
 export class RefreshRejected extends Error {}
 export class SessionChanged extends Error {}
 
@@ -49,26 +55,40 @@ const authenticate = (
 	endpoint: "login" | "register",
 	email: string,
 	password: string,
+	extra: { timezone: string } | { code: string | undefined },
 ) =>
 	changeIdentity(async (current) => {
 		const response = await fetch(`${API_BASE}/auth/${endpoint}`, {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ email, password }),
+			body: JSON.stringify({ email, password, ...extra }),
+			cache: "no-store",
 			credentials: "include",
 		});
-		if (!response.ok) throw new Error(await response.text());
-		const { user }: { user: User } = await response.json();
+		if (!response.ok) {
+			if (endpoint === "login") throw new APIError(response.status);
+			throw new Error(await response.text());
+		}
+		const {
+			user,
+			requiresTwoFactor,
+		}: { user?: User; requiresTwoFactor?: boolean } = await response.json();
 		requireIdentity(current);
+		if (endpoint === "login" && requiresTwoFactor === true) {
+			localStorage.setItem(SIGNED_OUT, "1");
+			localStorage.removeItem("user");
+			return { requiresTwoFactor: true as const };
+		}
+		if (!user) throw new Error("Missing authenticated user");
 		localStorage.setItem("user", JSON.stringify(user));
 		localStorage.removeItem(SIGNED_OUT);
 		return { user };
 	});
 
-export const login = (email: string, password: string) =>
-	authenticate("login", email, password);
-export const register = (email: string, password: string) =>
-	authenticate("register", email, password);
+export const login = (email: string, password: string, code?: string) =>
+	authenticate("login", email, password, { code });
+export const register = (email: string, password: string, timezone: string) =>
+	authenticate("register", email, password, { timezone });
 
 export const logout = () => {
 	// HttpOnly cookies can survive a failed POST. Only a new, explicit login or
@@ -150,7 +170,7 @@ const authenticatedFetch = async (endpoint: string, options?: RequestInit) => {
 		response = await request();
 		requireActiveSession(current);
 	}
-	if (!response.ok) throw new Error(`API Error: ${response.status}`);
+	if (!response.ok) throw new APIError(response.status);
 	return response;
 };
 
@@ -162,8 +182,8 @@ const api = async <T>(endpoint: string, options?: RequestInit): Promise<T> => {
 	if (
 		response.status === 202 &&
 		((options?.method === "PUT" && endpoint === "/lists") ||
-			(options?.method === "PATCH" && /^\/lists\/\d+$/.test(endpoint)) ||
-			(options?.method === "DELETE" && /^\/(lists|users)\/\d+$/.test(endpoint)))
+			((options?.method === "PATCH" || options?.method === "DELETE") &&
+				/^\/(lists|users)\/\d+$/.test(endpoint)))
 	) {
 		setDnsRefreshPending(true);
 	}
@@ -388,22 +408,17 @@ const download = async (endpoint: string, filename: string) => {
 	URL.revokeObjectURL(blobUrl);
 };
 
-/** Get server settings (upstream DNS, etc.) — no auth required */
-export const getSettings = (): Promise<Settings> => {
-	return fetch(`${API_BASE}/settings`).then((r) => {
-		if (!r.ok) throw new Error(`Failed to fetch settings: ${r.status}`);
-		return r.json();
-	});
-};
+/** Read the instance administrator's DNS settings with the current session. */
+export const getSettings = (): Promise<Settings> => api("/settings");
 
-/** Update the current user's email address. */
-export const updateEmail = async (email: string): Promise<User> => {
-	const user = getCurrentUser();
-	return api(`/users/${user.id}`, {
+/** Save only the account fields the current user edited. */
+export const updateAccount = (
+	changes: Partial<Pick<User, "email" | "timezone">>,
+): Promise<User> =>
+	api(`/users/${getCurrentUser().id}`, {
 		method: "PATCH",
-		body: JSON.stringify({ email }),
+		body: JSON.stringify(changes),
 	});
-};
 
 /** Persist and immediately apply editable server settings. */
 export const updateSettings = (upstreamDns: string): Promise<Settings> =>
@@ -433,3 +448,24 @@ export const deleteAccount = (): Promise<void> => {
 	const user = getCurrentUser();
 	return api(`/users/${user.id}`, { method: "DELETE" });
 };
+
+export const startTwoFactor = (password: string) =>
+	api<{ secret: string }>("/auth/2fa/setup", {
+		method: "POST",
+		cache: "no-store",
+		body: JSON.stringify({ password }),
+	});
+
+export const confirmTwoFactor = (code: string) =>
+	api<{ recoveryCodes: string[] }>("/auth/2fa/confirm", {
+		method: "POST",
+		cache: "no-store",
+		body: JSON.stringify({ code }),
+	});
+
+export const disableTwoFactor = (password: string, code: string) =>
+	api<void>("/auth/2fa/disable", {
+		method: "POST",
+		cache: "no-store",
+		body: JSON.stringify({ password, code }),
+	});

@@ -92,26 +92,28 @@ func decodeDaysFromInt(days int, schedule *model.Schedule) {
 
 // scheduleDbRow represents a schedule row from the database with integer days encoding
 type dbSchedule struct {
-	ID        int    `db:"id"`
-	Name      string `db:"name"`
-	StartTime string `db:"start_time"`
-	EndTime   string `db:"end_time"`
-	Days      int    `db:"days"`
-	Active    bool   `db:"active"`
-	UserID    int    `db:"user_id"`
-	IsDefault bool   `db:"is_default"`
+	OwnerTimezone string `db:"timezone"`
+	ID            int    `db:"id"`
+	Name          string `db:"name"`
+	StartTime     string `db:"start_time"`
+	EndTime       string `db:"end_time"`
+	Days          int    `db:"days"`
+	Active        bool   `db:"active"`
+	UserID        int    `db:"user_id"`
+	IsDefault     bool   `db:"is_default"`
 }
 
 // toSchedule converts a scheduleDbRow to a model.Schedule
 func (row *dbSchedule) toSchedule() *model.Schedule {
 	s := &model.Schedule{
-		ID:        row.ID,
-		Name:      row.Name,
-		StartTime: row.StartTime,
-		EndTime:   row.EndTime,
-		Active:    row.Active,
-		UserID:    row.UserID,
-		IsDefault: row.IsDefault,
+		OwnerTimezone: row.OwnerTimezone,
+		ID:            row.ID,
+		Name:          row.Name,
+		StartTime:     row.StartTime,
+		EndTime:       row.EndTime,
+		Active:        row.Active,
+		UserID:        row.UserID,
+		IsDefault:     row.IsDefault,
 	}
 	decodeDaysFromInt(row.Days, s)
 	return s
@@ -302,26 +304,20 @@ func (sr *scheduleRepo) LoadRelations(s *model.Schedule) error {
 	return nil
 }
 
+const selectSchedules = `SELECT s.id, s.name, s.start_time, s.end_time, s.days, s.active, s.user_id, s.is_default, u.timezone
+	FROM schedule s JOIN user u ON u.id = s.user_id`
+
 // FindByID returns an existing schedule with given id from the database
 func (sr *scheduleRepo) FindByID(id int) (*model.Schedule, error) {
-	query := "SELECT id, name, start_time, end_time, days, active, user_id, is_default FROM schedule WHERE id=?"
-	var s model.Schedule
-	var days int
-	var isDefault int
-
-	row := sr.db.QueryRowContext(sr.ctx, query, id)
-	if err := row.Scan(&s.ID, &s.Name, &s.StartTime, &s.EndTime, &days, &s.Active, &s.UserID, &isDefault); err != nil {
+	var row dbSchedule
+	if err := sqlscan.Get(sr.ctx, sr.db, &row, selectSchedules+" WHERE s.id = ?", id); err != nil {
 		return nil, err
 	}
-
-	s.IsDefault = isDefault == 1
-	decodeDaysFromInt(days, &s)
-
-	if err := sr.LoadRelations(&s); err != nil {
+	s := row.toSchedule()
+	if err := sr.LoadRelations(s); err != nil {
 		return nil, err
 	}
-
-	return &s, nil
+	return s, nil
 }
 
 // HasDefaultsForUser returns true if the user already has any default schedules.
@@ -361,7 +357,7 @@ func (sr *scheduleRepo) SeedDefaults(userID int) error {
 
 // FindByUser returns all existing schedules with given user ID from the database
 func (sr *scheduleRepo) FindByUser(userID int) ([]*model.Schedule, error) {
-	query := "SELECT id, name, start_time, end_time, days, active, user_id, is_default FROM schedule WHERE user_id=?"
+	query := selectSchedules + " WHERE s.user_id = ?"
 	var dbRows []dbSchedule
 
 	if err := sqlscan.Select(sr.ctx, sr.db, &dbRows, query, userID); err != nil {
@@ -387,10 +383,9 @@ func (sr *scheduleRepo) FindByUser(userID int) ([]*model.Schedule, error) {
 
 // FindAllRows returns schedule rows only; the cache loads relations in bulk.
 func (sr *scheduleRepo) FindAllRows() ([]*model.Schedule, error) {
-	query := "SELECT id, name, start_time, end_time, days, active, user_id, is_default FROM schedule"
 	var dbRows []dbSchedule
 
-	if err := sqlscan.Select(sr.ctx, sr.db, &dbRows, query); err != nil {
+	if err := sqlscan.Select(sr.ctx, sr.db, &dbRows, selectSchedules); err != nil {
 		return nil, err
 	}
 
@@ -410,8 +405,7 @@ func (sr *scheduleRepo) FindByDevice(deviceHash string) ([]*model.Schedule, erro
 		return nil, err
 	}
 
-	query := `SELECT DISTINCT s.id, s.name, s.start_time, s.end_time, s.days, s.active, s.user_id, s.is_default
-          FROM device_schedule ds JOIN schedule s ON ds.schedule_id = s.id WHERE ds.device_id = ?`
+	query := selectSchedules + " JOIN device_schedule ds ON ds.schedule_id = s.id WHERE ds.device_id = ?"
 	var dbRows []dbSchedule
 
 	if err := sqlscan.Select(sr.ctx, sr.db, &dbRows, query, deviceID); err != nil {
@@ -437,8 +431,7 @@ func (sr *scheduleRepo) FindByDevice(deviceHash string) ([]*model.Schedule, erro
 
 // FindByRule returns all existing schedules that are linked with rule with given ID
 func (sr *scheduleRepo) FindByRule(ruleID int) ([]*model.Schedule, error) {
-	query := `SELECT DISTINCT s.id, s.name, s.start_time, s.end_time, s.days, s.active, s.user_id, s.is_default
-          FROM schedule_rule sr JOIN schedule s ON sr.schedule_id = s.id WHERE sr.rule_id = ?`
+	query := selectSchedules + " JOIN schedule_rule sr ON sr.schedule_id = s.id WHERE sr.rule_id = ?"
 	var dbRows []dbSchedule
 
 	if err := sqlscan.Select(sr.ctx, sr.db, &dbRows, query, ruleID); err != nil {
@@ -464,8 +457,7 @@ func (sr *scheduleRepo) FindByRule(ruleID int) ([]*model.Schedule, error) {
 
 // FindByList returns all existing schedules that are linked with list with given id
 func (sr *scheduleRepo) FindByList(listID int) ([]*model.Schedule, error) {
-	query := `SELECT DISTINCT s.id, s.name, s.start_time, s.end_time, s.days, s.active, s.user_id, s.is_default
-          FROM list_schedule ls JOIN schedule s ON ls.schedule_id = s.id WHERE ls.list_id = ?`
+	query := selectSchedules + " JOIN list_schedule ls ON ls.schedule_id = s.id WHERE ls.list_id = ?"
 	var dbRows []dbSchedule
 
 	if err := sqlscan.Select(sr.ctx, sr.db, &dbRows, query, listID); err != nil {

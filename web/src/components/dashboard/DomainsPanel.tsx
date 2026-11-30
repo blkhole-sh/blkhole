@@ -26,8 +26,11 @@ export default function DomainsPanel(props: Props) {
 				<div class="flex flex-col divide-y divide-zinc-100">
 					<For each={props.domains}>
 						{(row) => (
-							<div class="py-3 flex flex-row items-center gap-6">
-								<span class="w-50 flex-shrink-0 truncate text-sm tracking-wider text-zinc-500">
+							<div class="py-3 flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-1 xl:gap-6">
+								<span
+									title={row.domain}
+									class="w-full break-all sm:w-1/3 sm:max-w-50 sm:truncate text-sm tracking-wider text-zinc-500"
+								>
 									{row.domain}
 								</span>
 								<div class="h-0.5 flex-1 bg-zinc-100">
@@ -38,11 +41,11 @@ export default function DomainsPanel(props: Props) {
 										}}
 									/>
 								</div>
-								<span class="w-16 flex-shrink-0 text-right text-sm tracking-wider text-zinc-500">
+								<span class="xl:min-w-16 flex-shrink-0 text-right text-sm tracking-wider text-zinc-500">
 									{row.count.toLocaleString()}
 								</span>
 								<Show when={props.showVerdict}>
-									<span class="w-24 flex-shrink-0 text-right text-sm tracking-wider text-zinc-500">
+									<span class="xl:w-24 flex-shrink-0 text-right text-sm tracking-wider text-zinc-500">
 										{row.blocked > 0 ? "Blocked" : "Allowed"}
 									</span>
 								</Show>

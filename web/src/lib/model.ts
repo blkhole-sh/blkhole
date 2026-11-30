@@ -1,8 +1,11 @@
 // Define User interface - now uses DTO format with counts
 export interface User {
 	id: number;
+	isAdmin: boolean;
+	twoFactorEnabled: boolean;
 	name: string;
 	email: string;
+	timezone: string;
 	devices: number;
 	lists: number;
 	schedules: number;

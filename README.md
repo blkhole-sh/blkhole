@@ -46,6 +46,11 @@ If both rules name the same domain, the exception wins.
 Queries from hashes it doesn't know get refused, so the server can't be
 used as an open resolver.
 
+Open `https://<instance>/blocked` directly to see the public block page.
+Use the same hostname as the dashboard; no second domain, device hash or
+sign-in is needed. A blocked DNS lookup returns NXDOMAIN, so visiting a
+blocked site does not redirect your browser to this page.
+
 ## Installation
 
 ### go install
@@ -133,7 +138,7 @@ yourdomain.com, *.yourdomain.com {
 | `-d <domain>` | `BLKHOLE_DOMAIN` | Standalone mode: HTTPS with autocert, DoT/DoQ on 853 | none |
 | `-p <port>` | `BLKHOLE_PORT` | Plain HTTP mode | none |
 | `-u <host:port>` | `BLKHOLE_UPSTREAM_DNS` | Upstream DNS server | `9.9.9.9:53` |
-| `-s <hex>` | `BLKHOLE_SECRET` | JWT secret (hex-encoded, 32–64 bytes) | none, required |
+| `-s <hex>` | `BLKHOLE_SECRET` | Instance secret for sessions and authenticator keys (hex-encoded, 32–64 bytes) | none, required |
 
 `-d` and `-p` are mutually exclusive. One is required.
 
@@ -144,6 +149,39 @@ unique after trimming whitespace and lowercasing. If two accounts would share
 an address, the migration stops and reports their IDs. Give them distinct
 addresses and restart; no accounts are merged. Users must sign in again because
 tokens from earlier versions are no longer accepted.
+
+### Who can change the upstream DNS server?
+
+Only the account with database ID `1` can view or change the instance-wide
+upstream DNS setting. On a new instance, the first registration receives
+ID `1`: create your own account before opening registration to others. Deleting
+that account leaves the instance without an administrator. Later signups do not
+reuse its ID, even if all accounts were deleted. Other users can still change
+their own email and password in Settings.
+
+Migration `00007` starts tracking IDs from the highest surviving account ID.
+If there are no accounts at upgrade time, the old database has no record of
+whether anyone previously signed up. The next registration gets ID `1` in
+that case, just as on a new instance.
+
+### Two-factor authentication
+
+In Settings, enter your current password to set up an authenticator app. Add
+blkhole to the app with the setup key and confirm its six-digit code within ten
+minutes. Until confirmation, your sign-in is unchanged. Save the eight recovery
+codes somewhere separate from your authenticator: they are shown only once.
+
+Once enabled, each sign-in needs your password and either a fresh app code or
+an unused recovery code. Each code can be used once. To turn the feature off,
+provide both your password and a valid code. Turning it on or off signs out all
+sessions. There is no alternate sign-in if you lose both the app and the codes.
+
+Operators: keep `BLKHOLE_SECRET` stable and back it up securely, separately
+from the database. Without the matching secret, an enrolled user needs one
+recovery code to sign in and another to disable the old authenticator. Keep
+the server clock synchronized; app codes change every 30 seconds. Do not serve
+traffic with older binaries alongside this version: they do not enforce the
+second factor.
 
 ## First steps
 
@@ -167,6 +205,9 @@ go test ./...
 The frontend lives in `web/` (SolidJS, UnoCSS, Biome) and needs Bun 1.3+.
 The backend is plain Go with chi and SQLite; built web assets are embedded
 into the binary, so the result is a single file.
+
+To test the Settings page in a browser, run `bun run build` in `web/`, then
+`bunx playwright install chromium` (once) and `bunx playwright test`.
 
 ## Contributing
 

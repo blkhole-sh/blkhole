@@ -32,13 +32,13 @@ export default function Schedules() {
 	};
 
 	return (
-		<div class="h-screen flex flex-col overflow-hidden">
+		<div class="min-w-0 flex flex-col md:h-dvh md:overflow-hidden">
 			<PageShell
 				title="Schedules"
 				description="When the void opens and closes."
 				cta="CREATE SCHEDULE"
 				onCTA={handleCreate}
-				contentClass="p-12 overflow-y-auto"
+				contentClass="p-4 sm:p-6 lg:p-12 md:overflow-y-auto"
 			>
 				<Show
 					when={(schedules()?.length ?? 0) > 0}
