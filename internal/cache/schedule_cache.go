@@ -16,9 +16,7 @@ const slotsPerHour = 12 // 5-minute slots per hour (60/5)
 // ScheduleCache provides fast schedule-to-rule lookups and rule intersection checks
 type ScheduleCache interface {
 	Load(schedules []*model.Schedule, scheduleRules []*model.ScheduleRule, scheduleLists []*model.ScheduleList, listRules []*model.ListRule)
-	LoadSchedules(schedules []*model.Schedule)
-	LoadScheduleRules(scheduleRules []*model.ScheduleRule, scheduleLists []*model.ScheduleList, listRules []*model.ListRule)
-	HasRuleIntersection(scheduleIDs []int, domainRules []int) bool
+	HasRule(scheduleIDs []int, ruleID int) bool
 	FilterActiveSchedules(scheduleIDs []int) []int
 }
 
@@ -119,20 +117,6 @@ func (sc *scheduleCache) Load(schedules []*model.Schedule, scheduleRules []*mode
 	})
 }
 
-// LoadSchedules populates the schedule cache with pre-computed windows for active filtering
-func (sc *scheduleCache) LoadSchedules(schedules []*model.Schedule) {
-	sc.writeMu.Lock()
-	defer sc.writeMu.Unlock()
-
-	current := sc.current()
-	sc.snapshot.Store(&scheduleSnapshot{
-		scheduleRuleSet: current.scheduleRuleSet,
-		scheduleToLists: current.scheduleToLists,
-		listRuleSet:     current.listRuleSet,
-		scheduleWindows: buildScheduleWindows(schedules),
-	})
-}
-
 // convertToWindow converts Schedule boolean days and time strings to a scheduleWindow
 func convertToWindow(schedule *model.Schedule) scheduleWindow {
 	activeDays := []bool{
@@ -166,6 +150,10 @@ func convertToWindow(schedule *model.Schedule) scheduleWindow {
 // 5-minute slot. Windows whose end slot is before their start slot wrap past
 // midnight (e.g. 22:00-06:00).
 func (w scheduleWindow) coversSlot(day uint8, slot uint16) bool {
+	// For the after-midnight tail, day selection belongs to the previous day.
+	if w.startSlot > w.endSlot && slot <= w.endSlot {
+		day = (day + 6) % 7
+	}
 	if !w.active || w.days&(1<<day) == 0 {
 		return false
 	}
@@ -202,54 +190,33 @@ func timeStringToSlot(timeStr string) uint16 {
 	return uint16(hour*slotsPerHour + minute/5)
 }
 
-// LoadScheduleRules populates direct schedule rules and shared list rule mappings
-func (sc *scheduleCache) LoadScheduleRules(scheduleRules []*model.ScheduleRule, scheduleLists []*model.ScheduleList, listRules []*model.ListRule) {
-	sc.writeMu.Lock()
-	defer sc.writeMu.Unlock()
-
-	current := sc.current()
-	sc.snapshot.Store(&scheduleSnapshot{
-		scheduleRuleSet: buildScheduleRuleSet(scheduleRules),
-		scheduleToLists: buildScheduleToLists(scheduleLists),
-		listRuleSet:     buildListRuleSet(listRules),
-		scheduleWindows: current.scheduleWindows,
-	})
-}
-
-// hasMatchingRule checks if any rule in domainRules exists in the provided ruleSet
-func hasMatchingRule(ruleSet map[int]struct{}, domainRules []int) bool {
-	for _, ruleID := range domainRules {
-		if _, exists := ruleSet[ruleID]; exists {
-			return true
-		}
-	}
-	return false
-}
-
-// HasRuleIntersection efficiently checks if any schedule rule intersects with domain rules
-func (sc *scheduleCache) HasRuleIntersection(scheduleIDs []int, domainRules []int) bool {
-	if len(scheduleIDs) == 0 || len(domainRules) == 0 {
+// HasRule checks both directly attached rules and the lists on these schedules.
+func (sc *scheduleCache) HasRule(scheduleIDs []int, ruleID int) bool {
+	if ruleID == 0 {
 		return false
 	}
-
 	snapshot := sc.current()
-
 	for _, schedID := range scheduleIDs {
-		if ruleSet := snapshot.scheduleRuleSet[schedID]; ruleSet != nil {
-			if hasMatchingRule(ruleSet, domainRules) {
+		if _, ok := snapshot.scheduleRuleSet[schedID][ruleID]; ok {
+			return true
+		}
+		for _, listID := range snapshot.scheduleToLists[schedID] {
+			if _, ok := snapshot.listRuleSet[listID][ruleID]; ok {
 				return true
 			}
 		}
-
-		for _, listID := range snapshot.scheduleToLists[schedID] {
-			if ruleSet := snapshot.listRuleSet[listID]; ruleSet != nil {
-				if hasMatchingRule(ruleSet, domainRules) {
-					return true
-				}
-			}
-		}
 	}
 	return false
+}
+
+// ScheduleActiveAt evaluates an uncached schedule with the same window as DNS lookups.
+func ScheduleActiveAt(schedule *model.Schedule, now time.Time) bool {
+	return convertToWindow(schedule).coversSlot(scheduleSlot(now))
+}
+
+func scheduleSlot(now time.Time) (uint8, uint16) {
+	// Convert Go's Sunday=0 to Monday=0, then truncate to the five-minute slot.
+	return uint8((now.Weekday() + 6) % 7), uint16(now.Hour()*slotsPerHour + now.Minute()/5)
 }
 
 // FilterActiveSchedules returns only the schedules that are active at the current time
@@ -260,13 +227,7 @@ func (sc *scheduleCache) FilterActiveSchedules(scheduleIDs []int) []int {
 
 	snapshot := sc.current()
 
-	now := time.Now()
-
-	// Convert Go's Sunday=0 weekday to Monday=0 format
-	day := uint8((now.Weekday() + 6) % 7)
-
-	// Convert current time to slot number (0-287)
-	slot := uint16(now.Hour()*slotsPerHour + now.Minute()/5)
+	day, slot := scheduleSlot(time.Now())
 
 	// Pre-allocate slice with capacity to avoid reallocations
 	activeScheduleIDs := make([]int, 0, len(scheduleIDs))

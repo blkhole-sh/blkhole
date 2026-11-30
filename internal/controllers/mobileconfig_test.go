@@ -30,7 +30,6 @@ func (m *mockDeviceRepo) Create(d *model.Device) error              { return nil
 func (m *mockDeviceRepo) Update(id int, d *model.Device) error      { return nil }
 func (m *mockDeviceRepo) Delete(id int) error                       { return nil }
 func (m *mockDeviceRepo) LinkSchedule(id int, scheduleID int) error { return nil }
-func (m *mockDeviceRepo) LoadScheduleIDs(id int) ([]int, error)     { return nil, nil }
 func (m *mockDeviceRepo) FindByHash(hash string) (*model.Device, error) {
 	for _, d := range m.devices {
 		if d.Hash == hash {
@@ -40,9 +39,8 @@ func (m *mockDeviceRepo) FindByHash(hash string) (*model.Device, error) {
 	return nil, errors.New("device not found")
 }
 func (m *mockDeviceRepo) FindByUser(userID int) ([]*model.Device, error)         { return nil, nil }
-func (m *mockDeviceRepo) FindNamesByScheduleID(scheduleID int) ([]string, error) { return nil, nil }
 func (m *mockDeviceRepo) FindBySchedule(scheduleID int) ([]*model.Device, error) { return nil, nil }
-func (m *mockDeviceRepo) FindAll() ([]*model.Device, error)                      { return nil, nil }
+func (m *mockDeviceRepo) FindAllRows() ([]*model.Device, error)                  { return nil, nil }
 func (m *mockDeviceRepo) FindDeviceSchedule() ([]*model.DeviceSchedule, error)   { return nil, nil }
 
 // Mock AuthService

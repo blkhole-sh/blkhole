@@ -39,6 +39,10 @@ which schedules and blocklists apply to that device right now, and answers
 NXDOMAIN for blocked domains. Everything else is forwarded to the upstream
 resolver (Quad9 by default, configurable).
 
+Only rules in the device's active schedules count. The most specific domain
+wins: an exception for `mail.example.com` overrides a block on `example.com`.
+If both rules name the same domain, the exception wins.
+
 Queries from hashes it doesn't know get refused, so the server can't be
 used as an open resolver.
 
@@ -113,6 +117,10 @@ For local testing, or behind a reverse proxy that terminates TLS:
 blkhole -p 8080 -s $(openssl rand -hex 32)
 ```
 
+Local DoH tests need a registered device too: use
+`http://<deviceHash>.localhost:8080/dns-query`. The bare host is refused
+in both modes.
+
 The web UI and DoH work fine through a proxy. DoT and DoQ do not: their
 listeners only run in standalone mode, and device identification relies on
 blkhole seeing the TLS handshake itself. iOS, macOS, and browsers all use
@@ -134,9 +142,17 @@ yourdomain.com, *.yourdomain.com {
 | `-d <domain>` | `BLKHOLE_DOMAIN` | Standalone mode: HTTPS with autocert, DoT/DoQ on 853 | none |
 | `-p <port>` | `BLKHOLE_PORT` | Plain HTTP mode | none |
 | `-u <host:port>` | `BLKHOLE_UPSTREAM_DNS` | Upstream DNS server | `9.9.9.9:53` |
-| `-s <hex>` | `BLKHOLE_SECRET` | JWT secret (hex-encoded, 32 bytes) | none, required |
+| `-s <hex>` | `BLKHOLE_SECRET` | JWT secret (hex-encoded, 32–64 bytes) | none, required |
 
 `-d` and `-p` are mutually exclusive. One is required.
+
+### Upgrading an existing database
+
+Back up the database before upgrading. Migration `00004` makes account emails
+unique after trimming whitespace and lowercasing. If two accounts would share
+an address, the migration stops and reports their IDs. Give them distinct
+addresses and restart; no accounts are merged. Users must sign in again because
+tokens from earlier versions are no longer accepted.
 
 ## First steps
 

@@ -4,12 +4,22 @@ package repos
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"strings"
 
 	"github.com/blkhole-sh/blkhole/internal/model"
 
 	"github.com/georgysavva/scany/v2/sqlscan"
-	_ "github.com/mattn/go-sqlite3"
+	"github.com/mattn/go-sqlite3"
 )
+
+// ErrEmailTaken means a different account already owns the normalized email.
+var ErrEmailTaken = errors.New("email already registered")
+
+// NormalizeEmail returns the address used to identify an account.
+func NormalizeEmail(email string) string {
+	return strings.ToLower(strings.TrimSpace(email))
+}
 
 // UserRepo defines the interface for user repository operations
 type UserRepo interface {
@@ -40,9 +50,10 @@ func NewUserRepo(db *sql.DB) UserRepo {
 func (ur *userRepo) Create(u *model.User) error {
 	query := "INSERT INTO user (name, email, password_hash) VALUES (?, ?, ?)"
 
-	result, err := ur.db.ExecContext(ur.ctx, query, u.Name, u.Email, u.PasswordHash)
+	email := NormalizeEmail(u.Email)
+	result, err := ur.db.ExecContext(ur.ctx, query, u.Name, email, u.PasswordHash)
 	if err != nil {
-		return err
+		return userWriteError(err)
 	}
 
 	// Get the auto-generated ID
@@ -51,14 +62,29 @@ func (ur *userRepo) Create(u *model.User) error {
 		return err
 	}
 	u.ID = int(id)
+	u.Email = email
 
 	return nil
 }
 
 // Update modifies an existing user with given id in the database
 func (ur *userRepo) Update(id int, u *model.User) error {
-	query := "UPDATE user SET name=?, email=?, password_hash=? WHERE id=?"
-	_, err := ur.db.ExecContext(ur.ctx, query, u.Name, u.Email, u.PasswordHash, id)
+	// A profile-only update must not overwrite a concurrently changed password.
+	query := "UPDATE user SET name=?, email=?, password_hash=COALESCE(NULLIF(?, ''), password_hash) WHERE id=?"
+	email := NormalizeEmail(u.Email)
+	if _, err := ur.db.ExecContext(ur.ctx, query, u.Name, email, u.PasswordHash, id); err != nil {
+		return userWriteError(err)
+	}
+	u.Email = email
+	return nil
+}
+
+func userWriteError(err error) error {
+	// Email is the only UNIQUE constraint on a user write (id is the primary key).
+	var sqliteErr sqlite3.Error
+	if errors.As(err, &sqliteErr) && sqliteErr.ExtendedCode == sqlite3.ErrConstraintUnique {
+		return ErrEmailTaken
+	}
 	return err
 }
 
@@ -141,10 +167,10 @@ func (ur *userRepo) LoadRelations(u *model.User) error {
 
 // FindByEmail returns an existing user with given email from the database
 func (ur *userRepo) FindByEmail(email string) (*model.User, error) {
-	query := "SELECT id, name, email, password_hash FROM user WHERE email=?"
+	query := "SELECT id, name, email, password_hash FROM user WHERE trim(email) COLLATE NOCASE = ?"
 	var u model.User
 
-	if err := sqlscan.Get(ur.ctx, ur.db, &u, query, email); err != nil {
+	if err := sqlscan.Get(ur.ctx, ur.db, &u, query, NormalizeEmail(email)); err != nil {
 		return nil, err
 	}
 

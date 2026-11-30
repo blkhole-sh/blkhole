@@ -16,13 +16,11 @@ type DeviceRepo interface {
 	Update(id int, d *model.Device) error
 	Delete(id int) error
 	LinkSchedule(id int, scheduleID int) error
-	LoadScheduleIDs(id int) ([]int, error)
 	FindByID(id int) (*model.Device, error)
 	FindByHash(hash string) (*model.Device, error)
 	FindByUser(userID int) ([]*model.Device, error)
-	FindNamesByScheduleID(scheduleID int) ([]string, error)
 	FindBySchedule(scheduleID int) ([]*model.Device, error)
-	FindAll() ([]*model.Device, error)
+	FindAllRows() ([]*model.Device, error)
 	FindDeviceSchedule() ([]*model.DeviceSchedule, error)
 }
 
@@ -76,22 +74,12 @@ func (dr *deviceRepo) LinkSchedule(id int, scheduleID int) error {
 	return err
 }
 
-// LoadScheduleIDs returns ids of all schedules linked to device with given id
-func (dr *deviceRepo) LoadScheduleIDs(id int) ([]int, error) {
-	query := "SELECT schedule_id FROM device_schedule WHERE device_id = ?"
-	var scheduleIDs []int
-
-	err := sqlscan.Select(dr.ctx, dr.db, &scheduleIDs, query, id)
-
-	if err != nil {
-		return nil, err
-	}
-
-	if scheduleIDs == nil {
-		return []int{}, nil
-	}
-
-	return scheduleIDs, nil
+func (dr *deviceRepo) loadSchedules(d *model.Device) error {
+	const query = `SELECT s.id, s.name FROM device_schedule ds JOIN schedule s ON s.id = ds.schedule_id
+		WHERE ds.device_id = ? ORDER BY s.id`
+	var err error
+	d.ScheduleIDs, d.ScheduleNames, err = loadNamedRelations(dr.ctx, dr.db, query, d.ID)
+	return err
 }
 
 // FindByID returns an existing device with given id from the database
@@ -104,7 +92,7 @@ func (dr *deviceRepo) FindByID(id int) (*model.Device, error) {
 		return nil, err
 	}
 
-	if d.ScheduleIDs, err = dr.LoadScheduleIDs(d.ID); err != nil {
+	if err := dr.loadSchedules(&d); err != nil {
 		return nil, err
 	}
 
@@ -121,7 +109,7 @@ func (dr *deviceRepo) FindByHash(hash string) (*model.Device, error) {
 		return nil, err
 	}
 
-	if d.ScheduleIDs, err = dr.LoadScheduleIDs(d.ID); err != nil {
+	if err := dr.loadSchedules(&d); err != nil {
 		return nil, err
 	}
 
@@ -148,28 +136,12 @@ func (dr *deviceRepo) FindByUser(userID int) ([]*model.Device, error) {
 	}
 
 	for _, d := range devices {
-		if d.ScheduleIDs, err = dr.LoadScheduleIDs(d.ID); err != nil {
+		if err := dr.loadSchedules(d); err != nil {
 			return nil, err
 		}
 	}
 
 	return devices, nil
-}
-
-// FindNamesByScheduleID returns the names of all devices linked to the schedule with given ID
-func (dr *deviceRepo) FindNamesByScheduleID(scheduleID int) ([]string, error) {
-	query := `SELECT DISTINCT d.name FROM device_schedule ds JOIN device d ON ds.device_id = d.id WHERE ds.schedule_id = ?`
-	var names []string
-
-	if err := sqlscan.Select(dr.ctx, dr.db, &names, query, scheduleID); err != nil {
-		return nil, err
-	}
-
-	if names == nil {
-		return []string{}, nil
-	}
-
-	return names, nil
 }
 
 // FindBySchedule returns all existing devices with given schedule id from the database
@@ -187,7 +159,7 @@ func (dr *deviceRepo) FindBySchedule(scheduleID int) ([]*model.Device, error) {
 	}
 
 	for _, d := range devices {
-		if d.ScheduleIDs, err = dr.LoadScheduleIDs(d.ID); err != nil {
+		if err := dr.loadSchedules(d); err != nil {
 			return nil, err
 		}
 	}
@@ -195,8 +167,8 @@ func (dr *deviceRepo) FindBySchedule(scheduleID int) ([]*model.Device, error) {
 	return devices, nil
 }
 
-// FindAll returns all existing devices from the database
-func (dr *deviceRepo) FindAll() ([]*model.Device, error) {
+// FindAllRows returns device rows only; the cache loads device_schedule in bulk.
+func (dr *deviceRepo) FindAllRows() ([]*model.Device, error) {
 	query := "SELECT id, hash, name, os, user_id FROM device"
 	var devices []*model.Device
 
@@ -207,12 +179,6 @@ func (dr *deviceRepo) FindAll() ([]*model.Device, error) {
 
 	if devices == nil {
 		return []*model.Device{}, nil
-	}
-
-	for _, d := range devices {
-		if d.ScheduleIDs, err = dr.LoadScheduleIDs(d.ID); err != nil {
-			return nil, err
-		}
 	}
 
 	return devices, nil

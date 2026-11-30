@@ -2,13 +2,17 @@ package repos
 
 import (
 	"database/sql"
+	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
+	schema "github.com/blkhole-sh/blkhole/internal/db"
+	"github.com/blkhole-sh/blkhole/internal/model"
 	_ "github.com/mattn/go-sqlite3"
 )
 
-func setupQueryLogTestDB(t *testing.T) *sql.DB {
+func setupQueryLogTestDB(t testing.TB) *sql.DB {
 	t.Helper()
 	db, err := sql.Open("sqlite3", ":memory:")
 	if err != nil {
@@ -97,4 +101,113 @@ func TestQueryLogRepoDashboardStats(t *testing.T) {
 	if lastSeen["mac"].Unix() != macLater || lastSeen["tv"].Unix() != tvEvening {
 		t.Fatalf("unexpected last queries: %#v", lastSeen)
 	}
+}
+
+func TestGetQPSPeaksAggregatesSelectedDevicesOverMultipleDays(t *testing.T) {
+	db := setupQueryLogTestDB(t)
+	defer db.Close()
+	_, err := db.Exec(`INSERT INTO query_log(device_hash,blocked,timestamp) VALUES
+    ('a',1,0), ('a',1,0), -- excluded by from
+    ('a',0,11),('b',0,11),('a',0,11),('a',1,21),('a',1,21),('b',0,21),
+    ('b',1,31),('a',1,31),('c',1,31),('c',1,31), -- a foreign device would change the peak
+    ('a',0,864008),('b',0,864008), ('a',1,2592000)`) // end is exclusive
+	if err != nil {
+		t.Fatal(err)
+	}
+	total, blocked, err := NewQueryLogRepo(db).GetQPSPeaks([]string{"a", "b"}, time.Unix(1, 0), time.Unix(2592000, 0), 2*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTotal := []model.StatCount{{Timestamp: time.Unix(11, 0).UTC(), Count: 3}, {Timestamp: time.Unix(864008, 0).UTC(), Count: 2}}
+	wantBlocked := []model.StatCount{{Timestamp: time.Unix(21, 0).UTC(), Count: 2}}
+	if !slices.Equal(total, wantTotal) || !slices.Equal(blocked, wantBlocked) {
+		t.Fatalf("total=%v blocked=%v", total, blocked)
+	}
+}
+
+func TestInsertBatchRollsBackOnWriteError(t *testing.T) {
+	db := setupQueryLogTestDB(t)
+	defer db.Close()
+	_, err := db.Exec(`INSERT INTO device(hash) VALUES ('a'); CREATE TRIGGER fail_one BEFORE INSERT ON query_log WHEN NEW.domain='reject' BEGIN SELECT RAISE(ABORT,'reject'); END;`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = NewQueryLogRepo(db).InsertBatch([]model.QueryLog{{DeviceHash: "a", Domain: "first"}, {DeviceHash: "a", Domain: "reject"}})
+	if err == nil {
+		t.Fatal("expected transaction failure")
+	}
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM query_log`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("rows=%d err=%v", n, err)
+	}
+}
+
+// Each iteration writes one normal 50-entry flush against file-backed SQLite.
+func BenchmarkQueryLogWrites(b *testing.B) {
+	for _, name := range []string{"autocommit_50", "batched_50"} {
+		b.Run(name, func(b *testing.B) {
+			db, err := schema.Open(filepath.Join(b.TempDir(), "log.db"))
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer db.Close()
+			if err := schema.Init(db); err != nil {
+				b.Fatal(err)
+			}
+			if _, err := db.Exec(`INSERT INTO user(id,name,email,password_hash) VALUES(1,'name','email','hash'); INSERT INTO device(id,user_id,name,os,hash) VALUES (1,1,'device','test','a')`); err != nil {
+				b.Fatal(err)
+			}
+			repo := NewQueryLogRepo(db)
+			entries := make([]model.QueryLog, 50)
+			for i := range entries {
+				entries[i] = model.QueryLog{DeviceHash: "a", Domain: "example.test", Blocked: i%2 == 0, Timestamp: time.Now().Unix()}
+			}
+			for b.Loop() {
+				if name == "batched_50" {
+					if err := repo.InsertBatch(entries); err != nil {
+						b.Fatal(err)
+					}
+				} else {
+					for _, e := range entries {
+						if _, err := db.Exec(`INSERT INTO query_log(device_hash,domain,blocked,timestamp) VALUES(?,?,?,?)`, e.DeviceHash, e.Domain, e.Blocked, e.Timestamp); err != nil {
+							b.Fatal(err)
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+// Compare Go allocations for the same 30 days with one active second per minute.
+func BenchmarkDashboardQPS30d(b *testing.B) {
+	db := setupQueryLogTestDB(b)
+	defer db.Close()
+	span := 30 * 24 * time.Hour
+	_, err := db.Exec(`CREATE INDEX log_device_time ON query_log(device_hash,timestamp);
+        WITH RECURSIVE samples(ts) AS (SELECT 0 UNION ALL SELECT ts+60 FROM samples WHERE ts+60 < ?)
+        INSERT INTO query_log(device_hash,blocked,timestamp) SELECT 'a',ts%120=0,ts FROM samples`, int64(span/time.Second))
+	if err != nil {
+		b.Fatal(err)
+	}
+	repo := NewQueryLogRepo(db)
+	hashes := []string{"a"}
+	from := time.Unix(0, 0)
+	to := from.Add(span)
+	b.Run("second_maps", func(b *testing.B) {
+		for b.Loop() {
+			total, _, err := repo.GetAggregatedStats(hashes, from, to, 1)
+			if err != nil || len(total) != 43200 {
+				b.Fatalf("seconds=%d err=%v", len(total), err)
+			}
+		}
+	})
+	b.Run("window_peaks", func(b *testing.B) {
+		for b.Loop() {
+			total, _, err := repo.GetQPSPeaks(hashes, from, to, 2*time.Hour)
+			if err != nil || len(total) != 360 {
+				b.Fatalf("windows=%d err=%v", len(total), err)
+			}
+		}
+	})
 }

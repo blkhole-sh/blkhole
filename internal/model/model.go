@@ -27,13 +27,14 @@ const (
 
 // Device represents a device in the system
 type Device struct {
-	ID          int    `json:"id"`
-	Hash        string `json:"hash"`
-	Name        string `json:"name"`
-	OS          OS     `json:"os"`
-	UserID      int    `json:"userId"`
-	ScheduleIDs []int  `json:"scheduleIds"`
-	LastQueryAt *int64 `json:"-"`
+	ID            int      `json:"id"`
+	Hash          string   `json:"hash"`
+	Name          string   `json:"name"`
+	OS            OS       `json:"os"`
+	UserID        int      `json:"userId"`
+	ScheduleIDs   []int    `json:"-"`
+	ScheduleNames []string `json:"-"`
+	LastQueryAt   *int64   `json:"-"`
 }
 
 // Domain represents a domain with its id in the system
@@ -47,6 +48,11 @@ type Rule struct {
 	ID       int  `json:"id"`
 	DomainID int  `json:"domainId"`
 	Allowed  bool `json:"allowed"`
+}
+
+// ListMetadataPatch distinguishes omitted PATCH fields from an explicit empty value.
+type ListMetadataPatch struct {
+	Name, Description *string
 }
 
 // List represents a list of domain rules
@@ -65,23 +71,25 @@ type List struct {
 
 // Schedule represents a time-based schedule
 type Schedule struct {
-	StartTime string `json:"startTime"`
-	EndTime   string `json:"endTime"`
-	Name      string `json:"name"`
-	Active    bool   `json:"active"`
-	UserID    int    `json:"userId"`
-	DeviceIDs []int  `json:"deviceIds"`
-	RuleIDs   []int  `json:"ruleIds"`
-	ListIDs   []int  `json:"listIds"`
-	Monday    bool   `json:"monday"`
-	Tuesday   bool   `json:"tuesday"`
-	Wednesday bool   `json:"wednesday"`
-	Thursday  bool   `json:"thursday"`
-	Friday    bool   `json:"friday"`
-	Saturday  bool   `json:"saturday"`
-	Sunday    bool   `json:"sunday"`
-	ID        int    `json:"id"`
-	IsDefault bool   `json:"isDefault"`
+	StartTime   string   `json:"startTime"`
+	EndTime     string   `json:"endTime"`
+	Name        string   `json:"name"`
+	Active      bool     `json:"active"`
+	UserID      int      `json:"userId"`
+	DeviceIDs   []int    `json:"deviceIds"`
+	DeviceNames []string `json:"-"`
+	RuleIDs     []int    `json:"ruleIds"`
+	ListIDs     []int    `json:"listIds"`
+	ListNames   []string `json:"-"`
+	Monday      bool     `json:"monday"`
+	Tuesday     bool     `json:"tuesday"`
+	Wednesday   bool     `json:"wednesday"`
+	Thursday    bool     `json:"thursday"`
+	Friday      bool     `json:"friday"`
+	Saturday    bool     `json:"saturday"`
+	Sunday      bool     `json:"sunday"`
+	ID          int      `json:"id"`
+	IsDefault   bool     `json:"isDefault"`
 }
 
 // QueryLog represents a single logged DNS query
@@ -153,12 +161,12 @@ func (u User) ToDTO() UserDTO {
 }
 
 // ToDTO converts a Device model to DeviceDTO with schedule IDs and names
-func (d Device) ToDTO(scheduleIDs []int, scheduleNames []string) DeviceDTO {
-	if scheduleIDs == nil {
-		scheduleIDs = []int{}
+func (d Device) ToDTO() DeviceDTO {
+	if d.ScheduleIDs == nil {
+		d.ScheduleIDs = []int{}
 	}
-	if scheduleNames == nil {
-		scheduleNames = []string{}
+	if d.ScheduleNames == nil {
+		d.ScheduleNames = []string{}
 	}
 	var lastQueryAt *time.Time
 	if d.LastQueryAt != nil {
@@ -171,8 +179,8 @@ func (d Device) ToDTO(scheduleIDs []int, scheduleNames []string) DeviceDTO {
 		Name:          d.Name,
 		OS:            d.OS,
 		UserID:        d.UserID,
-		ScheduleIDs:   scheduleIDs,
-		ScheduleNames: scheduleNames,
+		ScheduleIDs:   d.ScheduleIDs,
+		ScheduleNames: d.ScheduleNames,
 		LastQueryAt:   lastQueryAt,
 	}
 }
@@ -197,12 +205,12 @@ func (l List) ToDTO() ListDTO {
 }
 
 // ToDTO converts Schedule model to ScheduleDTO with device and list names
-func (s Schedule) ToDTO(deviceNames []string, listNames []string) ScheduleDTO {
-	if deviceNames == nil {
-		deviceNames = []string{}
+func (s Schedule) ToDTO() ScheduleDTO {
+	if s.DeviceNames == nil {
+		s.DeviceNames = []string{}
 	}
-	if listNames == nil {
-		listNames = []string{}
+	if s.ListNames == nil {
+		s.ListNames = []string{}
 	}
 	return ScheduleDTO{
 		StartTime:   s.StartTime,
@@ -213,9 +221,9 @@ func (s Schedule) ToDTO(deviceNames []string, listNames []string) ScheduleDTO {
 		DeviceIDs:   s.DeviceIDs,
 		RuleIDs:     s.RuleIDs,
 		ListIDs:     s.ListIDs,
-		DeviceNames: deviceNames,
+		DeviceNames: s.DeviceNames,
 		Rules:       len(s.RuleIDs),
-		ListNames:   listNames,
+		ListNames:   s.ListNames,
 		Monday:      s.Monday,
 		Tuesday:     s.Tuesday,
 		Wednesday:   s.Wednesday,

@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/blkhole-sh/blkhole/internal/cache"
 	"github.com/blkhole-sh/blkhole/internal/model"
 	"github.com/blkhole-sh/blkhole/internal/repos"
 )
@@ -21,7 +23,7 @@ type MockQueryLogRepo struct {
 	GetLastQueriesFn     func([]string) (map[string]time.Time, error)
 }
 
-func (m *MockQueryLogRepo) Insert(_, _ string, _ bool) error { return nil }
+func (m *MockQueryLogRepo) InsertBatch(_ []model.QueryLog) error { return nil }
 func (m *MockQueryLogRepo) FindByUser(_ int, _ int) ([]*model.QueryLog, error) {
 	return nil, nil
 }
@@ -50,16 +52,18 @@ func (m *MockQueryLogRepo) GetLastQueries(hashes []string) (map[string]time.Time
 	}
 	return map[string]time.Time{}, nil
 }
+func (m *MockQueryLogRepo) GetQPSPeaks(h []string, from, to time.Time, window time.Duration) ([]model.StatCount, []model.StatCount, error) {
+	return nil, nil, nil
+}
 func (m *MockQueryLogRepo) GetAggregatedStats(_ []string, _, _ time.Time, _ int64) (map[time.Time]int, map[time.Time]int, error) {
 	return nil, nil, nil
 }
 
-// fullStatsCache extends MockStatsCache with configurable GetUserCounts/GetUserBlockedCounts
+// fullStatsCache supplies the stats reads used by these tests.
 type fullStatsCache struct {
-	MockStatsCache
+	cache.StatsCache
 	GetUserCountsFn        func(deviceHashes []string, timeRange string) []model.StatCount
 	GetUserBlockedCountsFn func(deviceHashes []string, timeRange string) []model.StatCount
-	secondCounts           map[int64]int
 }
 
 func (m *fullStatsCache) GetUserCounts(hs []string, r string) []model.StatCount {
@@ -74,14 +78,8 @@ func (m *fullStatsCache) GetUserBlockedCounts(hs []string, r string) []model.Sta
 	}
 	return []model.StatCount{}
 }
-func (m *fullStatsCache) GetUserSecondCounts(hs []string) map[int64]int {
-	if m.secondCounts != nil {
-		return m.secondCounts
-	}
-	return map[int64]int{}
-}
-func (m *fullStatsCache) GetUserBlockedSecondCounts(hs []string) map[int64]int {
-	return map[int64]int{}
+func (m *fullStatsCache) GetUserQPS(hashes []string, from, to time.Time, window time.Duration) ([]model.StatCount, []model.StatCount) {
+	return nil, nil
 }
 
 func TestStatsController_GetQueryStats_Success(t *testing.T) {
@@ -266,9 +264,11 @@ func TestStatsController_GetQueryStats_QPSSeries(t *testing.T) {
 		},
 	}
 	peakSec := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
-	statsCache := &fullStatsCache{
-		secondCounts: map[int64]int{peakSec.Unix(): 7, peakSec.Unix() - 1: 2},
-	}
+	dc := cache.NewDeviceCache()
+	dc.Load([]*model.Device{{ID: 1, Hash: "device-hash"}}, nil)
+	statsCache := cache.NewStatsCache(dc)
+	statsCache.IncrementAt("device-hash", peakSec, 7)
+	statsCache.IncrementAt("device-hash", peakSec.Add(-time.Second), 2)
 	controller := NewStatsController(statsCache, deviceRepo, &MockQueryLogRepo{}, mockAuth(1))
 
 	req := withParam(httptest.NewRequest(http.MethodGet, "/users/1/stats?range=24h", nil), "userId", "1")
@@ -321,5 +321,85 @@ func TestStatsController_GetQueryStats_QPSSeries(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("expected peak qps 7 at %v in 7d series", peakSec)
+	}
+}
+
+func TestQueryStatsMergesMultiDayQPSPeaks(t *testing.T) {
+	base := time.Now().UTC().Truncate(2 * time.Hour).Add(-2 * time.Hour)
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE query_log(device_hash TEXT,domain TEXT,blocked INT,timestamp INT)`); err != nil {
+		t.Fatal(err)
+	}
+	add := func(ts time.Time, total, blocked int) {
+		t.Helper()
+		for i := 0; i < total; i++ {
+			if _, err := db.Exec(`INSERT INTO query_log VALUES('device-hash','test',?,?)`, i < blocked, ts.Unix()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	cached := base.Add(12 * time.Second)
+	later := base.Add(20 * time.Second)
+	weekly := base.Add(-3 * 24 * time.Hour)
+	monthly := base.Add(-20 * 24 * time.Hour)
+	add(cached, 2, 1)
+	add(later, 5, 3)
+	add(weekly, 8, 3)
+	add(monthly, 9, 4)
+	devices := []*model.Device{{ID: 1, Hash: "device-hash"}}
+	dc := cache.NewDeviceCache()
+	dc.Load(devices, nil)
+	sc := cache.NewStatsCache(dc)
+	sc.IncrementAt("device-hash", cached, 5)
+	sc.IncrementBlockedAt("device-hash", cached, 2)
+	controller := NewStatsController(sc, &MockDeviceRepo{FindByUserFunc: func(int) ([]*model.Device, error) { return devices, nil }}, repos.NewQueryLogRepo(db), mockAuth(1))
+	for _, tc := range []struct {
+		r           string
+		windows     int
+		week, month bool
+	}{{"24h", 288, false, false}, {"7d", 336, true, false}, {"30d", 360, true, true}} {
+		t.Run(tc.r, func(t *testing.T) {
+			req := withParam(httptest.NewRequest("GET", "/users/1/stats?range="+tc.r, nil), "userId", "1")
+			rr := httptest.NewRecorder()
+			controller.GetQueryStats(rr, req)
+			var out model.QueryStatsDTO
+			if err := json.NewDecoder(rr.Body).Decode(&out); err != nil {
+				t.Fatal(err)
+			}
+			if len(out.QPS) != tc.windows || len(out.BlockedQPS) != tc.windows {
+				t.Fatalf("windows %d/%d", len(out.QPS), len(out.BlockedQPS))
+			}
+			assertPeaks := func(series []model.StatCount, want map[int64]int) {
+				t.Helper()
+				for _, v := range series {
+					if v.Count == 0 {
+						continue
+					}
+					if want[v.Timestamp.Unix()] != v.Count {
+						t.Errorf("unexpected peak %v", v)
+					}
+					delete(want, v.Timestamp.Unix())
+				}
+				if len(want) != 0 {
+					t.Errorf("missing %v", want)
+				}
+			}
+			want := map[int64]int{cached.Unix(): 5}
+			blocked := map[int64]int{later.Unix(): 3}
+			if tc.week {
+				want[weekly.Unix()] = 8
+				blocked[weekly.Unix()] = 3
+			}
+			if tc.month {
+				want[monthly.Unix()] = 9
+				blocked[monthly.Unix()] = 4
+			}
+			assertPeaks(out.QPS, want)
+			assertPeaks(out.BlockedQPS, blocked)
+		})
 	}
 }

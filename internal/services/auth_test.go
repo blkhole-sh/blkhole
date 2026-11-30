@@ -1,7 +1,10 @@
 package services
 
 import (
+	"errors"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/blkhole-sh/blkhole/internal/repos"
 	"github.com/go-chi/jwtauth/v5"
@@ -48,11 +51,8 @@ func TestAuthService_Register(t *testing.T) {
 
 	// Test Case 2: Duplicate Email
 	_, err = authService.Register(email, "newpassword")
-	if err == nil {
-		t.Error("Expected error for duplicate email, got nil")
-	}
-	if err.Error() != "Email already registered" {
-		t.Errorf("Expected error 'Email already registered', got '%v'", err)
+	if !errors.Is(err, repos.ErrEmailTaken) {
+		t.Errorf("duplicate registration: got %v, want ErrEmailTaken", err)
 	}
 }
 
@@ -94,5 +94,59 @@ func TestAuthService_Login(t *testing.T) {
 	_, err = authService.Login("nonexistent@example.com", password)
 	if err == nil {
 		t.Error("Expected error for non-existent user, got nil")
+	}
+}
+
+func TestAuthService_RefreshCredentials(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	users := repos.NewUserRepo(db)
+	secret := []byte("test-secret")
+	crypto := NewCryptoService(secret)
+	tokens := jwtauth.New("HS256", secret, nil)
+	auth := NewAuthService(users, repos.NewScheduleRepo(db), crypto, tokens)
+	login, err := auth.Register("refresh@example.com", "my old password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refreshed, err := auth.RefreshToken(login.RefreshToken)
+	if err != nil {
+		t.Fatalf("refresh before password change: %v", err)
+	}
+	expires := time.Now().Add(RefreshTokenExpiry).Unix()
+	version := credentialVersion(login.User.PasswordHash)
+	for name, claims := range map[string]map[string]any{
+		"legacy":            {"exp": expires},
+		"no expiration":     {"credential_version": version},
+		"future not-before": {"credential_version": version, "exp": expires, "nbf": time.Now().Add(time.Hour).Unix()},
+	} {
+		claims["sub"], claims["type"] = strconv.Itoa(login.User.ID), "refresh"
+		_, token, err := tokens.Encode(claims)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := auth.RefreshToken(token); err == nil {
+			t.Errorf("accepted %s token", name)
+		}
+	}
+
+	login.User.PasswordHash, err = crypto.HashPassword("my new password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := users.Update(login.User.ID, login.User); err != nil {
+		t.Fatal(err)
+	}
+	for _, token := range []string{login.RefreshToken, refreshed.RefreshToken} {
+		if _, err := auth.RefreshToken(token); err == nil {
+			t.Error("accepted refresh token issued before password change")
+		}
+	}
+	fresh, err := auth.Login(login.User.Email, "my new password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := auth.RefreshToken(fresh.RefreshToken); err != nil {
+		t.Fatalf("refresh after new login: %v", err)
 	}
 }

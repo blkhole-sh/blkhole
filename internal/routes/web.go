@@ -4,7 +4,6 @@ import (
 	"embed"
 	"io/fs"
 	"log"
-	"net/http"
 
 	"github.com/blkhole-sh/blkhole/internal/controllers"
 	"github.com/blkhole-sh/blkhole/internal/middleware"
@@ -14,9 +13,6 @@ import (
 
 // Init initializes the static file hosting (SolidJS bundle)
 func InitWeb(r *chi.Mux, webController controllers.WebController, webFS *embed.FS, devMode string) {
-	// Serve static files (legacy)
-	r.Get("/static/*", http.StripPrefix("/static/", http.FileServer(http.Dir("./static/"))).ServeHTTP)
-
 	if devMode == "true" {
 		log.Printf("dev mode enabled")
 	} else {

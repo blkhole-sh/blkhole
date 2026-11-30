@@ -13,7 +13,7 @@ import (
 // ListRepo defines the interface for list repository operations
 type ListRepo interface {
 	Create(l *model.List) (int, error)
-	Update(id int, l *model.List) error
+	Update(l *model.List, patch model.ListMetadataPatch) error
 	Delete(id int) error
 	LinkSchedule(id int, scheduleID int) error
 	LoadRules(id int) ([]model.Rule, error)
@@ -23,9 +23,9 @@ type ListRepo interface {
 	FindByID(id int) (*model.List, error)
 	FindAll() ([]*model.List, error)
 	FindByUser(userID int) ([]*model.List, error)
-	FindNamesByScheduleID(scheduleID int) ([]string, error)
 	FindBySchedule(scheduleID int) ([]*model.List, error)
-	HasDefaultsForUser(userID int) (bool, error)
+	EnsureDefault(l *model.List) error
+	ReplaceRules(l *model.List, entries []ListEntry, patch model.ListMetadataPatch) error
 }
 
 // listRepo implements the ListRepo interface
@@ -50,17 +50,25 @@ func (lr *listRepo) Create(l *model.List) (int, error) {
 	return l.ID, err
 }
 
-// Update modifies an existing list with given ID in the database
-func (lr *listRepo) Update(id int, l *model.List) error {
-	query := "UPDATE list SET name=?, description=?, source=? WHERE id=?"
-	_, err := lr.db.ExecContext(lr.ctx, query, l.Name, l.Description, l.Source, id)
-	return err
+// Update applies only the supplied metadata, using current DB values for the response.
+func (lr *listRepo) Update(l *model.List, patch model.ListMetadataPatch) error {
+	const query = `UPDATE list SET name=COALESCE(?, name), description=COALESCE(?, description)
+    WHERE id=? AND user_id=? RETURNING name, COALESCE(description,''), COALESCE(source,''),
+    (SELECT COUNT(*) FROM list_rule WHERE list_id=list.id)`
+	return lr.db.QueryRowContext(lr.ctx, query, patch.Name, patch.Description, l.ID, l.UserID).Scan(&l.Name, &l.Description, &l.Source, &l.RuleCount)
 }
 
 // Delete removes an existing list with given ID from the database
 func (lr *listRepo) Delete(id int) error {
 	query := "DELETE FROM list WHERE id=?"
-	_, err := lr.db.ExecContext(lr.ctx, query, id)
+	res, err := lr.db.ExecContext(lr.ctx, query, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
 	return err
 }
 
@@ -194,27 +202,13 @@ func (lr *listRepo) FindByUser(userID int) ([]*model.List, error) {
 	return lists, nil
 }
 
-// FindNamesByScheduleID returns the names of all lists linked to the schedule with given ID
-func (lr *listRepo) FindNamesByScheduleID(scheduleID int) ([]string, error) {
-	query := `SELECT DISTINCT l.name FROM list_schedule ls JOIN list l ON ls.list_id = l.id WHERE ls.schedule_id = ?`
-	var names []string
-
-	if err := sqlscan.Select(lr.ctx, lr.db, &names, query, scheduleID); err != nil {
-		return nil, err
-	}
-
-	if names == nil {
-		return []string{}, nil
-	}
-
-	return names, nil
-}
-
-// HasDefaultsForUser returns true if the user already has any default lists.
-func (lr *listRepo) HasDefaultsForUser(userID int) (bool, error) {
-	var count int
-	err := lr.db.QueryRowContext(lr.ctx, "SELECT COUNT(*) FROM list WHERE user_id=? AND is_default=1", userID).Scan(&count)
-	return count > 0, err
+// EnsureDefault finds or creates a curated list. Use actual links rather than
+// the stored count: older imports did not maintain that column.
+func (lr *listRepo) EnsureDefault(l *model.List) error {
+	return lr.db.QueryRowContext(lr.ctx, `INSERT INTO list (name, description, source, user_id, is_default)
+        VALUES (?, ?, ?, ?, 1) ON CONFLICT(name, user_id) DO UPDATE SET
+        count=(SELECT COUNT(*) FROM list_rule WHERE list_id=list.id) WHERE list.is_default=1
+        RETURNING id, count`, l.Name, l.Description, l.Source, l.UserID).Scan(&l.ID, &l.RuleCount)
 }
 
 // FindBySchedule returns all existing lists linked to schedule with given id

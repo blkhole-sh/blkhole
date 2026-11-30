@@ -156,7 +156,7 @@ func TestCompressionMiddleware(t *testing.T) {
 	}
 }
 
-func TestSetContentType(t *testing.T) {
+func TestSetAssetContentType(t *testing.T) {
 	tests := []struct {
 		path     string
 		expected string
@@ -170,16 +170,17 @@ func TestSetContentType(t *testing.T) {
 		{".jpeg", "image/jpeg"},
 		{".webp", "image/webp"},
 		{".html", "text/html; charset=utf-8"},
-		{"unknown", "text/html; charset=utf-8"},
+		{".woff2", "font/woff2"},
+		{"unknown", ""},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.path, func(t *testing.T) {
 			rr := httptest.NewRecorder()
-			setContentType(rr, tt.path)
+			SetAssetContentType(rr, tt.path)
 
 			if got := rr.Header().Get("Content-Type"); got != tt.expected {
-				t.Errorf("setContentType(%q) = %q, want %q", tt.path, got, tt.expected)
+				t.Errorf("SetAssetContentType(%q) = %q, want %q", tt.path, got, tt.expected)
 			}
 		})
 	}
