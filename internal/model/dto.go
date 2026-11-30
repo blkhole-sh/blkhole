@@ -30,15 +30,16 @@ type DeviceActivityDTO struct {
 
 // UserDTO represents a user data transfer object
 type UserDTO struct {
-	ID           int    `json:"id"`
-	Name         string `json:"name"`
-	Email        string `json:"email"`
-	Timezone     string `json:"timezone"`
-	IsAdmin      bool   `json:"isAdmin"`
-	PasswordHash string `json:"-"`
-	Devices      int    `json:"devices"`
-	Lists        int    `json:"lists"`
-	Schedules    int    `json:"schedules"`
+	ID               int    `json:"id"`
+	Name             string `json:"name"`
+	Email            string `json:"email"`
+	Timezone         string `json:"timezone"`
+	IsAdmin          bool   `json:"isAdmin"`
+	TwoFactorEnabled bool   `json:"twoFactorEnabled"`
+	PasswordHash     string `json:"-"`
+	Devices          int    `json:"devices"`
+	Lists            int    `json:"lists"`
+	Schedules        int    `json:"schedules"`
 }
 
 // DeviceDTO represents a device data transfer object

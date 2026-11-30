@@ -45,6 +45,7 @@ func (m *mockDeviceRepo) FindDeviceSchedule() ([]*model.DeviceSchedule, error)  
 
 // Mock AuthService
 type mockAuthService struct {
+	services.AuthService
 	currentUser *model.User
 	err         error
 }
@@ -54,16 +55,6 @@ func (m *mockAuthService) UserFromContext(ctx context.Context) (*model.User, err
 		return nil, m.err
 	}
 	return m.currentUser, nil
-}
-
-func (m *mockAuthService) Login(email, password string) (*services.LoginResult, error) {
-	return nil, nil
-}
-func (m *mockAuthService) Register(email, password, timezone string) (*services.LoginResult, error) {
-	return nil, nil
-}
-func (m *mockAuthService) RefreshToken(refreshToken string) (*services.LoginResult, error) {
-	return nil, nil
 }
 
 func TestGenerateConfig(t *testing.T) {

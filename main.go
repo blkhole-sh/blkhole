@@ -57,6 +57,7 @@ var (
 	webFS embed.FS
 
 	// Repos
+	factors   repos.TwoFactorRepo
 	users     repos.UserRepo
 	devices   repos.DeviceRepo
 	rules     repos.RuleRepo
@@ -108,7 +109,7 @@ func initConfig() (*Config, error) {
 	flag.StringVar(&cfg.Port, "p", envOrDefault("BLKHOLE_PORT", ""), "HTTP port (local mode only, mutually exclusive with -d)")
 	flag.StringVar(&cfg.Domain, "d", envOrDefault("BLKHOLE_DOMAIN", "localhost"), "Domain for HTTPS with autocert (production mode, mutually exclusive with -p)")
 	flag.StringVar(&cfg.UpstreamDNS, "u", envOrDefault("BLKHOLE_UPSTREAM_DNS", "9.9.9.9:53"), "Upstream DNS server")
-	flag.StringVar(&secretHex, "s", envOrDefault("BLKHOLE_SECRET", ""), "JWT secret (32–64 hex-encoded bytes)")
+	flag.StringVar(&secretHex, "s", envOrDefault("BLKHOLE_SECRET", ""), "Instance secret for sessions and authenticator keys (32–64 hex-encoded bytes)")
 
 	flag.Parse()
 
@@ -190,6 +191,7 @@ func initRepos(db *sql.DB) {
 	lists = repos.NewListRepo(db)
 	schedules = repos.NewScheduleRepo(db)
 	users = repos.NewUserRepo(db)
+	factors = repos.NewTwoFactorRepo(db)
 	domains = repos.NewDomainRepo(db)
 	queryLogs = repos.NewQueryLogRepo(db)
 	settings = repos.NewSettingsRepo(db)
@@ -208,7 +210,7 @@ func initServices(secret []byte, upstreamDNS string) {
 	listService = services.NewListService(lists, contentBlocker)
 
 	tokenAuth = jwtauth.New("HS256", secret, nil)
-	authService = services.NewAuthService(users, schedules, cryptoService, tokenAuth)
+	authService = services.NewAuthService(users, schedules, cryptoService, tokenAuth, factors, secret)
 }
 
 func initControllers(domain string) {

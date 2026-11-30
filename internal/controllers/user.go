@@ -110,7 +110,7 @@ func (uc *userController) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	u := model.User{ID: id, Name: currentUser.Name, Email: currentUser.Email}
+	u := model.User{ID: id, Name: currentUser.Name, Email: currentUser.Email, TwoFactorEnabled: currentUser.TwoFactorEnabled}
 	if req.Name != "" {
 		u.Name = req.Name
 	}

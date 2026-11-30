@@ -35,6 +35,39 @@ it("doesn't restore an explicitly signed-out user from surviving cookies after a
 	expect(nextVisit.user()).toBeNull();
 });
 
+it("keeps the password-only challenge signed out until a second login succeeds", async () => {
+	using fetch = spyOn(http, "fetch")
+		.mockResolvedValueOnce(Response.json({ requiresTwoFactor: true }))
+		.mockResolvedValueOnce(new Response(null, { status: 401 }))
+		.mockResolvedValueOnce(Response.json({ user: newUser }));
+	const auth = createAuthStore();
+	expect(await auth.login(newUser.email, "password")).toBe("requiresTwoFactor");
+	expect(auth.isAuthenticated()).toBe(false);
+	expect(localStorage.getItem("user")).toBeNull();
+	await expect(
+		auth.login(newUser.email, "password", "000000"),
+	).rejects.toThrow();
+	expect(auth.isAuthenticated()).toBe(false);
+	expect(await auth.login(newUser.email, "password", "012345")).toBe(
+		"authenticated",
+	);
+	expect(auth.user()?.id).toBe(newUser.id);
+	expect(localStorage.getItem("user")).toBe(JSON.stringify(newUser));
+	expect(
+		fetch.mock.calls.map(([path, init]) => [
+			path,
+			JSON.parse(String(init?.body)),
+			init?.cache,
+		]),
+	).toEqual(
+		[undefined, "000000", "012345"].map((code) => [
+			"/api/auth/login",
+			{ ...(code && { code }), email: newUser.email, password: "password" },
+			"no-store",
+		]),
+	);
+});
+
 for (const method of ["login", "register"] as const) {
 	it(`settles an outstanding logout before ${method} sets new cookies`, async () => {
 		const gate = Promise.withResolvers<Response>();

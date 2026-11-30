@@ -2,7 +2,9 @@ package services
 
 import (
 	"context"
+	"crypto/cipher"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -19,6 +21,11 @@ const (
 	credentialVersionClaim = "credential_version"
 )
 
+var (
+	ErrInvalidCredentials = errors.New("invalid credentials")
+	ErrFactorRequired     = errors.New("two-factor code required")
+)
+
 // LoginResult contains successful login response data
 type LoginResult struct {
 	User         *model.User `json:"user"`
@@ -28,8 +35,11 @@ type LoginResult struct {
 
 // AuthService defines the interface for authentication operations
 type AuthService interface {
-	Login(email, password string) (*LoginResult, error)
+	Login(email, password, code string) (*LoginResult, error)
 	Register(email, password, timezone string) (*LoginResult, error)
+	StartTwoFactor(user *model.User, password string) (*FactorSetup, error)
+	ConfirmTwoFactor(user *model.User, code string) ([]string, error)
+	DisableTwoFactor(user *model.User, password, code string) error
 	RefreshToken(refreshToken string) (*LoginResult, error)
 	UserFromContext(ctx context.Context) (*model.User, error)
 }
@@ -40,12 +50,16 @@ type authService struct {
 	scheduleRepo  repos.ScheduleRepo
 	cryptoService CryptoService
 	tokenAuth     *jwtauth.JWTAuth
+	factors       repos.TwoFactorRepo
+	factorCipher  cipher.AEAD
 }
 
 // NewAuthService creates a new authentication service
-func NewAuthService(userRepo repos.UserRepo, scheduleRepo repos.ScheduleRepo, cryptoService CryptoService, tokenAuth *jwtauth.JWTAuth) AuthService {
+func NewAuthService(userRepo repos.UserRepo, scheduleRepo repos.ScheduleRepo, cryptoService CryptoService, tokenAuth *jwtauth.JWTAuth, factors repos.TwoFactorRepo, instanceSecret []byte) AuthService {
 	return &authService{
 		userRepo:      userRepo,
+		factors:       factors,
+		factorCipher:  totpCipher(instanceSecret),
 		scheduleRepo:  scheduleRepo,
 		cryptoService: cryptoService,
 		tokenAuth:     tokenAuth,
@@ -53,19 +67,18 @@ func NewAuthService(userRepo repos.UserRepo, scheduleRepo repos.ScheduleRepo, cr
 }
 
 // Login authenticates user credentials and returns tokens
-func (as *authService) Login(email, password string) (*LoginResult, error) {
+func (as *authService) Login(email, password, code string) (*LoginResult, error) {
 	user, err := as.userRepo.FindByEmail(email)
-	if err != nil {
-		return nil, fmt.Errorf("Invalid credentials")
+	if err != nil || !as.passwordMatches(user, password) {
+		return nil, ErrInvalidCredentials
 	}
-
-	valid, err := as.cryptoService.VerifyPassword(password, user.PasswordHash)
-	if err != nil {
-		return nil, fmt.Errorf("Invalid credentials")
-	}
-
-	if !valid {
-		return nil, fmt.Errorf("Invalid credentials")
+	if user.TwoFactorEnabled {
+		if code == "" {
+			return nil, ErrFactorRequired
+		}
+		if err := as.verifyFactor(user, repos.FactorLogin, code, nil); err != nil {
+			return nil, err
+		}
 	}
 
 	return as.generateTokens(user)
@@ -104,15 +117,20 @@ func (as *authService) Register(email, password, timezone string) (*LoginResult,
 	return as.generateTokens(user)
 }
 
-// A password change generates a new salted hash. Bind both tokens to it
+// Bind both tokens to the password and second-factor enrollment generation,
 // without exposing the stored password verifier in a readable JWT claim.
-func credentialVersion(passwordHash string) string {
+func credentialVersion(user *model.User) string {
+	// Preserve sessions for accounts that have never enabled the second factor.
+	passwordHash := user.PasswordHash
+	if user.TwoFactorVersion != 0 {
+		passwordHash += "\x00" + strconv.FormatInt(user.TwoFactorVersion, 10)
+	}
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(passwordHash)))
 }
 
 // generateTokens creates access and refresh tokens for a user
 func (as *authService) generateTokens(user *model.User) (*LoginResult, error) {
-	version := credentialVersion(user.PasswordHash)
+	version := credentialVersion(user)
 
 	// Create access token (short-lived)
 	accessClaims := map[string]any{
@@ -177,7 +195,7 @@ func (as *authService) RefreshToken(refreshToken string) (*LoginResult, error) {
 		return nil, fmt.Errorf("user not found: %w", err)
 	}
 	var version string
-	if err := token.Get(credentialVersionClaim, &version); err != nil || version != credentialVersion(user.PasswordHash) {
+	if err := token.Get(credentialVersionClaim, &version); err != nil || version != credentialVersion(user) {
 		return nil, fmt.Errorf("invalid refresh token")
 	}
 
@@ -211,7 +229,7 @@ func (as *authService) UserFromContext(ctx context.Context) (*model.User, error)
 	if err != nil {
 		return nil, fmt.Errorf("user not found: %w", err)
 	}
-	if version, ok := claims[credentialVersionClaim].(string); !ok || version != credentialVersion(user.PasswordHash) {
+	if version, ok := claims[credentialVersionClaim].(string); !ok || version != credentialVersion(user) {
 		return nil, fmt.Errorf("invalid access token")
 	}
 

@@ -16,20 +16,11 @@ import (
 
 // MockAuthService
 type mockUserAuthService struct {
+	services.AuthService
 	user *model.User
 	err  error
 }
 
-func (m *mockUserAuthService) Login(email, password string) (*services.LoginResult, error) {
-	return nil, nil
-}
-func (m *mockUserAuthService) RefreshToken(refreshToken string) (*services.LoginResult, error) {
-	return nil, nil
-}
-
-func (m *mockUserAuthService) Register(email, password, timezone string) (*services.LoginResult, error) {
-	return nil, nil
-}
 func (m *mockUserAuthService) UserFromContext(ctx context.Context) (*model.User, error) {
 	return m.user, m.err
 }
