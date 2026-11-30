@@ -71,7 +71,7 @@ func TestDeviceCacheAfterDeviceAndUserMutations(t *testing.T) {
 		}
 	}
 	crypto, auth := &MockCryptoService{}, mockAuth(owner.ID)
-	dc := NewDeviceController(devices, blocker, schedules, crypto, auth)
+	dc := NewDeviceController("dns.example", devices, blocker, schedules, crypto, auth)
 	uc := NewUserController(users, blocker, auth, crypto, true)
 
 	w := httptest.NewRecorder()

@@ -172,8 +172,11 @@ func (u User) ToDTO() UserDTO {
 	}
 }
 
+// SetupHostname returns the device endpoint on the configured instance domain.
+func (d Device) SetupHostname(domain string) string { return d.Hash + "." + domain }
+
 // ToDTO converts a Device model to DeviceDTO with schedule IDs and names
-func (d Device) ToDTO() DeviceDTO {
+func (d Device) ToDTO(domain string) DeviceDTO {
 	if d.ScheduleIDs == nil {
 		d.ScheduleIDs = []int{}
 	}
@@ -188,6 +191,7 @@ func (d Device) ToDTO() DeviceDTO {
 	return DeviceDTO{
 		ID:            d.ID,
 		Hash:          d.Hash,
+		SetupHostname: d.SetupHostname(domain),
 		Name:          d.Name,
 		OS:            d.OS,
 		UserID:        d.UserID,

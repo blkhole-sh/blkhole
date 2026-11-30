@@ -146,9 +146,9 @@ func TestDeviceController_Create_Success(t *testing.T) {
 			return nil
 		},
 	}
-	controller := NewDeviceController(deviceRepo, &MockContentBlocker{}, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
+	controller := NewDeviceController("dns.example", deviceRepo, &MockContentBlocker{}, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
 
-	body, _ := json.Marshal(map[string]interface{}{"name": "Test Device", "os": "iOS", "userId": 1})
+	body, _ := json.Marshal(map[string]interface{}{"name": "Test Device", "os": "iOS", "userId": 1, "setupHostname": "alias.invalid"})
 	req := httptest.NewRequest(http.MethodPost, "/devices", bytes.NewBuffer(body))
 	rr := httptest.NewRecorder()
 	controller.Create(rr, req)
@@ -156,10 +156,17 @@ func TestDeviceController_Create_Success(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Errorf("expected 200, got %d: %s", rr.Code, rr.Body.String())
 	}
+	var created model.DeviceDTO
+	if err := json.Unmarshal(rr.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.SetupHostname != "mockhash123.dns.example" {
+		t.Errorf("unexpected setup hostname: %q", created.SetupHostname)
+	}
 }
 
 func TestDeviceController_Create_InvalidJSON(t *testing.T) {
-	controller := NewDeviceController(&MockDeviceRepo{}, &MockContentBlocker{}, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
+	controller := NewDeviceController("dns.example", &MockDeviceRepo{}, &MockContentBlocker{}, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
 
 	req := httptest.NewRequest(http.MethodPost, "/devices", bytes.NewBufferString("not-json"))
 	rr := httptest.NewRecorder()
@@ -174,7 +181,7 @@ func TestDeviceController_Create_HashError(t *testing.T) {
 	crypto := &MockCryptoService{
 		RandomHashFunc: func() (string, error) { return "", fmt.Errorf("crypto fail") },
 	}
-	controller := NewDeviceController(&MockDeviceRepo{}, &MockContentBlocker{}, &MockScheduleRepo{}, crypto, mockAuth(1))
+	controller := NewDeviceController("dns.example", &MockDeviceRepo{}, &MockContentBlocker{}, &MockScheduleRepo{}, crypto, mockAuth(1))
 
 	body, _ := json.Marshal(map[string]interface{}{"name": "D", "os": "iOS", "userId": 1})
 	req := httptest.NewRequest(http.MethodPost, "/devices", bytes.NewBuffer(body))
@@ -186,13 +193,32 @@ func TestDeviceController_Create_HashError(t *testing.T) {
 	}
 }
 
+func TestDeviceController_FindByUser_SetupHostname(t *testing.T) {
+	deviceRepo := &MockDeviceRepo{FindByUserFunc: func(id int) ([]*model.Device, error) {
+		return []*model.Device{{ID: 1, UserID: id, Hash: "abc123"}}, nil
+	}}
+	controller := NewDeviceController("dns.example", deviceRepo, &MockContentBlocker{}, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
+	req := withParam(httptest.NewRequest(http.MethodGet, "https://alias.invalid/api/users/1/devices", nil), "userId", "1")
+	rr := httptest.NewRecorder()
+	controller.FindByUser(rr, req)
+	var devices []struct {
+		SetupHostname string `json:"setupHostname"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &devices); err != nil {
+		t.Fatal(err)
+	}
+	if rr.Code != http.StatusOK || len(devices) != 1 || devices[0].SetupHostname != "abc123.dns.example" {
+		t.Fatalf("list devices: got status %d, body %s", rr.Code, rr.Body)
+	}
+}
+
 func TestDeviceController_FindByID_Success(t *testing.T) {
 	deviceRepo := &MockDeviceRepo{
 		FindByIDFunc: func(id int) (*model.Device, error) {
 			return &model.Device{ID: id, Name: "Found", OS: model.MacOS, UserID: 1}, nil
 		},
 	}
-	controller := NewDeviceController(deviceRepo, &MockContentBlocker{}, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
+	controller := NewDeviceController("dns.example", deviceRepo, &MockContentBlocker{}, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
 
 	req := withParam(httptest.NewRequest(http.MethodGet, "/devices/1", nil), "id", "1")
 	rr := httptest.NewRecorder()
@@ -209,7 +235,7 @@ func TestDeviceController_FindByID_OtherUsersDevice_Forbidden(t *testing.T) {
 			return &model.Device{ID: id, Name: "Found", OS: model.MacOS, UserID: 2}, nil
 		},
 	}
-	controller := NewDeviceController(deviceRepo, &MockContentBlocker{}, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
+	controller := NewDeviceController("dns.example", deviceRepo, &MockContentBlocker{}, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
 
 	req := withParam(httptest.NewRequest(http.MethodGet, "/devices/1", nil), "id", "1")
 	rr := httptest.NewRecorder()
@@ -221,7 +247,7 @@ func TestDeviceController_FindByID_OtherUsersDevice_Forbidden(t *testing.T) {
 }
 
 func TestDeviceController_FindByID_BadParam(t *testing.T) {
-	controller := NewDeviceController(&MockDeviceRepo{}, &MockContentBlocker{}, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
+	controller := NewDeviceController("dns.example", &MockDeviceRepo{}, &MockContentBlocker{}, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
 
 	req := withParam(httptest.NewRequest(http.MethodGet, "/devices/abc", nil), "id", "abc")
 	rr := httptest.NewRecorder()
@@ -238,7 +264,7 @@ func TestDeviceController_FindByID_NotFound(t *testing.T) {
 			return nil, fmt.Errorf("not found")
 		},
 	}
-	controller := NewDeviceController(deviceRepo, &MockContentBlocker{}, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
+	controller := NewDeviceController("dns.example", deviceRepo, &MockContentBlocker{}, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
 
 	req := withParam(httptest.NewRequest(http.MethodGet, "/devices/99", nil), "id", "99")
 	rr := httptest.NewRecorder()
@@ -256,7 +282,7 @@ func TestDeviceController_Delete_Success(t *testing.T) {
 		},
 		DeleteFunc: func(id int) error { return nil },
 	}
-	controller := NewDeviceController(deviceRepo, &MockContentBlocker{}, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
+	controller := NewDeviceController("dns.example", deviceRepo, &MockContentBlocker{}, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
 
 	req := withParam(httptest.NewRequest(http.MethodDelete, "/devices/1", nil), "id", "1")
 	rr := httptest.NewRecorder()
@@ -268,7 +294,7 @@ func TestDeviceController_Delete_Success(t *testing.T) {
 }
 
 func TestDeviceController_Delete_BadParam(t *testing.T) {
-	controller := NewDeviceController(&MockDeviceRepo{}, &MockContentBlocker{}, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
+	controller := NewDeviceController("dns.example", &MockDeviceRepo{}, &MockContentBlocker{}, &MockScheduleRepo{}, &MockCryptoService{}, mockAuth(1))
 
 	req := withParam(httptest.NewRequest(http.MethodDelete, "/devices/abc", nil), "id", "abc")
 	rr := httptest.NewRecorder()

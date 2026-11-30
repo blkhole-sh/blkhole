@@ -29,6 +29,7 @@ const devices: Device[] = [
 	name,
 	os: ["macOS", "iOS", "Linux"][i] ?? "Linux",
 	hash: `d42ac90${i}`,
+	setupHostname: `d42ac90${i}.resolver.example.test`,
 	scheduleNames: [scheduleName],
 	scheduleIds: [1],
 }));
