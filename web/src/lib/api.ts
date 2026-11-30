@@ -388,13 +388,8 @@ const download = async (endpoint: string, filename: string) => {
 	URL.revokeObjectURL(blobUrl);
 };
 
-/** Get server settings (upstream DNS, etc.) — no auth required */
-export const getSettings = (): Promise<Settings> => {
-	return fetch(`${API_BASE}/settings`).then((r) => {
-		if (!r.ok) throw new Error(`Failed to fetch settings: ${r.status}`);
-		return r.json();
-	});
-};
+/** Read the instance administrator's DNS settings with the current session. */
+export const getSettings = (): Promise<Settings> => api("/settings");
 
 /** Update the current user's email address. */
 export const updateEmail = async (email: string): Promise<User> => {

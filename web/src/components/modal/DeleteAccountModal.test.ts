@@ -4,6 +4,7 @@ import { deleteAccountAndLogout } from "./DeleteAccountModal";
 
 const user = {
 	id: 1,
+	isAdmin: true,
 	name: "A",
 	email: "a@example.org",
 	devices: 0,

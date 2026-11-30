@@ -33,6 +33,7 @@ type UserDTO struct {
 	ID           int    `json:"id"`
 	Name         string `json:"name"`
 	Email        string `json:"email"`
+	IsAdmin      bool   `json:"isAdmin"`
 	PasswordHash string `json:"-"`
 	Devices      int    `json:"devices"`
 	Lists        int    `json:"lists"`

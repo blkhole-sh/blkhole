@@ -148,12 +148,16 @@ type Quote struct {
 	Author string `json:"author"`
 }
 
+// IsAdmin reports whether this is the instance administrator's account.
+func (u User) IsAdmin() bool { return u.ID == 1 }
+
 // ToDTO converts a User model to UserDTO with counts
 func (u User) ToDTO() UserDTO {
 	return UserDTO{
 		ID:        u.ID,
 		Name:      u.Name,
 		Email:     u.Email,
+		IsAdmin:   u.IsAdmin(),
 		Devices:   len(u.DeviceIDs),
 		Lists:     len(u.ListIDs),
 		Schedules: len(u.ScheduleIDs),

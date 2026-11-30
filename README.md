@@ -154,6 +154,14 @@ an address, the migration stops and reports their IDs. Give them distinct
 addresses and restart; no accounts are merged. Users must sign in again because
 tokens from earlier versions are no longer accepted.
 
+### Who can change the upstream DNS server?
+
+Only the account with database ID `1` can view or change the instance-wide
+upstream DNS setting. On an empty instance, the first registration receives
+ID `1`: create your own account before opening registration to others. If ID
+`1` is absent, no existing account takes its place. Other users can still
+change their own email and password in Settings.
+
 ## First steps
 
 1. Open the web UI and create an account. You start with the five default
@@ -176,6 +184,9 @@ go test ./...
 The frontend lives in `web/` (SolidJS, UnoCSS, Biome) and needs Bun 1.3+.
 The backend is plain Go with chi and SQLite; built web assets are embedded
 into the binary, so the result is a single file.
+
+To test the Settings page in a browser, run `bun run build` in `web/`, then
+`bunx playwright install chromium` (once) and `bunx playwright test`.
 
 ## Contributing
 
