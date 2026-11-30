@@ -25,7 +25,6 @@ func StartHTTP(ctx context.Context, handler http.Handler, domain string, port st
 	// Use TLS only when:
 	// 1. TLS config is provided AND
 	// 2. Port is empty (will default to 443) or explicitly 443
-	// This allows fly.io to use port 8080 without TLS (reverse proxy handles it)
 	useTLS := false
 	if tlsConfig != nil && (port == "" || port == "443") {
 		useTLS = true
@@ -53,7 +52,6 @@ func StartHTTP(ctx context.Context, handler http.Handler, domain string, port st
 		return server.ListenAndServeTLS("", "")
 	}
 
-	// Plain HTTP (local mode or behind a reverse proxy like fly.io)
 	log.Printf("starting http server on :%s\n", port)
 	return server.ListenAndServe()
 }
