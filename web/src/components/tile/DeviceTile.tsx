@@ -4,7 +4,6 @@ import OSIcon from "~/components/icons/OSIcon";
 import ActionButton from "~/components/ui/ActionButton";
 import Tag from "~/components/ui/Tag";
 import { deleteDevice } from "~/lib/api";
-import { useScrollToHash } from "~/lib/hooks";
 import type { Device } from "~/lib/model";
 import DeleteModal from "../modal/DeleteModal";
 import DeviceSetupModal from "../modal/DeviceSetupModal";
@@ -18,7 +17,6 @@ interface Props {
 
 export default function DeviceTile(props: Props) {
 	const navigate = useNavigate();
-	useScrollToHash();
 	const [setupDeviceOpen, setSetupDeviceOpen] = createSignal(false);
 	const [deleteOpen, setDeleteOpen] = createSignal(false);
 	const lastQueryAt = () => {

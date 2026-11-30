@@ -1,5 +1,6 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import { createList, updateList } from "~/lib/api";
+import { classifyListSource } from "~/lib/listSource";
 import type { List } from "~/lib/model";
 import {
 	compose,
@@ -22,6 +23,8 @@ const SOURCE_TABS = [
 	{ key: "url" as SourceTab, label: "URL" },
 ];
 
+const validateUrl = compose(required(), isUrl());
+
 interface Props {
 	open: boolean;
 	list?: List | null;
@@ -32,7 +35,7 @@ interface Props {
 export default function ListModal(props: Props) {
 	const [name, setName] = createSignal("");
 	const [urlValue, setUrlValue] = createSignal("");
-	const [fileValue, setFileValue] = createSignal("");
+	const [file, setFile] = createSignal<File | null>(null);
 	const [manualDraft, setManualDraft] = createSignal("");
 	const [manualDomains, setManualDomains] = createSignal<string[]>([]);
 	const [sourceTab, setSourceTab] = createSignal<SourceTab>("manual");
@@ -45,9 +48,9 @@ export default function ListModal(props: Props) {
 	const sourceValue = () => {
 		switch (sourceTab()) {
 			case "url":
-				return urlValue();
+				return urlValue().trim();
 			case "file":
-				return fileValue();
+				return file()?.text() ?? props.list?.source ?? "";
 			default:
 				return manualDomains().join("\n");
 		}
@@ -56,7 +59,7 @@ export default function ListModal(props: Props) {
 	const reset = () => {
 		setName("");
 		setUrlValue("");
-		setFileValue("");
+		setFile(null);
 		setManualDraft("");
 		setManualDomains([]);
 		setSourceTab("manual");
@@ -85,21 +88,10 @@ export default function ListModal(props: Props) {
 	createEffect(() => {
 		if (props.list && props.open) {
 			setName(props.list.name);
-			if (
-				props.list.source.startsWith("http://") ||
-				props.list.source.startsWith("https://")
-			) {
-				setSourceTab("url");
-				setUrlValue(props.list.source);
-			} else {
-				setSourceTab("manual");
-				setManualDomains(
-					props.list.source
-						.split(/\r?\n/)
-						.map((value) => value.trim())
-						.filter(Boolean),
-				);
-			}
+			const source = classifyListSource(props.list.source);
+			setSourceTab(source.tab);
+			if (source.tab === "url") setUrlValue(props.list.source);
+			if (source.tab === "manual") setManualDomains(source.domains);
 		} else if (!props.open) {
 			reset();
 		}
@@ -116,11 +108,16 @@ export default function ListModal(props: Props) {
 			setManualError("Add at least one domain");
 			return;
 		}
-		const source = sourceValue();
-		if (!name().trim() || !source.trim()) return;
+		if (!name().trim() || (sourceTab() === "url" && validateUrl(urlValue())))
+			return;
 		try {
 			setError("");
 			const list = props.list;
+			const source = await sourceValue();
+			if (!source.trim()) {
+				if (file()) setError("The selected file is empty.");
+				return;
+			}
 			if (list) {
 				await updateList(list.id, name(), list.description, source);
 			} else {
@@ -166,7 +163,7 @@ export default function ListModal(props: Props) {
 						hint="Supports hosts files, Adblock Plus filter lists, and plain domain lists."
 						value={urlValue()}
 						onInput={(e) => setUrlValue(e.currentTarget.value)}
-						validate={compose(required(), isUrl())}
+						validate={validateUrl}
 						showError={submitted()}
 					/>
 				</Show>
@@ -175,7 +172,10 @@ export default function ListModal(props: Props) {
 						label="FILE"
 						accept=".txt,.csv,.list"
 						hint="Supports hosts files, Adblock Plus filter lists, and plain domain lists."
-						onChange={setFileValue}
+						fileName={
+							file()?.name ?? (props.list ? "Current blocklist file" : "")
+						}
+						onChange={setFile}
 						showError={submitted()}
 					/>
 				</Show>

@@ -31,6 +31,8 @@ export default function TimeInput(props: Props) {
 			<input
 				id={props.label}
 				type="time"
+				min="00:00"
+				step={300}
 				value={props.value}
 				onInput={props.onInput}
 				class="w-full py-2 text-sm leading-snug tracking-wider outline-none bg-transparent appearance-none"

@@ -6,29 +6,24 @@ interface Props {
 	hint?: string;
 	error?: string;
 	showError?: boolean;
-	onChange: (content: string, fileName: string) => void;
+	fileName: string;
+	onChange: (file: File) => void;
 }
 
 export default function FileInput(props: Props) {
 	const [dragOver, setDragOver] = createSignal(false);
-	const [fileName, setFileName] = createSignal("");
 	const inputId = createUniqueId();
-
-	const handleFile = async (file: File) => {
-		const text = await file.text();
-		setFileName(file.name);
-		props.onChange(text, file.name);
-	};
 
 	const handleDrop = (e: DragEvent) => {
 		e.preventDefault();
 		setDragOver(false);
 		const file = e.dataTransfer?.files[0];
-		if (file) handleFile(file);
+		if (file) props.onChange(file);
 	};
 
 	const activeError = () =>
-		props.error ?? (props.showError && !fileName() ? "Required" : undefined);
+		props.error ??
+		(props.showError && !props.fileName ? "Required" : undefined);
 	const message = () => activeError() ?? props.hint;
 	const isError = () => !!activeError();
 
@@ -52,12 +47,12 @@ export default function FileInput(props: Props) {
 				onDrop={handleDrop}
 			>
 				<Show
-					when={fileName()}
+					when={props.fileName}
 					fallback={
 						<p class="text-sm text-zinc-400">Drop a file or click to browse</p>
 					}
 				>
-					<p class="text-sm text-black">{fileName()}</p>
+					<p class="text-sm text-black">{props.fileName}</p>
 					<p class="text-xs text-zinc-400">Click to replace</p>
 				</Show>
 				<input
@@ -67,7 +62,7 @@ export default function FileInput(props: Props) {
 					style="display: none;"
 					onChange={(e) => {
 						const file = e.currentTarget.files?.[0];
-						if (file) handleFile(file);
+						if (file) props.onChange(file);
 					}}
 				/>
 			</label>

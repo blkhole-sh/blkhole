@@ -1,16 +1,16 @@
 import { useLocation } from "@solidjs/router";
-import { onMount } from "solid-js";
+import { createEffect, onCleanup } from "solid-js";
 
-export function useScrollToHash() {
+export function useScrollToHash(ready: () => boolean) {
 	const location = useLocation();
-	onMount(() => {
-		if (location.hash) {
-			setTimeout(() => {
-				const element = document.querySelector(location.hash);
-				if (element) {
-					element.scrollIntoView({ behavior: "smooth", block: "center" });
-				}
-			}, 100);
-		}
+	createEffect(() => {
+		const id = location.hash.slice(1);
+		if (!id || !ready()) return;
+		const frame = requestAnimationFrame(() => {
+			document
+				.getElementById(id)
+				?.scrollIntoView({ behavior: "smooth", block: "center" });
+		});
+		onCleanup(() => cancelAnimationFrame(frame));
 	});
 }

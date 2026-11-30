@@ -1,7 +1,6 @@
 import { createSignal, Show } from "solid-js";
 import ActionButton from "~/components/ui/ActionButton";
 import { deleteList } from "~/lib/api";
-import { useScrollToHash } from "~/lib/hooks";
 import type { List } from "~/lib/model";
 import DeleteModal from "../modal/DeleteModal";
 
@@ -13,7 +12,6 @@ interface Props {
 }
 
 export default function ListTile(props: Props) {
-	useScrollToHash();
 	const [deleteOpen, setDeleteOpen] = createSignal(false);
 
 	return (

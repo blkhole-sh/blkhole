@@ -14,28 +14,26 @@ interface Props {
 }
 
 export default function ExportQueriesModal(props: Props) {
-	const [selected, setSelected] = createSignal<string[]>([]);
+	const [selected, setSelected] = createSignal<number[]>([]);
 	const [range, setRange] = createSignal<ExportRange>("24h");
 	const [error, setError] = createSignal("");
 
 	createEffect(() => {
 		if (props.open) {
-			setSelected((props.devices ?? []).map((device) => String(device.id)));
+			setSelected((props.devices ?? []).map((device) => device.id));
 			setRange("24h");
 			setError("");
 		}
 	});
 
 	const allSelected = () => selected().length === (props.devices?.length ?? 0);
-	const toggle = (id: string) =>
+	const toggle = (id: number) =>
 		setSelected((ids) =>
 			ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id],
 		);
 	const toggleAll = () =>
 		setSelected(
-			allSelected()
-				? []
-				: (props.devices ?? []).map((device) => String(device.id)),
+			allSelected() ? [] : (props.devices ?? []).map((device) => device.id),
 		);
 	const handleExport = async () => {
 		if (selected().length === 0) {
@@ -75,8 +73,8 @@ export default function ExportQueriesModal(props: Props) {
 								<label class="py-2 flex items-center gap-4 border-b border-zinc-100 cursor-pointer">
 									<input
 										type="checkbox"
-										checked={selected().includes(String(device.id))}
-										onChange={() => toggle(String(device.id))}
+										checked={selected().includes(device.id)}
+										onChange={() => toggle(device.id)}
 									/>
 									<span class="text-sm tracking-wider">{device.name}</span>
 								</label>
