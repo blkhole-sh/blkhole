@@ -1,20 +1,40 @@
 import { useNavigate } from "@solidjs/router";
-import { createEffect, type ParentProps, Show } from "solid-js";
+import { createEffect, createResource, type ParentProps, Show } from "solid-js";
 import Sidebar from "~/components/layout/Sidebar";
 import { useAuth } from "~/context/AuthContext";
 
 export default function AuthLayout(props: ParentProps) {
 	const auth = useAuth();
 	const navigate = useNavigate();
+	const [checked, { refetch }] = createResource(async () => {
+		try {
+			await auth.checkAuth();
+			return true;
+		} catch {
+			return false;
+		}
+	});
 
 	createEffect(() => {
-		if (!auth.isAuthenticated()) {
+		if (checked() && !auth.isAuthenticated()) {
 			navigate("/auth/signin", { replace: true });
 		}
 	});
 
 	return (
-		<Show when={auth.isAuthenticated()}>
+		<Show
+			when={checked() && auth.isAuthenticated()}
+			fallback={
+				<Show when={checked() === false}>
+					<main class="min-h-screen flex flex-col gap-4 items-center justify-center">
+						<p>Unable to verify your session.</p>
+						<button type="button" onClick={() => refetch()}>
+							Try again
+						</button>
+					</main>
+				</Show>
+			}
+		>
 			<div class="min-h-screen flex flex-row">
 				<Sidebar />
 				<div class="min-w-0 flex-1 flex flex-col">

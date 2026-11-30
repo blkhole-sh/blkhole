@@ -8,10 +8,10 @@ import { useScrollToHash } from "~/lib/hooks";
 import type { Device } from "~/lib/model";
 
 export default function Devices() {
-	useScrollToHash();
 	const [modalOpen, setModalOpen] = createSignal(false);
 	const [editingDevice, setEditingDevice] = createSignal<Device | null>(null);
 	const [devices, { refetch }] = createResource(getDevices);
+	useScrollToHash(() => devices.state === "ready");
 
 	const handleAdd = () => {
 		setEditingDevice(null);

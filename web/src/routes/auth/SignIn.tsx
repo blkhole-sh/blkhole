@@ -3,7 +3,7 @@ import { createSignal, Show } from "solid-js";
 import TextInput from "~/components/form/TextInput";
 import AuthForm from "~/components/layout/AuthForm";
 import { useAuth } from "~/context/AuthContext";
-import { compose, email as isEmail, required } from "~/lib/validate";
+import { validateEmail, validatePassword } from "~/lib/authFields";
 
 export default function SignIn() {
 	const [email, setEmail] = createSignal("");
@@ -17,10 +17,10 @@ export default function SignIn() {
 	const handleSignIn = async (e: Event) => {
 		e.preventDefault();
 		setSubmitted(true);
-		if (!email().trim() || !password()) return;
+		setError(undefined);
+		if (validateEmail(email()) || validatePassword(password())) return;
 		try {
-			setError(undefined);
-			await auth.login(email(), password());
+			await auth.login(email().trim(), password());
 			navigate("/");
 		} catch (e) {
 			setError(e instanceof Error ? e.message : "Sign in failed");
@@ -31,12 +31,7 @@ export default function SignIn() {
 		<AuthForm
 			onSubmit={handleSignIn}
 			submitLabel="SIGN IN"
-			footer={
-				<>
-					<a href="/auth/forgot-password">Forgot password?</a>
-					<a href="/auth/signup">Create an account</a>
-				</>
-			}
+			footer={<a href="/auth/signup">Create an account</a>}
 		>
 			<TextInput
 				label="EMAIL"
@@ -44,7 +39,7 @@ export default function SignIn() {
 				placeholder="you@example.com"
 				value={email()}
 				onInput={(e) => setEmail(e.currentTarget.value)}
-				validate={compose(required(), isEmail())}
+				validate={validateEmail}
 				showError={submitted()}
 			/>
 			<TextInput
@@ -53,7 +48,7 @@ export default function SignIn() {
 				placeholder="••••••••"
 				value={password()}
 				onInput={(e) => setPassword(e.currentTarget.value)}
-				validate={required()}
+				validate={validatePassword}
 				showError={submitted()}
 			/>
 			<Show when={error()}>

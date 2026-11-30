@@ -38,7 +38,7 @@ export default function DeviceSetupModal(props: Props) {
 						</p>
 					}
 				>
-					<Match when={isApple(props.device.os)}>
+					<Match when={props.open && isApple(props.device.os)}>
 						<AppleInstructions device={props.device} />
 					</Match>
 					<Match when={isAndroid(props.device.os)}>

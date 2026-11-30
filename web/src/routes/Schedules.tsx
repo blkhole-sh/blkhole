@@ -8,12 +8,12 @@ import { useScrollToHash } from "~/lib/hooks";
 import type { Schedule } from "~/lib/model";
 
 export default function Schedules() {
-	useScrollToHash();
 	const [modalOpen, setModalOpen] = createSignal(false);
 	const [editingSchedule, setEditingSchedule] = createSignal<Schedule | null>(
 		null,
 	);
-	const [schedules, { refetch }] = createResource(getSchedules);
+	const [schedules, { refetch }] = createResource(() => getSchedules());
+	useScrollToHash(() => schedules.state === "ready");
 
 	const handleCreate = () => {
 		setEditingSchedule(null);
