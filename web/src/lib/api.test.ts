@@ -8,6 +8,7 @@ import {
 
 const user = {
 	id: 7,
+	isAdmin: false,
 	name: "User",
 	email: "user@example.com",
 	devices: 0,

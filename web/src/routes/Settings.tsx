@@ -1,4 +1,4 @@
-import { createResource, createSignal } from "solid-js";
+import { createResource, createSignal, Show } from "solid-js";
 import PageShell from "~/components/layout/PageShell";
 import DeleteAccountModal from "~/components/modal/DeleteAccountModal";
 import AccountSettings from "~/components/settings/AccountSettings";
@@ -15,14 +15,15 @@ import {
 export default function Settings() {
 	const auth = useAuth();
 	const [deleteModalOpen, setDeleteModalOpen] = createSignal(false);
-	const [settings, { mutate }] = createResource(getSettings);
+	const isAdmin = () => auth.user()?.isAdmin === true;
+	const [settings, { mutate }] = createResource(isAdmin, getSettings);
 	const [emailDraft, setEmail] = createSignal<string>();
 	const [dnsDraft, setUpstreamDNS] = createSignal<string>();
 	const email = () => emailDraft() ?? auth.user()?.email ?? "";
 	const upstreamDNS = () => dnsDraft() ?? settings()?.upstreamDns ?? "";
 	const emailChanged = () => email().trim() !== (auth.user()?.email ?? "");
 	const dnsChanged = () =>
-		upstreamDNS().trim() !== (settings()?.upstreamDns ?? "");
+		isAdmin() && upstreamDNS().trim() !== (settings()?.upstreamDns ?? "");
 	const [submitted, setSubmitted] = createSignal(false);
 	const [saving, setSaving] = createSignal(false);
 	const [emailSaveError, setEmailSaveError] = createSignal<string>();
@@ -96,13 +97,15 @@ export default function Settings() {
 						}
 						onDelete={() => setDeleteModalOpen(true)}
 					/>
-					<DNSSettings
-						upstreamDNS={upstreamDNS()}
-						onUpstreamDNSInput={setUpstreamDNS}
-						error={
-							submitted() ? (upstreamDNSError() ?? dnsSaveError()) : undefined
-						}
-					/>
+					<Show when={isAdmin()}>
+						<DNSSettings
+							upstreamDNS={upstreamDNS()}
+							onUpstreamDNSInput={setUpstreamDNS}
+							error={
+								submitted() ? (upstreamDNSError() ?? dnsSaveError()) : undefined
+							}
+						/>
+					</Show>
 				</div>
 				<div class="mt-auto -mb-4 pt-8 flex flex-row justify-between border-t border-zinc-200 text-sm tracking-wider text-zinc-400">
 					<span>{version ? `VERSION ${version}` : ""}</span>
