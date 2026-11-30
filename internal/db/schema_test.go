@@ -142,6 +142,7 @@ func TestInitRemovesRowsOrphanedByDeletedUser(t *testing.T) {
 		// user 7 is gone; foreign keys were off when it was deleted, so its rows survived.
 		`INSERT INTO device (id, name, os, hash, user_id) VALUES (1, 'Kept', 'test', 'kept', 1), (2, 'Orphan', 'test', 'orphan', 7)`,
 		`INSERT INTO list (id, name, user_id) VALUES (1, 'Kept', 1), (16, 'Orphan', 7)`,
+		`INSERT INTO query_log(device_hash,domain,timestamp) VALUES ('kept','keep',1), ('orphan','remove',1), ('deleted','remove',1)`,
 		`INSERT INTO schedule (id, name, start_time, end_time, days, active, user_id) VALUES (1, 'Kept', '08:00', '17:00', 31, 1, 1), (2, 'Orphan', '08:00', '17:00', 31, 1, 7)`,
 		`INSERT INTO list_rule (list_id, rule_id) VALUES (1, 1), (16, 1)`,
 		`INSERT INTO schedule_rule (schedule_id, rule_id) VALUES (1, 1), (2, 1)`,
@@ -167,6 +168,7 @@ func TestInitRemovesRowsOrphanedByDeletedUser(t *testing.T) {
 		t.Fatalf("Init: %v", err)
 	}
 
+	assertRelationCount(t, db, "query_log", 1)
 	assertRelationCount(t, db, "device", 1)
 	assertRelationCount(t, db, "list", 1)
 	assertRelationCount(t, db, "schedule", 1)

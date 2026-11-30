@@ -2,23 +2,34 @@
 package services
 
 import (
+	"errors"
 	"fmt"
-	"regexp"
+	"log"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/blkhole-sh/blkhole/internal/cache"
 	"github.com/blkhole-sh/blkhole/internal/repos"
 )
 
-// domainRegex is used to check for valid domain format
-var domainRegex = regexp.MustCompile(`^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$`)
+// ErrDNSReloadPending indicates that the previous snapshot is still active and a retry is scheduled.
+var ErrDNSReloadPending = errors.New("DNS cache reload pending")
 
 // ContentBlocker defines the interface for content blocking operations
 type ContentBlocker interface {
 	Init() error
+	// Reload publishes synchronously. If publication fails and will be retried,
+	// the error wraps both ErrDNSReloadPending and the underlying read error.
 	Reload() error
 	IsBlocked(domain string, deviceHash string) (bool, error)
+}
+
+// ManagedContentBlocker is the server-owned blocker, stopped before SQLite closes.
+type ManagedContentBlocker interface {
+	ContentBlocker
+	Stop()
 }
 
 type contentBlockerSnapshot struct {
@@ -35,10 +46,13 @@ type contentBlocker struct {
 	domains     repos.DomainRepo
 	deviceCache cache.DeviceCache
 	caches      atomic.Pointer[contentBlockerSnapshot]
+	reloadMu    sync.Mutex  // Serialize snapshot builds so an older build cannot publish last.
+	retry       *time.Timer // Protected by reloadMu, as is stopped.
+	stopped     bool
 }
 
 // NewContentBlocker creates a new ContentBlocker instance
-func NewContentBlocker(devices repos.DeviceRepo, rules repos.RuleRepo, schedules repos.ScheduleRepo, domains repos.DomainRepo, deviceCache cache.DeviceCache) ContentBlocker {
+func NewContentBlocker(devices repos.DeviceRepo, rules repos.RuleRepo, schedules repos.ScheduleRepo, domains repos.DomainRepo, deviceCache cache.DeviceCache) ManagedContentBlocker {
 	cb := &contentBlocker{
 		devices:     devices,
 		rules:       rules,
@@ -75,9 +89,9 @@ func (cb *contentBlocker) buildCacheSnapshot() (*contentBlockerSnapshot, error) 
 		return nil, fmt.Errorf("failed to load rules: %w", err)
 	}
 	domainCache := cache.NewDomainCache()
-	domainCache.Load(domains, rules)
+	domainCache.Load(domains, rules, normalizeListDomain)
 
-	schedules, err := cb.schedules.FindAll()
+	schedules, err := cb.schedules.FindAllRows()
 	if err != nil {
 		return nil, fmt.Errorf("failed to load schedules: %w", err)
 	}
@@ -96,7 +110,7 @@ func (cb *contentBlocker) buildCacheSnapshot() (*contentBlockerSnapshot, error) 
 	scheduleCache := cache.NewScheduleCache()
 	scheduleCache.Load(schedules, scheduleRules, scheduleLists, listRules)
 
-	devices, err := cb.devices.FindAll()
+	devices, err := cb.devices.FindAllRows()
 	if err != nil {
 		return nil, fmt.Errorf("failed to load devices: %w", err)
 	}
@@ -115,19 +129,72 @@ func (cb *contentBlocker) buildCacheSnapshot() (*contentBlockerSnapshot, error) 
 	}, nil
 }
 
-// Reload clears and rebuilds the content blocker cache from the database
-func (cb *contentBlocker) Reload() error {
-	return cb.Init()
+// Init is fail-fast: startup cannot serve until a complete snapshot exists.
+func (cb *contentBlocker) Init() error { return cb.load(false) }
+
+func (cb *contentBlocker) Reload() error { return cb.load(true) }
+
+func (cb *contentBlocker) load(retryOnError bool) error {
+	cb.reloadMu.Lock()
+	defer cb.reloadMu.Unlock()
+	if cb.stopped {
+		return errors.New("content blocker stopped")
+	}
+	if err := cb.publishLocked(); err != nil {
+		if !retryOnError {
+			return err
+		}
+		if cb.retry == nil {
+			cb.scheduleRetryLocked(time.Second)
+		}
+		return fmt.Errorf("%w: %w", ErrDNSReloadPending, err)
+	}
+	cb.cancelRetryLocked()
+	return nil
 }
 
-// Init initializes the content blocker by loading data from database into cache modules
-func (cb *contentBlocker) Init() error {
+func (cb *contentBlocker) publishLocked() error {
 	caches, err := cb.buildCacheSnapshot()
 	if err != nil {
 		return err
 	}
 	cb.caches.Store(caches)
 	return nil
+}
+
+func (cb *contentBlocker) scheduleRetryLocked(delay time.Duration) {
+	var timer *time.Timer
+	timer = time.AfterFunc(delay, func() {
+		cb.reloadMu.Lock()
+		defer cb.reloadMu.Unlock()
+		// A synchronous publication or Stop may have canceled this timer
+		// after it fired but before the callback acquired the lock.
+		if cb.retry != timer {
+			return
+		}
+		cb.retry = nil
+		if err := cb.publishLocked(); err != nil {
+			next := min(2*delay, time.Minute)
+			log.Printf("DNS cache reload failed, retrying in %s: %v", next, err)
+			cb.scheduleRetryLocked(next)
+		}
+	})
+	cb.retry = timer
+}
+
+func (cb *contentBlocker) cancelRetryLocked() {
+	if cb.retry != nil {
+		cb.retry.Stop()
+		cb.retry = nil
+	}
+}
+
+// Stop waits for in-flight publication and prevents further database reads.
+func (cb *contentBlocker) Stop() {
+	cb.reloadMu.Lock()
+	defer cb.reloadMu.Unlock()
+	cb.stopped = true
+	cb.cancelRetryLocked()
 }
 
 // IsBlocked checks if a given domain is blocked
@@ -137,7 +204,7 @@ func (cb *contentBlocker) IsBlocked(domain, deviceHash string) (bool, error) {
 	domain = strings.TrimSuffix(domain, ".localdomain")
 
 	// Validate domain format
-	if domain == "" || !domainRegex.MatchString(domain) {
+	if !validDNSName(domain, true) {
 		return false, fmt.Errorf("invalid domain format: %s", domain)
 	}
 
@@ -162,19 +229,7 @@ func (cb *contentBlocker) IsBlocked(domain, deviceHash string) (bool, error) {
 		return false, nil
 	}
 
-	// 3. Resolve domain to ID using longest-prefix match
-	domainID, ok := caches.domainCache.LookupDomainID(domain)
-	if !ok {
-		return false, nil
-	}
-
-	// 4. Get rules for the domain
-	domainRules := caches.domainCache.GetRules(domainID)
-	if len(domainRules) == 0 {
-		return false, nil
-	}
-
-	// 5. Check for intersection: active schedules → rules → domain rules
-	result := caches.scheduleCache.HasRuleIntersection(activeScheduleIDs, domainRules)
-	return result, nil
+	return caches.domainCache.IsBlocked(domain, func(ruleID int) bool {
+		return caches.scheduleCache.HasRule(activeScheduleIDs, ruleID)
+	}), nil
 }

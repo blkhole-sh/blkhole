@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/blkhole-sh/blkhole/internal/model"
+	"github.com/blkhole-sh/blkhole/internal/repos"
 	"github.com/blkhole-sh/blkhole/internal/services"
 )
 
@@ -229,9 +230,9 @@ func TestAuthController_Register(t *testing.T) {
 				"password": "password123456",
 			},
 			mockRegister: func(email, password string) (*services.LoginResult, error) {
-				return nil, fmt.Errorf("Email already registered")
+				return nil, repos.ErrEmailTaken
 			},
-			expectedStatus: http.StatusBadRequest,
+			expectedStatus: http.StatusConflict,
 			expectedBody:   "Email already registered",
 			checkCookies:   false,
 		},

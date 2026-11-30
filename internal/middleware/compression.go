@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"io/fs"
+	"mime"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -14,7 +15,7 @@ func serveCompressed(w http.ResponseWriter, webFS fs.FS, path, encoding, ext str
 	if content, err := fs.ReadFile(webFS, compressedPath); err == nil {
 		w.Header().Set("Content-Encoding", encoding)
 		w.Header().Set("Vary", "Accept-Encoding")
-		setContentType(w, path)
+		SetAssetContentType(w, path)
 		w.Write(content)
 		return true
 	}
@@ -62,7 +63,8 @@ func isStaticAsset(path string) bool {
 	return ext == ".js" || ext == ".css" || ext == ".svg" || ext == ".ico" || ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp"
 }
 
-func setContentType(w http.ResponseWriter, path string) {
+// SetAssetContentType uses the original filename for both encoded and plain assets.
+func SetAssetContentType(w http.ResponseWriter, path string) {
 	switch filepath.Ext(path) {
 	case ".css":
 		w.Header().Set("Content-Type", "text/css")
@@ -78,7 +80,11 @@ func setContentType(w http.ResponseWriter, path string) {
 		w.Header().Set("Content-Type", "image/jpeg")
 	case ".webp":
 		w.Header().Set("Content-Type", "image/webp")
+	case ".woff2":
+		w.Header().Set("Content-Type", "font/woff2")
 	default:
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if typ := mime.TypeByExtension(filepath.Ext(path)); typ != "" {
+			w.Header().Set("Content-Type", typ)
+		}
 	}
 }

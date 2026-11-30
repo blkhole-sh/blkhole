@@ -52,6 +52,7 @@ func TestScheduleWindow_CoversSlot(t *testing.T) {
 		StartTime: "22:00",
 		EndTime:   "06:00",
 	})
+	sundayNight := convertToWindow(&model.Schedule{Active: true, Sunday: true, StartTime: "22:00", EndTime: "06:00"})
 	inactive := convertToWindow(&model.Schedule{
 		Active:    false,
 		Monday:    true,
@@ -76,7 +77,11 @@ func TestScheduleWindow_CoversSlot(t *testing.T) {
 		{"all day at 23:55", allDay, 1, timeStringToSlot("23:55"), true},
 		{"all day on wrong day", allDay, 0, timeStringToSlot("12:00"), false},
 		{"overnight at 23:00", overnight, 0, timeStringToSlot("23:00"), true},
-		{"overnight at 05:00", overnight, 0, timeStringToSlot("05:00"), true},
+		{"Monday early before overnight starts", overnight, 0, timeStringToSlot("05:00"), false},
+		{"Tuesday overnight continuation", overnight, 1, timeStringToSlot("05:00"), true},
+		{"Tuesday inclusive end", overnight, 1, timeStringToSlot("06:00"), true},
+		{"Tuesday after end", overnight, 1, timeStringToSlot("06:05"), false},
+		{"Sunday to Monday continuation", sundayNight, 0, timeStringToSlot("05:00"), true},
 		{"overnight at 12:00", overnight, 0, timeStringToSlot("12:00"), false},
 		{"inactive schedule never covers", inactive, 0, timeStringToSlot("12:00"), false},
 	}
@@ -91,7 +96,7 @@ func TestScheduleWindow_CoversSlot(t *testing.T) {
 	}
 }
 
-func TestScheduleCache_LoadScheduleRules(t *testing.T) {
+func TestScheduleCache_LoadRuleMappings(t *testing.T) {
 	sc := NewScheduleCache().(*scheduleCache)
 	directRules := []*model.ScheduleRule{
 		{ScheduleID: 1, RuleID: 100},
@@ -106,7 +111,7 @@ func TestScheduleCache_LoadScheduleRules(t *testing.T) {
 		{ListID: 10, RuleID: 201},
 	}
 
-	sc.LoadScheduleRules(directRules, scheduleLists, listRules)
+	sc.Load(nil, directRules, scheduleLists, listRules)
 	snapshot := sc.current()
 
 	if len(snapshot.scheduleRuleSet[1]) != 2 {
@@ -126,7 +131,7 @@ func TestScheduleCache_LoadScheduleRules(t *testing.T) {
 	}
 }
 
-func TestScheduleCache_HasRuleIntersection(t *testing.T) {
+func TestScheduleCache_HasRule(t *testing.T) {
 	sc := NewScheduleCache()
 	directRules := []*model.ScheduleRule{
 		{ScheduleID: 1, RuleID: 10},
@@ -143,31 +148,31 @@ func TestScheduleCache_HasRuleIntersection(t *testing.T) {
 		{ListID: 100, RuleID: 50},
 		{ListID: 200, RuleID: 60},
 	}
-	sc.LoadScheduleRules(directRules, scheduleLists, listRules)
+	sc.Load(nil, directRules, scheduleLists, listRules)
 
 	tests := []struct {
 		name        string
 		scheduleIDs []int
-		domainRules []int
+		ruleID      int
 		want        bool
 	}{
-		{"Empty inputs", []int{}, []int{}, false},
-		{"No schedule IDs", []int{}, []int{10}, false},
-		{"No domain rules", []int{1}, []int{}, false},
-		{"Intersection with schedule 1", []int{1}, []int{20, 99}, true},
-		{"No intersection with schedule 1", []int{1}, []int{30, 99}, false},
-		{"Intersection with multiple schedules", []int{1, 2}, []int{99, 30}, true},
-		{"Intersection through shared list", []int{3}, []int{50, 99}, true},
-		{"Intersection through second subscribed list", []int{4}, []int{60, 99}, true},
-		{"No intersection through shared list", []int{3}, []int{60, 99}, false},
-		{"Unknown schedule ID", []int{99}, []int{10}, false},
+		{"Empty inputs", nil, 0, false},
+		{"No schedules", nil, 10, false},
+		{"No rule", []int{1}, 0, false},
+		{"Direct rule", []int{1}, 20, true},
+		{"Inactive direct rule", []int{1}, 30, false},
+		{"Multiple schedules", []int{1, 2}, 30, true},
+		{"Shared list", []int{3}, 50, true},
+		{"Second subscribed list", []int{4}, 60, true},
+		{"Unsubscribed list", []int{3}, 60, false},
+		{"Unknown schedule", []int{99}, 10, false},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := sc.HasRuleIntersection(tc.scheduleIDs, tc.domainRules)
+			got := sc.HasRule(tc.scheduleIDs, tc.ruleID)
 			if got != tc.want {
-				t.Errorf("HasRuleIntersection(%v, %v) = %v; want %v", tc.scheduleIDs, tc.domainRules, got, tc.want)
+				t.Errorf("HasRule(%v, %d) = %v; want %v", tc.scheduleIDs, tc.ruleID, got, tc.want)
 			}
 		})
 	}
@@ -175,26 +180,32 @@ func TestScheduleCache_HasRuleIntersection(t *testing.T) {
 
 func TestScheduleCache_LoadClearsStaleEntries(t *testing.T) {
 	sc := NewScheduleCache()
+	old := model.Schedule{ID: 1, Active: true, StartTime: "00:00", EndTime: "00:00", Monday: true, Tuesday: true, Wednesday: true, Thursday: true, Friday: true, Saturday: true, Sunday: true}
+	next := old
+	next.ID = 2
 	sc.Load(
-		[]*model.Schedule{{ID: 1, Active: true, Monday: true, StartTime: "00:00", EndTime: "00:00"}},
+		[]*model.Schedule{&old},
 		[]*model.ScheduleRule{{ScheduleID: 1, RuleID: 10}},
 		[]*model.ScheduleList{{ScheduleID: 1, ListID: 100}},
 		[]*model.ListRule{{ListID: 100, RuleID: 20}},
 	)
 	sc.Load(
-		[]*model.Schedule{{ID: 2, Active: true, Monday: true, StartTime: "00:00", EndTime: "00:00"}},
+		[]*model.Schedule{&next},
 		[]*model.ScheduleRule{{ScheduleID: 2, RuleID: 30}},
 		[]*model.ScheduleList{{ScheduleID: 2, ListID: 200}},
 		[]*model.ListRule{{ListID: 200, RuleID: 40}},
 	)
 
-	if sc.HasRuleIntersection([]int{1}, []int{10, 20}) {
+	if active := sc.FilterActiveSchedules([]int{1, 2}); len(active) != 1 || active[0] != 2 {
+		t.Errorf("active schedules after replacement = %v; want [2]", active)
+	}
+	if sc.HasRule([]int{1}, 10) || sc.HasRule([]int{1}, 20) {
 		t.Error("old schedule rules remained after reload")
 	}
-	if !sc.HasRuleIntersection([]int{2}, []int{30}) {
+	if !sc.HasRule([]int{2}, 30) {
 		t.Error("new direct schedule rule missing after reload")
 	}
-	if !sc.HasRuleIntersection([]int{2}, []int{40}) {
+	if !sc.HasRule([]int{2}, 40) {
 		t.Error("new list schedule rule missing after reload")
 	}
 }
@@ -234,7 +245,7 @@ func TestScheduleCache_FilterActiveSchedules(t *testing.T) {
 	s3.StartTime = "00:00"
 	s3.EndTime = "00:00"
 
-	sc.LoadSchedules([]*model.Schedule{&s1, s2, &s3})
+	sc.Load([]*model.Schedule{&s1, s2, &s3}, nil, nil, nil)
 
 	// s1 is guaranteed active (all days, all day), s2 is guaranteed inactive
 	// (no days), s3 is guaranteed inactive (active flag unset), 4 is unknown.
@@ -289,10 +300,24 @@ func TestScheduleCache_FilterActiveSchedules_TimeOfDayPrecision(t *testing.T) {
 		t.Skip("current time too close to midnight for this test")
 	}
 
-	sc.LoadSchedules([]*model.Schedule{&current, &past})
+	sc.Load([]*model.Schedule{&current, &past}, nil, nil, nil)
 
 	active := sc.FilterActiveSchedules([]int{1, 2})
 	if len(active) != 1 || active[0] != 1 {
 		t.Errorf("FilterActiveSchedules([1, 2]) = %v; want [1]", active)
+	}
+}
+
+func TestScheduleActiveAtUsesServerWeekdayAndInclusiveSlots(t *testing.T) {
+	schedule := &model.Schedule{Active: true, Monday: true, StartTime: "08:00", EndTime: "08:05"}
+	zone := time.FixedZone("server", 10*60*60)
+	for _, tc := range []struct {
+		day, hour, minute int
+		active            bool
+	}{{30, 7, 59, false}, {30, 8, 0, true}, {30, 8, 9, true}, {30, 8, 10, false}, {29, 8, 0, false}} {
+		now := time.Date(2026, time.November, tc.day, tc.hour, tc.minute, 0, 0, zone)
+		if got := ScheduleActiveAt(schedule, now); got != tc.active {
+			t.Errorf("ScheduleActiveAt(%v) = %v, want %v", now, got, tc.active)
+		}
 	}
 }

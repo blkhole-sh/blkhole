@@ -10,10 +10,7 @@ import (
 
 // DeviceCache provides fast device hash to ID lookups and device-schedule mappings
 type DeviceCache interface {
-	Reset()
 	Load(devices []*model.Device, deviceSchedules []*model.DeviceSchedule)
-	LoadDevices(devices []*model.Device)
-	LoadDeviceSchedules(deviceSchedules []*model.DeviceSchedule)
 	GetDeviceID(hash string) (int, bool)
 	GetSchedules(deviceID int) []int
 }
@@ -66,14 +63,6 @@ func (dc *deviceCache) current() *deviceSnapshot {
 	return newDeviceSnapshot()
 }
 
-// Reset clears all cached data so the cache can be reloaded in-place
-func (dc *deviceCache) Reset() {
-	dc.writeMu.Lock()
-	defer dc.writeMu.Unlock()
-
-	dc.snapshot.Store(newDeviceSnapshot())
-}
-
 // Load publishes a complete device cache snapshot.
 func (dc *deviceCache) Load(devices []*model.Device, deviceSchedules []*model.DeviceSchedule) {
 	dc.writeMu.Lock()
@@ -81,30 +70,6 @@ func (dc *deviceCache) Load(devices []*model.Device, deviceSchedules []*model.De
 
 	dc.snapshot.Store(&deviceSnapshot{
 		deviceHashToID:   buildDeviceHashToID(devices),
-		deviceToSchedule: buildDeviceSchedules(deviceSchedules),
-	})
-}
-
-// LoadDevices populates the hash-to-ID mapping
-func (dc *deviceCache) LoadDevices(devices []*model.Device) {
-	dc.writeMu.Lock()
-	defer dc.writeMu.Unlock()
-
-	current := dc.current()
-	dc.snapshot.Store(&deviceSnapshot{
-		deviceHashToID:   buildDeviceHashToID(devices),
-		deviceToSchedule: current.deviceToSchedule,
-	})
-}
-
-// LoadDeviceSchedules populates the device-to-schedule mapping
-func (dc *deviceCache) LoadDeviceSchedules(deviceSchedules []*model.DeviceSchedule) {
-	dc.writeMu.Lock()
-	defer dc.writeMu.Unlock()
-
-	current := dc.current()
-	dc.snapshot.Store(&deviceSnapshot{
-		deviceHashToID:   current.deviceHashToID,
 		deviceToSchedule: buildDeviceSchedules(deviceSchedules),
 	})
 }

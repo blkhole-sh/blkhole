@@ -141,3 +141,19 @@ func TestRevisionFromModuleVersion(t *testing.T) {
 		})
 	}
 }
+
+func TestDecodeSecretChecksByteLength(t *testing.T) {
+	for _, size := range []int{0, 31, 32, 48, 64, 65} {
+		secret, err := decodeSecret(strings.Repeat("ab", size))
+		if size < 32 || size > 64 {
+			if err == nil || !strings.Contains(err.Error(), "BLKHOLE_SECRET") {
+				t.Errorf("%d bytes: expected secret length error, got %v", size, err)
+			}
+		} else if err != nil || len(secret) != size {
+			t.Errorf("%d bytes: len=%d err=%v", size, len(secret), err)
+		}
+	}
+	if _, err := decodeSecret(strings.Repeat("zz", 32)); err == nil {
+		t.Error("accepted invalid hex")
+	}
+}

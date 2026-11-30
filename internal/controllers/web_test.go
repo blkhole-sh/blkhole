@@ -9,9 +9,13 @@ import (
 
 func TestWebController_Serve_ExistingFile(t *testing.T) {
 	mockFS := fstest.MapFS{
-		"index.html": &fstest.MapFile{Data: []byte("<html>index</html>")},
-		"app.js":     &fstest.MapFile{Data: []byte("console.log('hi')")},
-		"style.css":  &fstest.MapFile{Data: []byte("body{}")},
+		"index.html":  &fstest.MapFile{Data: []byte("<html>index</html>")},
+		"app.js":      &fstest.MapFile{Data: []byte("console.log('hi')")},
+		"style.css":   &fstest.MapFile{Data: []byte("body{}")},
+		"favicon.svg": &fstest.MapFile{Data: []byte("<svg/>")},
+		"logo.png":    &fstest.MapFile{Data: []byte("png")},
+		"font.woff2":  &fstest.MapFile{Data: []byte("woff2")},
+		"favicon.ico": &fstest.MapFile{Data: []byte("\x00\x00\x01\x00")},
 	}
 	controller := NewWebController(mockFS, "")
 
@@ -24,6 +28,10 @@ func TestWebController_Serve_ExistingFile(t *testing.T) {
 		{"/app.js", http.StatusOK, "console.log('hi')", "application/javascript"},
 		{"/style.css", http.StatusOK, "body{}", "text/css"},
 		{"/index.html", http.StatusOK, "<html>index</html>", "text/html; charset=utf-8"},
+		{"/favicon.svg", http.StatusOK, "<svg/>", "image/svg+xml"},
+		{"/logo.png", http.StatusOK, "png", "image/png"},
+		{"/font.woff2", http.StatusOK, "woff2", "font/woff2"},
+		{"/favicon.ico", http.StatusOK, "\x00\x00\x01\x00", "image/x-icon"},
 	}
 
 	for _, tt := range tests {

@@ -3,6 +3,7 @@ package controllers
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"strconv"
@@ -23,17 +24,21 @@ type UserController interface {
 
 // userController implements the UserController interface
 type userController struct {
-	users         repos.UserRepo
-	authService   services.AuthService
-	cryptoService services.CryptoService
+	contentBlocker services.ContentBlocker
+	users          repos.UserRepo
+	authService    services.AuthService
+	cryptoService  services.CryptoService
+	secureCookies  bool
 }
 
 // NewUserController creates a new UserController instance
-func NewUserController(userRepo repos.UserRepo, authService services.AuthService, cryptoService services.CryptoService) UserController {
+func NewUserController(userRepo repos.UserRepo, contentBlocker services.ContentBlocker, authService services.AuthService, cryptoService services.CryptoService, secureCookies bool) UserController {
 	return &userController{
-		users:         userRepo,
-		authService:   authService,
-		cryptoService: cryptoService,
+		contentBlocker: contentBlocker,
+		users:          userRepo,
+		authService:    authService,
+		cryptoService:  cryptoService,
+		secureCookies:  secureCookies,
 	}
 }
 
@@ -92,9 +97,10 @@ func (uc *userController) Update(w http.ResponseWriter, r *http.Request) {
 
 	// Decode request body — supports optional password change fields
 	var req struct {
-		model.User
-		CurrentPassword string `json:"currentPassword"`
-		NewPassword     string `json:"newPassword"`
+		Name            string  `json:"name"`
+		Email           *string `json:"email"`
+		CurrentPassword string  `json:"currentPassword"`
+		NewPassword     string  `json:"newPassword"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -103,7 +109,17 @@ func (uc *userController) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	u := req.User
+	u := model.User{ID: id, Name: currentUser.Name, Email: currentUser.Email}
+	if req.Name != "" {
+		u.Name = req.Name
+	}
+	if req.Email != nil {
+		u.Email = repos.NormalizeEmail(*req.Email)
+		if !validEmail(u.Email) {
+			http.Error(w, "Invalid email", http.StatusBadRequest)
+			return
+		}
+	}
 
 	// If a password change is requested, verify current password first
 	if req.CurrentPassword != "" || req.NewPassword != "" {
@@ -112,14 +128,14 @@ func (uc *userController) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		if len(req.NewPassword) < 12 {
-			http.Error(w, "Password must be at least 12 characters", http.StatusBadRequest)
-			return
-		}
-
 		valid, err := uc.cryptoService.VerifyPassword(req.CurrentPassword, currentUser.PasswordHash)
 		if err != nil || !valid {
 			http.Error(w, "Current password is incorrect", http.StatusBadRequest)
+			return
+		}
+
+		if err := validateNewPassword(req.NewPassword); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 
@@ -131,21 +147,14 @@ func (uc *userController) Update(w http.ResponseWriter, r *http.Request) {
 		}
 
 		u.PasswordHash = newHash
-	} else {
-		// Preserve existing password hash when not changing password
-		u.PasswordHash = currentUser.PasswordHash
-	}
-
-	// Preserve name and email from current user if not provided
-	if u.Name == "" {
-		u.Name = currentUser.Name
-	}
-	if u.Email == "" {
-		u.Email = currentUser.Email
 	}
 
 	// Update user in db
 	if err := uc.users.Update(id, &u); err != nil {
+		if errors.Is(err, repos.ErrEmailTaken) {
+			http.Error(w, "Email already registered", http.StatusConflict)
+			return
+		}
 		log.Printf("failed to update user with id %d: %v", id, err)
 		http.Error(w, "Unable to update user", http.StatusInternalServerError)
 		return
@@ -155,7 +164,6 @@ func (uc *userController) Update(w http.ResponseWriter, r *http.Request) {
 	if err := uc.users.LoadRelations(&u); err != nil {
 		log.Printf("failed to load relations for user %d: %v", id, err)
 	}
-	u.ID = id
 
 	// Respond with JSON encoded user
 	json.NewEncoder(w).Encode(u.ToDTO())
@@ -189,6 +197,15 @@ func (uc *userController) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Respond with status no content
+	clearAuthCookies(w, uc.secureCookies)
+	if err := uc.contentBlocker.Reload(); err != nil {
+		if errors.Is(err, services.ErrDNSReloadPending) {
+			writeDNSPending(w, err, nil)
+		} else {
+			log.Printf("account deleted but DNS refresh unavailable: %v", err)
+			http.Error(w, "Account deleted but DNS refresh unavailable", http.StatusServiceUnavailable)
+		}
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -33,8 +33,7 @@ type StatsCache interface {
 	GetBlockedCounts(deviceHash string, timeRange string) []model.StatCount
 	GetUserCounts(deviceHashes []string, timeRange string) []model.StatCount
 	GetUserBlockedCounts(deviceHashes []string, timeRange string) []model.StatCount
-	GetUserSecondCounts(deviceHashes []string) map[int64]int
-	GetUserBlockedSecondCounts(deviceHashes []string) map[int64]int
+	GetUserQPS(deviceHashes []string, start, end time.Time, window time.Duration) (total, blocked []model.StatCount)
 	Start()
 	Cleanup()
 }
@@ -82,7 +81,7 @@ type statSeries struct {
 	minute  *bucketSeries
 	fiveMin *bucketSeries
 	hour    *bucketSeries
-	seconds map[string]map[int64]int // deviceHash -> unix-second -> count (24h)
+	seconds map[int64]map[string]map[int64]int // minute -> device -> unix second (24h)
 }
 
 func newStatSeries() *statSeries {
@@ -90,7 +89,7 @@ func newStatSeries() *statSeries {
 		minute:  newBucketSeries(time.Minute, 24*time.Hour),
 		fiveMin: newBucketSeries(5*time.Minute, 7*24*time.Hour),
 		hour:    newBucketSeries(time.Hour, 30*24*time.Hour),
-		seconds: make(map[string]map[int64]int),
+		seconds: make(map[int64]map[string]map[int64]int),
 	}
 }
 
@@ -100,12 +99,19 @@ func (s *statSeries) add(deviceHash string, t time.Time, count int) {
 	s.fiveMin.add(deviceHash, t, count)
 	s.hour.add(deviceHash, t, count)
 
-	device := s.seconds[deviceHash]
+	sec := t.Unix()
+	minute := sec / 60
+	devices := s.seconds[minute]
+	if devices == nil {
+		devices = make(map[string]map[int64]int)
+		s.seconds[minute] = devices
+	}
+	device := devices[deviceHash]
 	if device == nil {
 		device = make(map[int64]int)
-		s.seconds[deviceHash] = device
+		devices[deviceHash] = device
 	}
-	device[t.Unix()] += count
+	device[sec] += count
 }
 
 // bucketsFor returns the resolution backing the given time range, or nil.
@@ -129,14 +135,25 @@ func (s *statSeries) cleanup(now time.Time) {
 
 	// Per-second samples are kept for 24 hours.
 	cutoff := now.Add(-24 * time.Hour).Unix()
-	for deviceHash, counts := range s.seconds {
-		for sec := range counts {
-			if sec < cutoff {
-				delete(counts, sec)
-			}
+	for minute, devices := range s.seconds {
+		if minute < cutoff/60 {
+			delete(s.seconds, minute)
+			continue
 		}
-		if len(counts) == 0 {
-			delete(s.seconds, deviceHash)
+		if minute == cutoff/60 {
+			for hash, counts := range devices {
+				for sec := range counts {
+					if sec < cutoff {
+						delete(counts, sec)
+					}
+				}
+				if len(counts) == 0 {
+					delete(devices, hash)
+				}
+			}
+			if len(devices) == 0 {
+				delete(s.seconds, minute)
+			}
 		}
 	}
 }
@@ -303,90 +320,44 @@ func (sc *statsCache) Cleanup() {
 	sc.blocked.cleanup(now)
 }
 
-// GetUserSecondCounts aggregates per-second query counts (QPS samples) across
-// the given devices, keyed by unix second.
-func (sc *statsCache) GetUserSecondCounts(deviceHashes []string) map[int64]int {
+// GetUserQPS returns the earliest peak second per window, or zero at the window
+// start. Sum across devices one minute at a time, so a read allocates only the
+// output windows, not another copy of every active second in the cache.
+func (sc *statsCache) GetUserQPS(hashes []string, start, end time.Time, window time.Duration) ([]model.StatCount, []model.StatCount) {
 	sc.mu.RLock()
 	defer sc.mu.RUnlock()
-
-	return aggregateSeconds(sc.total.seconds, deviceHashes)
+	return sc.total.windowPeaks(hashes, start, end, window), sc.blocked.windowPeaks(hashes, start, end, window)
 }
 
-// GetUserBlockedSecondCounts aggregates per-second blocked query counts across
-// the given devices, keyed by unix second.
-func (sc *statsCache) GetUserBlockedSecondCounts(deviceHashes []string) map[int64]int {
-	sc.mu.RLock()
-	defer sc.mu.RUnlock()
-
-	return aggregateSeconds(sc.blocked.seconds, deviceHashes)
-}
-
-func aggregateSeconds(secondMap map[string]map[int64]int, deviceHashes []string) map[int64]int {
-	aggregated := make(map[int64]int)
-	for _, deviceHash := range deviceHashes {
-		for sec, count := range secondMap[deviceHash] {
-			aggregated[sec] += count
-		}
+func (s *statSeries) windowPeaks(hashes []string, start, end time.Time, window time.Duration) []model.StatCount {
+	peaks := make([]model.StatCount, end.Sub(start)/window)
+	for i := range peaks {
+		peaks[i].Timestamp = start.Add(time.Duration(i) * window)
 	}
-	return aggregated
-}
-
-// qpsWindow returns the tumbling window length for the QPS series of a range:
-// 5 minutes for 24h, 30 for 7d, 120 for 30d.
-func qpsWindow(timeRange string) (time.Duration, bool) {
-	switch timeRange {
-	case Range24h:
-		return 5 * time.Minute, true
-	case Range7d:
-		return 30 * time.Minute, true
-	case Range30d:
-		return 120 * time.Minute, true
-	default:
-		return 0, false
-	}
-}
-
-// WindowQPSMaxima reduces per-second query counts to one point per tumbling
-// window over the given range: the window's highest QPS sample, plotted at
-// the timestamp of the second where the peak occurred. The earliest second
-// wins ties; windows without queries yield zero at the window start.
-func WindowQPSMaxima(seconds map[int64]int, timeRange string) []model.StatCount {
-	config, ok := getTimeRangeConfig(timeRange)
-	if !ok {
-		return []model.StatCount{}
-	}
-	window, ok := qpsWindow(timeRange)
-	if !ok {
-		return []model.StatCount{}
-	}
-	windowSec := int64(window / time.Second)
-	spanSec := int64(config.span / time.Second)
-	end := timeNow().Unix()/windowSec*windowSec + windowSec
-	start := end - spanSec
-
-	type peak struct {
-		sec   int64
-		count int
-	}
-	peaks := make(map[int64]peak)
-	for sec, count := range seconds {
-		if sec < start || sec >= end {
+	for minute, devices := range s.seconds {
+		sec := minute * 60
+		if sec < start.Unix() || sec >= end.Unix() {
 			continue
 		}
-		w := sec / windowSec * windowSec
-		p, ok := peaks[w]
-		if !ok || count > p.count || (count == p.count && sec < p.sec) {
-			peaks[w] = peak{sec: sec, count: count}
+		var sums [60]int
+		active := false
+		for _, hash := range hashes {
+			for ts, count := range devices[hash] {
+				sums[ts-sec] += count
+				active = true
+			}
+		}
+		if !active {
+			continue
+		}
+		p := &peaks[(sec-start.Unix())/int64(window/time.Second)]
+		for offset, count := range sums {
+			ts := sec + int64(offset)
+			if count > p.Count || count == p.Count && ts < p.Timestamp.Unix() {
+				p.Count = count
+				p.Timestamp = time.Unix(ts, 0).UTC()
+			}
 		}
 	}
-
-	result := make([]model.StatCount, 0, (end-start)/windowSec)
-	for w := start; w < end; w += windowSec {
-		if p, ok := peaks[w]; ok {
-			result = append(result, model.StatCount{Timestamp: time.Unix(p.sec, 0).UTC(), Count: p.count})
-		} else {
-			result = append(result, model.StatCount{Timestamp: time.Unix(w, 0).UTC(), Count: 0})
-		}
-	}
-	return result
+	return peaks
 }

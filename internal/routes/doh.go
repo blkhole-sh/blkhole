@@ -12,7 +12,6 @@ func InitDoH(
 	r *chi.Mux,
 	dohController controllers.DoHController,
 	domain string,
-	devMode string,
 ) {
 	// Route specifically for /dns-query, handling both GET and POST requests
 	r.Route("/dns-query", func(r chi.Router) {

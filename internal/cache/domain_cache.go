@@ -12,16 +12,16 @@ import (
 
 // DomainCache provides fast domain-to-rule lookups using a radix tree
 type DomainCache interface {
-	Load(domains []*model.Domain, rules []*model.Rule)
-	LoadDomains(domains []*model.Domain)
-	LoadRules(rules []*model.Rule)
-	LookupDomainID(domain string) (int, bool)
-	GetRules(domainID int) []int
+	Load(domains []*model.Domain, rules []*model.Rule, normalize func(string) (string, bool))
+	IsBlocked(domain string, active func(ruleID int) bool) bool
 }
 
+// The database enforces UNIQUE(domain_id, allowed); zero denotes no such rule.
+type domainRules struct{ allowID, blockID int }
+
 type domainSnapshot struct {
-	domainTree   *radix.Tree   // Reversed domain → domain ID
-	domainToRule map[int][]int // Domain ID → Rule IDs
+	domainTree   *radix.Tree         // Reversed domain → ID, or []int for colliding legacy rows
+	domainToRule map[int]domainRules // Domain ID → allow and block rule IDs
 }
 
 // domainCache implements the DomainCache interface
@@ -40,23 +40,43 @@ func NewDomainCache() DomainCache {
 func newDomainSnapshot() *domainSnapshot {
 	return &domainSnapshot{
 		domainTree:   radix.New(),
-		domainToRule: make(map[int][]int),
+		domainToRule: make(map[int]domainRules),
 	}
 }
 
-func buildDomainTree(domains []*model.Domain) *radix.Tree {
+// Keep the ordinary one-ID entry inline. Only legacy aliases need a shared slice.
+func domainIDs(entry any) []int {
+	if ids, ok := entry.([]int); ok {
+		return ids
+	}
+	return []int{entry.(int)}
+}
+
+func buildDomainTree(domains []*model.Domain, normalize func(string) (string, bool)) *radix.Tree {
 	tree := radix.New()
 	for _, d := range domains {
-		reversedDomain := reverseDomain(d.Name)
-		tree.Insert(reversedDomain, d.ID)
+		name, ok := normalize(d.Name)
+		if !ok {
+			continue
+		}
+		key := reverseDomain(name)
+		if previous, exists := tree.Insert(key, d.ID); exists {
+			tree.Insert(key, append(domainIDs(previous), d.ID))
+		}
 	}
 	return tree
 }
 
-func buildDomainRules(rules []*model.Rule) map[int][]int {
-	domainToRule := make(map[int][]int)
+func buildDomainRules(rules []*model.Rule) map[int]domainRules {
+	domainToRule := make(map[int]domainRules)
 	for _, r := range rules {
-		domainToRule[r.DomainID] = append(domainToRule[r.DomainID], r.ID)
+		ids := domainToRule[r.DomainID]
+		if r.Allowed {
+			ids.allowID = r.ID
+		} else {
+			ids.blockID = r.ID
+		}
+		domainToRule[r.DomainID] = ids
 	}
 	return domainToRule
 }
@@ -83,62 +103,39 @@ func reverseDomain(domain string) string {
 }
 
 // Load publishes a complete domain cache snapshot.
-func (dc *domainCache) Load(domains []*model.Domain, rules []*model.Rule) {
+func (dc *domainCache) Load(domains []*model.Domain, rules []*model.Rule, normalize func(string) (string, bool)) {
 	dc.writeMu.Lock()
 	defer dc.writeMu.Unlock()
 
 	dc.snapshot.Store(&domainSnapshot{
-		domainTree:   buildDomainTree(domains),
+		domainTree:   buildDomainTree(domains, normalize),
 		domainToRule: buildDomainRules(rules),
 	})
 }
 
-// LoadDomains populates the radix tree with domain data
-func (dc *domainCache) LoadDomains(domains []*model.Domain) {
-	dc.writeMu.Lock()
-	defer dc.writeMu.Unlock()
-
-	current := dc.current()
-	dc.snapshot.Store(&domainSnapshot{
-		domainTree:   buildDomainTree(domains),
-		domainToRule: current.domainToRule,
-	})
-}
-
-// LoadRules populates the domain-to-rule mapping
-func (dc *domainCache) LoadRules(rules []*model.Rule) {
-	dc.writeMu.Lock()
-	defer dc.writeMu.Unlock()
-
-	current := dc.current()
-	dc.snapshot.Store(&domainSnapshot{
-		domainTree:   current.domainTree,
-		domainToRule: buildDomainRules(rules),
-	})
-}
-
-// LookupDomainID finds the most specific domain ID for a given domain
-func (dc *domainCache) LookupDomainID(domain string) (int, bool) {
+// IsBlocked walks most specific first. Check every ID at a level for active
+// exceptions before accepting any block at that level; never match bare TLDs.
+func (dc *domainCache) IsBlocked(domain string, active func(ruleID int) bool) bool {
 	snapshot := dc.current()
-
-	// Reverse domain for radix tree lookup
-	reversedDomain := reverseDomain(domain)
-	parts := strings.Split(reversedDomain, ".")
-
-	// Check from full domain to parent domains
-	for i := len(parts); i > 0; i-- {
-		checkDomain := strings.Join(parts[:i], ".")
-		if val, ok := snapshot.domainTree.Get(checkDomain); ok {
-			if id, ok := val.(int); ok {
-				return id, true
+	name := reverseDomain(domain)
+	for {
+		dot := strings.LastIndexByte(name, '.')
+		if dot < 0 {
+			return false
+		}
+		if entry, ok := snapshot.domainTree.Get(name); ok {
+			blocked := false
+			for _, id := range domainIDs(entry) {
+				rules := snapshot.domainToRule[id]
+				if rules.allowID != 0 && active(rules.allowID) {
+					return false
+				}
+				blocked = blocked || (rules.blockID != 0 && active(rules.blockID))
+			}
+			if blocked {
+				return true
 			}
 		}
+		name = name[:dot]
 	}
-
-	return 0, false
-}
-
-// GetRules returns all rule IDs for a given domain ID
-func (dc *domainCache) GetRules(domainID int) []int {
-	return append([]int(nil), dc.current().domainToRule[domainID]...)
 }

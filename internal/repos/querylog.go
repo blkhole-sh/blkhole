@@ -13,13 +13,14 @@ import (
 
 // QueryLogRepo defines the interface for query log repository operations
 type QueryLogRepo interface {
-	Insert(deviceHash, domain string, blocked bool) error
+	InsertBatch(entries []model.QueryLog) error
 	FindByUser(userID int, limit int) ([]*model.QueryLog, error)
 	FindFilteredByUser(userID int, filter QueryLogFilter) ([]*model.QueryLogDTO, int, error)
 	DeleteOlderThan(days int) error
 	GetDomainStats(deviceHashes []string, from, to time.Time, blockedOnly bool, limit int) ([]model.DomainStat, error)
 	GetHourlyActivity(deviceHashes []string, from, to time.Time) (map[string][]int, error)
 	GetLastQueries(deviceHashes []string) (map[string]time.Time, error)
+	GetQPSPeaks(deviceHashes []string, from, to time.Time, window time.Duration) (total, blocked []model.StatCount, err error)
 	// GetAggregatedStats returns total and blocked counts per time bucket for the
 	// given devices. Buckets are aligned to stepSeconds boundaries (Unix epoch).
 	GetAggregatedStats(deviceHashes []string, from, to time.Time, stepSeconds int64) (total map[time.Time]int, blocked map[time.Time]int, err error)
@@ -44,16 +45,28 @@ func NewQueryLogRepo(db *sql.DB) QueryLogRepo {
 	return &queryLogRepo{db: db, ctx: context.Background()}
 }
 
-func (r *queryLogRepo) Insert(deviceHash, domain string, blocked bool) error {
-	blockedInt := 0
-	if blocked {
-		blockedInt = 1
+func (r *queryLogRepo) InsertBatch(entries []model.QueryLog) error {
+	if len(entries) == 0 {
+		return nil
 	}
-	_, err := r.db.ExecContext(r.ctx,
-		"INSERT INTO query_log (device_hash, domain, blocked, timestamp) VALUES (?, ?, ?, ?)",
-		deviceHash, domain, blockedInt, time.Now().Unix(),
-	)
-	return err
+	tx, err := r.db.BeginTx(r.ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// A device can be deleted between enqueue and flush. Skip only its entries.
+	stmt, err := tx.PrepareContext(r.ctx, `INSERT INTO query_log (device_hash,domain,blocked,timestamp)
+        SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM device WHERE hash=?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, e := range entries {
+		if _, err := stmt.ExecContext(r.ctx, e.DeviceHash, e.Domain, e.Blocked, e.Timestamp, e.DeviceHash); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (r *queryLogRepo) FindByUser(userID int, limit int) ([]*model.QueryLog, error) {
@@ -257,4 +270,44 @@ func (r *queryLogRepo) GetAggregatedStats(deviceHashes []string, from, to time.T
 		blockedMap[t] = blocked
 	}
 	return totalMap, blockedMap, rows.Err()
+}
+
+// GetQPSPeaks returns at most one positive peak per stream and window. Total
+// and blocked can peak at different seconds; ties go to the earliest second.
+func (r *queryLogRepo) GetQPSPeaks(hashes []string, from, to time.Time, window time.Duration) (total, blocked []model.StatCount, err error) {
+	if len(hashes) == 0 {
+		return nil, nil, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(hashes)), ",")
+	query := `WITH seconds AS (
+        SELECT timestamp, timestamp / ? AS win, COUNT(*) AS n, SUM(blocked) AS b
+        FROM query_log WHERE device_hash IN (` + placeholders + `) AND timestamp >= ? AND timestamp < ?
+        GROUP BY timestamp
+    ), peaks AS (
+        SELECT *, MAX(n) OVER w AS max_n, MAX(b) OVER w AS max_b FROM seconds
+        WINDOW w AS (PARTITION BY win)
+    ) SELECT MIN(timestamp) FILTER (WHERE n = max_n), MAX(n),
+             MIN(timestamp) FILTER (WHERE b = max_b), MAX(b) FROM peaks GROUP BY win ORDER BY win`
+	args := []any{int64(window / time.Second)}
+	for _, hash := range hashes {
+		args = append(args, hash)
+	}
+	args = append(args, from.Unix(), to.Unix())
+	rows, err := r.db.QueryContext(r.ctx, query, args...)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ts, bs int64
+		var n, b int
+		if err := rows.Scan(&ts, &n, &bs, &b); err != nil {
+			return nil, nil, err
+		}
+		total = append(total, model.StatCount{Timestamp: time.Unix(ts, 0).UTC(), Count: n})
+		if b > 0 {
+			blocked = append(blocked, model.StatCount{Timestamp: time.Unix(bs, 0).UTC(), Count: b})
+		}
+	}
+	return total, blocked, rows.Err()
 }
