@@ -96,7 +96,7 @@ export default function ExportQueriesModal(props: Props) {
 						onChange={(event) =>
 							setRange(event.currentTarget.value as ExportRange)
 						}
-						class="w-full py-2 text-sm font-medium tracking-wider outline-none bg-transparent cursor-pointer"
+						class="w-full py-2 text-base sm:text-sm font-medium tracking-wider outline-none bg-transparent cursor-pointer"
 					>
 						<option value="1h">1 HOUR</option>
 						<option value="24h">24 HOURS</option>

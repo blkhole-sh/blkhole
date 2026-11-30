@@ -75,20 +75,20 @@ export default function ScheduleTile(props: Props) {
 	return (
 		<div
 			id={`schedule-${props.schedule.id}`}
-			class="py-5 flex flex-row items-center gap-6"
+			class="py-5 grid grid-cols-[auto_minmax(0,1fr)] items-center gap-3 xl:flex xl:gap-6"
 			classList={{ "opacity-50": !active(), "pt-0": props.first }}
 		>
 			<Switch checked={active()} onChange={handleToggleActive} />
-			<p class="w-28 flex-shrink-0 font-medium tracking-wider truncate">
+			<p class="min-w-0 wrap-anywhere font-medium tracking-wider xl:w-28 xl:shrink-0 xl:truncate">
 				{props.schedule.name}
 			</p>
-			<div class="flex flex-row items-center gap-8 flex-shrink-0">
-				<p class="w-24 flex-shrink-0 text-sm text-zinc-500 whitespace-nowrap">
+			<div class="col-span-full flex flex-wrap items-center gap-x-6 gap-y-2 xl:shrink-0 xl:gap-8">
+				<p class="text-sm text-zinc-500 whitespace-nowrap xl:min-w-24">
 					{isAllDay(props.schedule.startTime, props.schedule.endTime)
 						? "All Day"
 						: `${formatTime(props.schedule.startTime)} – ${formatTime(props.schedule.endTime)}`}
 				</p>
-				<div class="w-36 flex-shrink-0 flex flex-row gap-1.5 text-sm tracking-wider text-zinc-300">
+				<div class="flex gap-1.5 text-sm tracking-wider text-zinc-300 xl:w-36">
 					<For each={days}>
 						{({ label, key }) => (
 							<span
@@ -101,7 +101,7 @@ export default function ScheduleTile(props: Props) {
 					</For>
 				</div>
 			</div>
-			<div class="ml-8 flex-1 min-w-0 flex flex-row flex-wrap justify-start gap-2">
+			<div class="col-span-full min-w-0 flex flex-wrap gap-2 wrap-anywhere xl:ml-8 xl:flex-1">
 				<Index each={props.schedule.deviceNames}>
 					{(name, i) => (
 						<Tag
@@ -133,7 +133,7 @@ export default function ScheduleTile(props: Props) {
 					<p class="text-zinc-500">—</p>
 				</Show>
 			</div>
-			<div class="w-36 flex-shrink-0 flex flex-row justify-end gap-6">
+			<div class="col-span-full flex flex-wrap gap-6 xl:w-36 xl:shrink-0 xl:justify-end">
 				<ActionButton onclick={() => props.onEdit(props.schedule)}>
 					EDIT
 				</ActionButton>

@@ -222,9 +222,8 @@ export default function ScheduleModal(props: Props) {
 							}}
 							error={daysError()}
 						/>
-						<div class="flex flex-row gap-8">
+						<div class="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-8">
 							<TimeInput
-								class="flex-1"
 								label="TIME START"
 								validate={scheduleTime}
 								showError={step1Submitted()}
@@ -232,7 +231,6 @@ export default function ScheduleModal(props: Props) {
 								onInput={(e) => setStartTime(e.currentTarget.value)}
 							/>
 							<TimeInput
-								class="flex-1"
 								label="TIME END"
 								validate={scheduleTime}
 								showError={step1Submitted()}

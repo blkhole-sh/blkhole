@@ -17,11 +17,11 @@ export default function ListTile(props: Props) {
 	return (
 		<div
 			id={`list-${props.list.id}`}
-			class="py-5 flex flex-row items-center gap-8"
+			class="py-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-4 xl:gap-8"
 			classList={{ "pt-0": props.first }}
 		>
-			<div class="flex-1 min-w-0 flex flex-col gap-1">
-				<p class="min-h-6.5 font-medium tracking-wider truncate">
+			<div class="min-w-0 flex flex-col gap-1 wrap-anywhere sm:flex-1">
+				<p class="min-h-6.5 font-medium tracking-wider xl:truncate">
 					{props.list.name}
 				</p>
 				<Show when={props.list.isDefault}>
@@ -33,14 +33,14 @@ export default function ListTile(props: Props) {
 			<p
 				class="flex-shrink-0 text-sm text-zinc-500"
 				classList={{
-					"w-36": !props.list.isDefault,
-					"ml-auto": props.list.isDefault,
+					"xl:w-36": !props.list.isDefault,
+					"sm:ml-auto": props.list.isDefault,
 				}}
 			>
 				{props.list.rules.toLocaleString()} rules
 			</p>
 			<Show when={!props.list.isDefault}>
-				<div class="w-36 flex-shrink-0 flex flex-row justify-end gap-6">
+				<div class="flex shrink-0 flex-wrap gap-6 sm:justify-end xl:w-36">
 					<ActionButton onclick={() => props.onEdit(props.list)}>
 						EDIT
 					</ActionButton>

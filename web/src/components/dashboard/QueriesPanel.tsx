@@ -88,8 +88,8 @@ export default function QueriesPanel(props: Props) {
 
 	return (
 		<div class="pt-8 h-full flex flex-col">
-			<div class="flex flex-row items-center pb-4">
-				<p class="font-medium text-zinc-700 text-sm tracking-wider flex-1">
+			<div class="flex flex-wrap items-center gap-x-4 gap-y-2 pb-4">
+				<p class="font-medium text-zinc-700 text-sm tracking-wider flex-auto">
 					QUERIES PER SECOND
 				</p>
 				<Show when={hasData()}>
@@ -124,7 +124,7 @@ export default function QueriesPanel(props: Props) {
 					</div>
 				</Show>
 			</div>
-			<div class="flex-1">
+			<div class="min-h-0 min-w-0 flex-1">
 				<Show
 					when={hasData()}
 					fallback={

@@ -141,15 +141,15 @@ export default function Dashboard() {
 			: `Your DNS universe, observed on ${formatDate()}.`;
 
 	return (
-		<div class="h-screen flex flex-col overflow-hidden">
+		<div class="min-w-0 flex flex-col lg:h-dvh lg:overflow-hidden">
 			<PageShell
 				title="Dashboard"
 				description={description()}
 				contentClass="p-0"
 				actions={
-					<div class="flex flex-shrink-0 flex-row items-center gap-8">
-						<div class="relative flex flex-shrink-0 items-center gap-1 text-sm font-medium tracking-wider text-zinc-700 hover:text-black">
-							<span aria-hidden="true" class="whitespace-nowrap">
+					<div class="min-w-0 max-w-full flex items-center gap-4 xl:gap-8">
+						<div class="relative min-w-0 max-w-48 flex items-center gap-1 text-sm font-medium tracking-wider text-zinc-700 hover:text-black">
+							<span aria-hidden="true" class="truncate">
 								{deviceId()
 									? devices
 											.data()
@@ -200,7 +200,10 @@ export default function Dashboard() {
 				}
 			>
 				<Show when={panels.some((panel) => panel.failed())}>
-					<p role="alert" class="px-12 py-3 text-sm text-red-700">
+					<p
+						role="alert"
+						class="px-4 sm:px-6 xl:px-12 py-3 text-sm text-red-700"
+					>
 						Some dashboard data could not be loaded.{" "}
 						<button
 							type="button"
@@ -213,12 +216,12 @@ export default function Dashboard() {
 						</button>
 					</p>
 				</Show>
-				<div class="flex flex-1 flex-row items-stretch min-h-0 overflow-hidden">
-					<div class="p-12 min-h-0 flex flex-col flex-1 min-w-0 overflow-y-auto">
+				<div class="flex flex-col lg:flex-1 lg:flex-row lg:min-h-0">
+					<div class="p-4 sm:p-6 xl:p-12 min-w-0 flex flex-col lg:flex-1 lg:overflow-y-auto">
 						<div class="pb-8 border-b border-zinc-200">
 							<StatsPanel stats={stats.data()} />
 						</div>
-						<div class="h-96 flex-shrink-0">
+						<div class="h-72 sm:h-96 flex-shrink-0">
 							<QueriesPanel
 								stats={stats.data()}
 								range={range()}
@@ -245,7 +248,7 @@ export default function Dashboard() {
 							onExport={() => setExportOpen(true)}
 						/>
 					</div>
-					<div class="py-12 pr-12 flex flex-shrink-0">
+					<div class="px-4 pb-4 sm:px-6 sm:pb-6 lg:p-0 lg:py-6 lg:pr-6 xl:py-12 xl:pr-12 lg:flex lg:flex-shrink-0 lg:overflow-y-auto">
 						<DashboardSidebar
 							devices={devices.data()}
 							activity={stats.data()?.activity}

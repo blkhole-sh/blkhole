@@ -11,7 +11,7 @@ interface Props {
 export default function CheckboxInput(props: Props) {
 	return (
 		<label class="flex flex-row items-center justify-between gap-4 py-3 cursor-pointer">
-			<div class="flex flex-row items-center gap-3">
+			<div class="min-w-0 flex items-center gap-3">
 				{props.icon && <div class="text-zinc-400 shrink-0">{props.icon}</div>}
 				<div class="flex flex-col">
 					<span class="font-medium text-black text-zinc-700 text-sm tracking-wider">

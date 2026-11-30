@@ -22,7 +22,10 @@ export default function PageShell(props: Props) {
 				actions={props.actions}
 			/>
 			<div
-				class={cx("min-h-0 flex flex-col flex-1", props.contentClass ?? "p-12")}
+				class={cx(
+					"min-h-0 flex flex-col flex-1",
+					props.contentClass ?? "p-4 sm:p-6 lg:p-12",
+				)}
 			>
 				{props.children}
 			</div>
