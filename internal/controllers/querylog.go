@@ -111,6 +111,7 @@ func (c *queryLogController) ExportLogs(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "Invalid query log filter", http.StatusBadRequest)
 		return
 	}
+	filter.SkipTotal = true
 	logs, _, err := c.queryLogs.FindFilteredByUser(userID, filter)
 	if err != nil {
 		log.Printf("failed to fetch query logs for user %d: %v", userID, err)
