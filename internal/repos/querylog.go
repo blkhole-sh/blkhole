@@ -34,6 +34,7 @@ type QueryLogFilter struct {
 	To        time.Time
 	Limit     int
 	Offset    int
+	SkipTotal bool // Return rows only; the reported total is zero.
 }
 
 type queryLogRepo struct {
@@ -108,8 +109,10 @@ func (r *queryLogRepo) FindFilteredByUser(userID int, filter QueryLogFilter) ([]
 
 	clause := strings.Join(where, " AND ")
 	var total int
-	if err := r.db.QueryRowContext(r.ctx, `SELECT COUNT(*) FROM query_log ql JOIN device d ON d.hash = ql.device_hash WHERE `+clause, args...).Scan(&total); err != nil {
-		return nil, 0, err
+	if !filter.SkipTotal {
+		if err := r.db.QueryRowContext(r.ctx, `SELECT COUNT(*) FROM query_log ql JOIN device d ON d.hash = ql.device_hash WHERE `+clause, args...).Scan(&total); err != nil {
+			return nil, 0, err
+		}
 	}
 
 	limit := filter.Limit
