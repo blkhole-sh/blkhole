@@ -279,17 +279,8 @@ func revisionFromModuleVersion(version string) string {
 	return matches[1]
 }
 
-func initTLS(domain string) *tls.Config {
-	// Only initialize TLS for production mode (when domain is set and not localhost)
-	if domain == "" || domain == "localhost" {
-		return nil
-	}
-
-	certDir := configPath("certs")
-	log.Printf("TLS: using certificate cache directory: %s", certDir)
-	log.Printf("TLS: allowing root domain and single-level subdomains for: %s", domain)
-
-	hostPolicy := func(ctx context.Context, host string) error {
+func instanceHostPolicy(domain string) autocert.HostPolicy {
+	return func(_ context.Context, host string) error {
 		if host == domain {
 			return nil
 		}
@@ -302,11 +293,22 @@ func initTLS(domain string) *tls.Config {
 		}
 		return fmt.Errorf("host %q not authorized for TLS certificate", host)
 	}
+}
+
+func initTLS(domain string) *tls.Config {
+	// Only initialize TLS for production mode (when domain is set and not localhost)
+	if domain == "" || domain == "localhost" {
+		return nil
+	}
+
+	certDir := configPath("certs")
+	log.Printf("TLS: using certificate cache directory: %s", certDir)
+	log.Printf("TLS: allowing root domain and single-level subdomains for: %s", domain)
 
 	m := &autocert.Manager{
 		Cache:      autocert.DirCache(certDir),
 		Prompt:     autocert.AcceptTOS,
-		HostPolicy: hostPolicy,
+		HostPolicy: instanceHostPolicy(domain),
 	}
 
 	// Start ACME HTTP Challenge server on :80 for Let's Encrypt certificate verification
