@@ -1,0 +1,112 @@
+import { expect, test } from "@playwright/test";
+
+const domain = "encrypted-resolver.self-hosted-infrastructure.example.test";
+const platforms = ["Windows", "Linux", "Android", "iOS", "macOS"] as const;
+const devices = platforms.map((os, index) => {
+	const hash = `d72eae8${index}`;
+	return {
+		id: index + 1,
+		os,
+		hash,
+		name: `${os} device`,
+		userId: 1,
+		setupHostname: `${hash}.${domain}`,
+		scheduleIds: [],
+		scheduleNames: [],
+	};
+});
+test.use({ viewport: { width: 375, height: 667 } });
+
+for (const device of devices) {
+	test(`${device.os} setup uses the configured resolver and fits on mobile`, async ({
+		page,
+	}) => {
+		await page.route("**/api/**", (route) => {
+			const path = new URL(route.request().url()).pathname;
+			if (path === "/api/auth/refresh")
+				return route.fulfill({
+					json: {
+						user: { id: 1, email: "admin@example.test", timezone: "UTC" },
+					},
+				});
+			if (path === "/api/users/1/devices")
+				return route.fulfill({ json: devices });
+			if (path === `/api/devices/${device.id}/config`)
+				return route.fulfill({
+					contentType: "application/x-apple-aspen-config",
+					body: "profile",
+				});
+			return route.abort();
+		});
+		await page.goto("/devices");
+		await page
+			.locator(`#device-${device.id}`)
+			.getByRole("button", { name: "SETUP" })
+			.click();
+		const dialog = page.getByRole("dialog"),
+			host = device.setupHostname;
+		await expect(dialog).toContainText(host);
+		await expect(dialog).not.toContainText(
+			/blkhole\.sh|localhost|127\.0\.0\.1/,
+		);
+		switch (device.os) {
+			case "Windows":
+				await expect(dialog).toContainText(
+					`Resolve-DnsName -Name '${host}' -Type A -DnsOnly`,
+				);
+				await expect(dialog).toContainText(
+					"numeric IPAddress from an A record",
+				);
+				await expect(dialog).toContainText(
+					"numeric address into Preferred DNS",
+				);
+				await expect(dialog).toContainText("IPv6");
+				await expect(dialog).toContainText("-Type AAAA");
+				await expect(dialog).toContainText("On (manual template)");
+				await expect(dialog).toContainText(`https://${host}/dns-query`);
+				await expect(dialog).toContainText(
+					/Fallback to plaintext to Off.*Save/,
+				);
+				await expect(dialog).not.toContainText(
+					/automatic template|\b(?:\d{1,3}\.){3}\d{1,3}\b/i,
+				);
+				break;
+			case "Linux":
+				await expect(dialog).toContainText(`host='${host}'`);
+				await expect(dialog).toContainText('getent ahosts "$host"');
+				await expect(dialog).toContainText('"DNS=" $1 "#" host');
+				await expect(dialog).not.toContainText(`DNS=${host}`);
+				await expect(dialog).toContainText("DNSOverTLS=yes");
+				await expect(dialog).toContainText(
+					"sudo systemctl restart systemd-resolved",
+				);
+				break;
+			case "Android":
+				await expect(dialog).toContainText("Private DNS provider hostname");
+				await expect(dialog.getByText(host, { exact: true })).toBeVisible();
+				break;
+			default: {
+				const download = page.waitForEvent("download");
+				await dialog
+					.getByRole("button", { name: "CONFIGURATION PROFILE" })
+					.click();
+				expect((await download).suggestedFilename()).toBe(
+					"blkhole.mobileconfig",
+				);
+			}
+		}
+		const overflowing = await dialog.evaluate((el) =>
+			[...el.querySelectorAll<HTMLElement>("form,ol,li,pre,code")]
+				.filter(
+					(node) =>
+						node.clientWidth > 0 && node.scrollWidth > node.clientWidth + 1,
+				)
+				.map((node) => node.tagName),
+		);
+		expect(overflowing).toEqual([]);
+		const lastStep = dialog.getByRole("listitem").last();
+		await lastStep.scrollIntoViewIfNeeded();
+		await expect(lastStep).toBeInViewport();
+		await expect(dialog.getByRole("button", { name: "DONE" })).toBeInViewport();
+	});
+}

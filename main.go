@@ -217,7 +217,7 @@ func initControllers(domain string) {
 	// Production mode serves over HTTPS, so auth cookies must be Secure
 	secureCookies := domain != "" && domain != "localhost"
 
-	deviceController = controllers.NewDeviceController(devices, contentBlocker, schedules, cryptoService, authService)
+	deviceController = controllers.NewDeviceController(domain, devices, contentBlocker, schedules, cryptoService, authService)
 	userController = controllers.NewUserController(users, contentBlocker, authService, cryptoService, secureCookies)
 	dohController = controllers.NewDoHController(resolver)
 	listController = controllers.NewListController(lists, listService, authService)

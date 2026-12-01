@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	"encoding/xml"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -57,11 +58,32 @@ func (m *mockAuthService) UserFromContext(ctx context.Context) (*model.User, err
 	return m.currentUser, nil
 }
 
+type plistElement struct {
+	XMLName  xml.Name
+	Text     string         `xml:",chardata"`
+	Children []plistElement `xml:",any"`
+}
+
+func (e plistElement) value(t *testing.T, key string) plistElement {
+	t.Helper()
+	if e.XMLName.Local != "dict" {
+		t.Fatalf("expected dict containing %q, got %s", key, e.XMLName.Local)
+	}
+	for i := 0; i+1 < len(e.Children); i += 2 {
+		if k := e.Children[i]; k.XMLName.Local == "key" && k.Text == key {
+			return e.Children[i+1]
+		}
+	}
+	t.Fatalf("missing plist key %q", key)
+	return plistElement{}
+}
+
 func TestGenerateConfig(t *testing.T) {
+	const deviceName = `Sam's "Phone" & <Work>`
 	// Setup
 	deviceRepo := &mockDeviceRepo{
 		devices: map[int]*model.Device{
-			1: {ID: 1, UserID: 100, Name: "User's Device", Hash: "hash1"},
+			1: {ID: 1, UserID: 100, Name: deviceName, Hash: "hash1"},
 			2: {ID: 2, UserID: 200, Name: "Other's Device", Hash: "hash2"},
 		},
 	}
@@ -120,7 +142,7 @@ func TestGenerateConfig(t *testing.T) {
 			}
 			controller := NewMobileConfigController("example.com", deviceRepo, authService)
 
-			req := httptest.NewRequest("GET", "/devices/"+tt.deviceID+"/config", nil)
+			req := httptest.NewRequest("GET", "https://alias.invalid/devices/"+tt.deviceID+"/config", nil)
 
 			// Setup chi context
 			rctx := chi.NewRouteContext()
@@ -143,24 +165,31 @@ func TestGenerateConfig(t *testing.T) {
 					t.Errorf("expected Content-Disposition attachment, got %s", w.Header().Get("Content-Disposition"))
 				}
 
-				// Verify response body contains expected values
-				body := w.Body.String()
-				expectedValues := []string{
-					"hash1",
-					"User's Device",
-					"https://hash1.example.com/dns-query",
-					"<!DOCTYPE plist PUBLIC",
+				if !strings.Contains(w.Body.String(), "<!DOCTYPE plist PUBLIC") {
+					t.Error("missing plist doctype")
 				}
-
-				for _, expected := range expectedValues {
-					if !strings.Contains(body, expected) {
-						t.Errorf("expected body to contain %q", expected)
-					}
+				var profile struct {
+					XMLName xml.Name     `xml:"plist"`
+					Dict    plistElement `xml:"dict"`
+				}
+				if err := xml.Unmarshal(w.Body.Bytes(), &profile); err != nil {
+					t.Fatalf("invalid profile XML: %v", err)
+				}
+				if display := profile.Dict.value(t, "PayloadDisplayName"); display.XMLName.Local != "string" || display.Text != "blkhole for "+deviceName {
+					t.Errorf("unexpected display name: %q", display.Text)
+				}
+				content := profile.Dict.value(t, "PayloadContent")
+				if content.XMLName.Local != "array" || len(content.Children) != 1 {
+					t.Fatalf("unexpected payload content: %+v", content)
+				}
+				settings := content.Children[0].value(t, "DNSSettings")
+				if url := settings.value(t, "ServerURL"); url.XMLName.Local != "string" || url.Text != "https://hash1.example.com/dns-query" {
+					t.Errorf("unexpected DNS ServerURL: %q", url.Text)
 				}
 
 				// Verify UUIDs are generated
 				uuidRegex := regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}`)
-				matches := uuidRegex.FindAllString(body, -1)
+				matches := uuidRegex.FindAllString(w.Body.String(), -1)
 				if len(matches) < 2 {
 					t.Errorf("expected at least 2 UUIDs in body, found %d", len(matches))
 				}

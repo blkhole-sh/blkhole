@@ -21,7 +21,11 @@ export default function AppleInstructions(props: Props) {
 	return (
 		<>
 			<Instructions.Title>
-				Download and install the configuration profile to enable blkhole.
+				Download and install this device’s profile to use encrypted DNS at{" "}
+				<span class="font-medium tracking-wide">
+					{props.device.setupHostname}
+				</span>
+				.
 			</Instructions.Title>
 			<button
 				type="button"
