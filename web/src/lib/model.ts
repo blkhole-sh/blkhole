@@ -14,7 +14,8 @@ export interface User {
 // Define Device interface - now uses DTO format with schedule IDs and names
 export interface Device {
 	id: number;
-	hash: string; // Keep hash for mobile config URLs
+	hash: string;
+	setupHostname: string;
 	name: string;
 	os: string;
 	userId: number;

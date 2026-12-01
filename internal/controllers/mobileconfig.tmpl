@@ -4,15 +4,15 @@
 <plist version="1.0">
 <dict>
     <key>PayloadDisplayName</key>
-    <string>blkhole for {{ .DeviceName }}</string>
+    <string>blkhole for {{ .DeviceName | xml }}</string>
     <key>PayloadDescription</key>
     <string>Adds encrypted DNS configuration to iOS 14 (or newer) based systems</string>
     <key>PayloadIdentifier</key>
-    <string>sh.blkhole.{{ .DeviceHash }}</string>
+    <string>sh.blkhole.{{ .DeviceHash | xml }}</string>
     <key>PayloadType</key>
     <string>Configuration</string>
     <key>PayloadUUID</key>
-    <string>{{ .UUID }}</string>
+    <string>{{ .UUID | xml }}</string>
     <key>PayloadVersion</key>
     <integer>1</integer>
     <key>PayloadScope</key>
@@ -23,9 +23,9 @@
             <key>PayloadType</key>
             <string>com.apple.dnsSettings.managed</string>
             <key>PayloadIdentifier</key>
-            <string>sh.blkhole.{{ .DeviceHash }}.settings</string>
+            <string>sh.blkhole.{{ .DeviceHash | xml }}.settings</string>
             <key>PayloadUUID</key>
-            <string>{{ .DNSUUID }}</string>
+            <string>{{ .DNSUUID | xml }}</string>
             <key>PayloadVersion</key>
             <integer>1</integer>
             <key>DNSSettings</key>
@@ -35,7 +35,7 @@
                 <key>ServerAddresses</key>
                 <array/>
                 <key>ServerURL</key>
-                <string>{{ .ServerURL }}</string>
+                <string>{{ .ServerURL | xml }}</string>
             </dict>
             <key>OnDemandRules</key>
             <array>

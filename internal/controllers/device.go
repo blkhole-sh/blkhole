@@ -25,6 +25,7 @@ type DeviceController interface {
 
 // deviceController implements the DeviceController interface
 type deviceController struct {
+	domain         string
 	contentBlocker services.ContentBlocker
 	devices        repos.DeviceRepo
 	schedules      repos.ScheduleRepo
@@ -33,8 +34,9 @@ type deviceController struct {
 }
 
 // NewDeviceController creates a new DeviceController instance
-func NewDeviceController(deviceRepo repos.DeviceRepo, contentBlocker services.ContentBlocker, scheduleRepo repos.ScheduleRepo, cryptoService services.CryptoService, authService services.AuthService) DeviceController {
+func NewDeviceController(domain string, deviceRepo repos.DeviceRepo, contentBlocker services.ContentBlocker, scheduleRepo repos.ScheduleRepo, cryptoService services.CryptoService, authService services.AuthService) DeviceController {
 	return &deviceController{
+		domain:         domain,
 		contentBlocker: contentBlocker,
 		devices:        deviceRepo,
 		schedules:      scheduleRepo,
@@ -106,7 +108,7 @@ func (dc *deviceController) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Respond with JSON encoded device DTO
-	json.NewEncoder(w).Encode(d.ToDTO())
+	json.NewEncoder(w).Encode(d.ToDTO(dc.domain))
 }
 
 func (dc *deviceController) FindByID(w http.ResponseWriter, r *http.Request) {
@@ -123,7 +125,7 @@ func (dc *deviceController) FindByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	json.NewEncoder(w).Encode(d.ToDTO())
+	json.NewEncoder(w).Encode(d.ToDTO(dc.domain))
 }
 
 func (dc *deviceController) FindByHash(w http.ResponseWriter, r *http.Request) {
@@ -137,7 +139,7 @@ func (dc *deviceController) FindByHash(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	json.NewEncoder(w).Encode(d.ToDTO())
+	json.NewEncoder(w).Encode(d.ToDTO(dc.domain))
 }
 
 func (dc *deviceController) FindByUser(w http.ResponseWriter, r *http.Request) {
@@ -170,7 +172,7 @@ func (dc *deviceController) FindByUser(w http.ResponseWriter, r *http.Request) {
 	// Convert to DTOs with schedule IDs and names
 	deviceDTOs := make([]model.DeviceDTO, len(d))
 	for i, device := range d {
-		deviceDTOs[i] = device.ToDTO()
+		deviceDTOs[i] = device.ToDTO(dc.domain)
 	}
 
 	// Respond with JSON encoded device DTOs
@@ -217,7 +219,7 @@ func (dc *deviceController) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Respond with JSON encoded device DTO
-	json.NewEncoder(w).Encode(updatedDevice.ToDTO())
+	json.NewEncoder(w).Encode(updatedDevice.ToDTO(dc.domain))
 }
 
 func (dc *deviceController) Delete(w http.ResponseWriter, r *http.Request) {

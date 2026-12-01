@@ -3,10 +3,12 @@ package controllers
 import (
 	"crypto/rand"
 	_ "embed"
+	"encoding/xml"
 	"fmt"
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 	"text/template"
 
 	"github.com/blkhole-sh/blkhole/internal/repos"
@@ -32,7 +34,13 @@ func generateUUID() (string, error) {
 		bytes[0:4], bytes[4:6], bytes[6:8], bytes[8:10], bytes[10:16]), nil
 }
 
-var mobileConfigTemplate = template.Must(template.New("mobileconfig").Parse(mobileConfigTemplateContent))
+func xmlText(value string) (string, error) {
+	var text strings.Builder
+	err := xml.EscapeText(&text, []byte(value))
+	return text.String(), err
+}
+
+var mobileConfigTemplate = template.Must(template.New("mobileconfig").Funcs(template.FuncMap{"xml": xmlText}).Parse(mobileConfigTemplateContent))
 
 // MobileConfigController defines the interface for mobile config operations
 type MobileConfigController interface {
@@ -103,7 +111,7 @@ func (mc *mobileConfigController) GenerateConfig(w http.ResponseWriter, r *http.
 	}
 
 	// Build server URL using device hash (required for DNS query endpoint)
-	serverURL := "https://" + device.Hash + "." + mc.domain + "/dns-query"
+	serverURL := "https://" + device.SetupHostname(mc.domain) + "/dns-query"
 
 	// Prepare template data
 	data := struct {
