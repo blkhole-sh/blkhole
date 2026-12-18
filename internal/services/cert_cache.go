@@ -57,7 +57,8 @@ func (c *leafCertCache) getOrCreate(
 }
 
 // getLocked looks up host and promotes it to the front of the LRU list.
-// Entries inside the renewal window are removed so the caller re-signs them.
+// Entries not yet valid (e.g. after a clock step back) or inside the renewal
+// window are removed so the caller re-signs them.
 func (c *leafCertCache) getLocked(host string, now time.Time) (*tls.Certificate, bool) {
 	elem, ok := c.entries[host]
 	if !ok {
@@ -65,7 +66,8 @@ func (c *leafCertCache) getLocked(host string, now time.Time) (*tls.Certificate,
 	}
 
 	entry := elem.Value.(*leafCacheEntry)
-	if !now.Add(c.renewBefore).Before(entry.notAfter) {
+	notYetValid := entry.cert.Leaf != nil && now.Before(entry.cert.Leaf.NotBefore)
+	if notYetValid || !now.Add(c.renewBefore).Before(entry.notAfter) {
 		c.lru.Remove(elem)
 		delete(c.entries, host)
 		return nil, false

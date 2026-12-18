@@ -102,6 +102,13 @@ func (s *rootCAService) CertificateForHost(serverName string) (*tls.Certificate,
 	}
 
 	now := s.now()
+	if now.Before(s.rootCert.NotBefore) || now.After(s.rootCert.NotAfter) {
+		return nil, fmt.Errorf("root CA is not valid at %s (valid %s to %s)",
+			now.Format(time.RFC3339),
+			s.rootCert.NotBefore.Format(time.RFC3339),
+			s.rootCert.NotAfter.Format(time.RFC3339),
+		)
+	}
 	return s.cache.getOrCreate(host, now, func() (*tls.Certificate, time.Time, error) {
 		return s.signLeaf(host, now)
 	})
@@ -114,9 +121,16 @@ func (s *rootCAService) signLeaf(host string, now time.Time) (*tls.Certificate, 
 		return nil, time.Time{}, fmt.Errorf("generate leaf serial: %w", err)
 	}
 
+	// RFC 5280 caps CommonName at 64 characters; longer hostnames live solely
+	// in DNSNames and Go marks SAN critical automatically when Subject is empty.
+	var subject pkix.Name
+	if len(host) <= 64 {
+		subject.CommonName = host
+	}
+
 	tmpl := &x509.Certificate{
 		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: host},
+		Subject:               subject,
 		DNSNames:              []string{host},
 		NotBefore:             now.Add(-certClockSkewGrace),
 		NotAfter:              now.Add(leafCertValidity),
@@ -264,7 +278,8 @@ func generateRootCA(now time.Time) (*x509.Certificate, *ecdsa.PrivateKey, error)
 	return cert, key, nil
 }
 
-// persistRootCA writes the private key (0600) and certificate (0644) into a 0700 directory.
+// persistRootCA stages both files in caDir before renaming them into place so
+// a failed write never leaves partial CA files at the final paths.
 func persistRootCA(caDir, certPath, keyPath string, cert *x509.Certificate, key *ecdsa.PrivateKey) error {
 	if err := os.MkdirAll(caDir, 0o700); err != nil {
 		return fmt.Errorf("create ca directory %s: %w", caDir, err)
@@ -277,13 +292,25 @@ func persistRootCA(caDir, certPath, keyPath string, cert *x509.Certificate, key 
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
 
-	if err := writeFileWithMode(keyPath, keyPEM, 0o600); err != nil {
-		return fmt.Errorf("write root CA key: %w", err)
+	tmpKey, err := writeTempFile(caDir, ".rootCA-key-*.tmp", keyPEM, 0o600)
+	if err != nil {
+		return fmt.Errorf("stage root CA key: %w", err)
 	}
-	if err := writeFileWithMode(certPath, certPEM, 0o644); err != nil {
-		// Remove the key if writing the cert fails so startup does not leave partial state.
+	tmpCert, err := writeTempFile(caDir, ".rootCA-*.tmp", certPEM, 0o644)
+	if err != nil {
+		_ = os.Remove(tmpKey)
+		return fmt.Errorf("stage root CA cert: %w", err)
+	}
+
+	if err := os.Rename(tmpKey, keyPath); err != nil {
+		_ = os.Remove(tmpKey)
+		_ = os.Remove(tmpCert)
+		return fmt.Errorf("publish root CA key: %w", err)
+	}
+	if err := os.Rename(tmpCert, certPath); err != nil {
+		_ = os.Remove(tmpCert)
 		_ = os.Remove(keyPath)
-		return fmt.Errorf("write root CA cert: %w", err)
+		return fmt.Errorf("publish root CA cert: %w", err)
 	}
 	return nil
 }
@@ -300,21 +327,33 @@ func readPEMBlock(path string) ([]byte, error) {
 	return block.Bytes, nil
 }
 
-// writeFileWithMode writes data and explicitly enforces mode regardless of process umask.
-func writeFileWithMode(path string, data []byte, mode os.FileMode) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+// writeTempFile writes data to a temporary file inside dir with mode enforced
+// and cleans up the file if any step fails.
+func writeTempFile(dir, pattern string, data []byte, mode os.FileMode) (string, error) {
+	f, err := os.CreateTemp(dir, pattern)
 	if err != nil {
-		return err
+		return "", err
+	}
+	name := f.Name()
+	cleanup := func(cause error) (string, error) {
+		_ = f.Close()
+		_ = os.Remove(name)
+		return "", cause
 	}
 	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return err
+		return cleanup(err)
 	}
 	if err := f.Chmod(mode); err != nil {
-		_ = f.Close()
-		return err
+		return cleanup(err)
 	}
-	return f.Close()
+	if err := f.Sync(); err != nil {
+		return cleanup(err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(name)
+		return "", err
+	}
+	return name, nil
 }
 
 func fileExists(path string) (bool, error) {

@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/x509"
+	"encoding/asn1"
 	"os"
 	"path/filepath"
 	"strings"
@@ -287,4 +288,125 @@ func TestCertificateForHostConcurrent(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+func TestLeafLongHostnameOmitsCommonName(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	svc, err := newRootCAService(filepath.Join(t.TempDir(), "ca"), 8, func() time.Time { return now })
+	if err != nil {
+		t.Fatalf("newRootCAService failed: %v", err)
+	}
+
+	host := strings.Repeat("a", 63) + ".example.com"
+	tlsCert, err := svc.CertificateForHost(host)
+	if err != nil {
+		t.Fatalf("CertificateForHost(%q) failed: %v", host, err)
+	}
+	leaf := tlsCert.Leaf
+	if leaf.Subject.CommonName != "" {
+		t.Fatalf("CommonName = %q, want empty for >64-char hostname", leaf.Subject.CommonName)
+	}
+	if len(leaf.DNSNames) != 1 || leaf.DNSNames[0] != host {
+		t.Fatalf("DNSNames = %v, want [%s]", leaf.DNSNames, host)
+	}
+
+	sanOID := asn1.ObjectIdentifier{2, 5, 29, 17}
+	sanCritical := false
+	for _, ext := range leaf.Extensions {
+		if ext.Id.Equal(sanOID) {
+			sanCritical = ext.Critical
+		}
+	}
+	if !sanCritical {
+		t.Fatal("expected SAN extension to be critical when Subject is empty")
+	}
+
+	roots := x509.NewCertPool()
+	roots.AddCert(svc.RootCertificate())
+	if _, err := leaf.Verify(x509.VerifyOptions{
+		DNSName:     host,
+		Roots:       roots,
+		CurrentTime: now,
+		KeyUsages:   []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}); err != nil {
+		t.Fatalf("long-hostname leaf failed verification: %v", err)
+	}
+}
+
+func TestExpiredRootCARejected(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	svc, err := newRootCAService(filepath.Join(t.TempDir(), "ca"), 8, func() time.Time { return now })
+	if err != nil {
+		t.Fatalf("newRootCAService failed: %v", err)
+	}
+	if _, err := svc.CertificateForHost("cached.example.com"); err != nil {
+		t.Fatalf("initial sign failed: %v", err)
+	}
+
+	now = now.Add(rootCAValidity + time.Hour)
+	if cert, err := svc.CertificateForHost("cached.example.com"); err == nil || cert != nil {
+		t.Fatalf("expected error for expired root CA, got cert=%v err=%v", cert, err)
+	}
+}
+
+func TestLeafCacheMissBeforeNotBefore(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	svc, err := newRootCAService(filepath.Join(t.TempDir(), "ca"), 8, func() time.Time { return now })
+	if err != nil {
+		t.Fatalf("newRootCAService failed: %v", err)
+	}
+
+	// Simulate signing while the server clock is running 15 minutes fast, then
+	// stepping the clock back to the true time (still well within Root CA validity).
+	now = now.Add(time.Hour)
+	cert1, err := svc.CertificateForHost("clock.example.com")
+	if err != nil {
+		t.Fatalf("initial sign failed: %v", err)
+	}
+
+	now = now.Add(-15 * time.Minute)
+	cert2, err := svc.CertificateForHost("clock.example.com")
+	if err != nil {
+		t.Fatalf("re-sign after clock step failed: %v", err)
+	}
+	if cert2.Leaf.SerialNumber.Cmp(cert1.Leaf.SerialNumber) == 0 {
+		t.Fatal("expected cache miss when now is before leaf NotBefore")
+	}
+	if now.Before(cert2.Leaf.NotBefore) {
+		t.Fatalf("re-signed leaf NotBefore %v is still after now %v", cert2.Leaf.NotBefore, now)
+	}
+}
+
+func TestPersistRootCANoPartialFilesOnFailure(t *testing.T) {
+	caDir := filepath.Join(t.TempDir(), "ca")
+	if err := os.MkdirAll(caDir, 0o700); err != nil {
+		t.Fatalf("mkdir caDir: %v", err)
+	}
+	// Block publishing certPath with a non-empty directory so the second rename fails.
+	certPath := filepath.Join(caDir, rootCACertFile)
+	keyPath := filepath.Join(caDir, rootCAKeyFile)
+	if err := os.MkdirAll(filepath.Join(certPath, "blocker"), 0o700); err != nil {
+		t.Fatalf("create blocker dir: %v", err)
+	}
+
+	cert, key, err := generateRootCA(time.Now())
+	if err != nil {
+		t.Fatalf("generateRootCA: %v", err)
+	}
+	if err := persistRootCA(caDir, certPath, keyPath, cert, key); err == nil {
+		t.Fatal("expected persistRootCA to fail when certPath is a non-empty directory")
+	}
+
+	if _, err := os.Stat(keyPath); !os.IsNotExist(err) {
+		t.Fatalf("keyPath should be cleaned up on failed publish, stat err=%v", err)
+	}
+	entries, err := os.ReadDir(caDir)
+	if err != nil {
+		t.Fatalf("readdir caDir: %v", err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".tmp") {
+			t.Fatalf("stray temp file left behind: %s", e.Name())
+		}
+	}
 }
