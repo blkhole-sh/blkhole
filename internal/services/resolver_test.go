@@ -1,7 +1,10 @@
 package services
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -61,13 +64,17 @@ func newTestDeviceCache(hashes ...string) cache.DeviceCache {
 }
 
 func newTestDNSMsg(domain string) *dns.Msg {
+	return newTestDNSMsgType(domain, dns.TypeA)
+}
+
+func newTestDNSMsgType(domain string, qtype uint16) *dns.Msg {
 	msg := new(dns.Msg)
-	msg.SetQuestion(dns.Fqdn(domain), dns.TypeA)
+	msg.SetQuestion(dns.Fqdn(domain), qtype)
 	return msg
 }
 
 func TestResolverUpdatesUpstreamDNS(t *testing.T) {
-	r := NewResolver(&mockContentBlocker{}, &mockStatsCache{}, newTestDeviceCache(), "9.9.9.9:53", nil)
+	r := NewResolver(&mockContentBlocker{}, &mockStatsCache{}, newTestDeviceCache(), "9.9.9.9:53", nil, BlockIPs{})
 	r.SetUpstreamDNS("1.1.1.1:53")
 	if got := r.UpstreamDNS(); got != "1.1.1.1:53" {
 		t.Fatalf("UpstreamDNS() = %q, want 1.1.1.1:53", got)
@@ -99,7 +106,7 @@ func TestResolver_BlockedDomain_ReturnsNXDOMAIN(t *testing.T) {
 		},
 	}
 	stats := &mockStatsCache{}
-	r := NewResolver(blocker, stats, newTestDeviceCache("device-hash"), "missing-port", nil)
+	r := NewResolver(blocker, stats, newTestDeviceCache("device-hash"), "missing-port", nil, BlockIPs{})
 
 	msg := newTestDNSMsg("blocked.com")
 	resp, err := r.Resolve(msg, "device-hash")
@@ -120,7 +127,7 @@ func TestResolver_BlockedDomain_IncrementsBlockedStat(t *testing.T) {
 		isBlockedFunc: func(_, _ string) (bool, error) { return true, nil },
 	}
 	stats := &mockStatsCache{}
-	r := NewResolver(blocker, stats, newTestDeviceCache("dev-hash"), "missing-port", nil)
+	r := NewResolver(blocker, stats, newTestDeviceCache("dev-hash"), "missing-port", nil, BlockIPs{})
 
 	r.Resolve(newTestDNSMsg("blocked.com"), "dev-hash")
 
@@ -132,7 +139,7 @@ func TestResolver_BlockedDomain_IncrementsBlockedStat(t *testing.T) {
 func TestResolver_EmptyDeviceHash_ReturnsREFUSED(t *testing.T) {
 	blocker := &mockContentBlocker{}
 	stats := &mockStatsCache{}
-	r := NewResolver(blocker, stats, newTestDeviceCache(), "missing-port", nil)
+	r := NewResolver(blocker, stats, newTestDeviceCache(), "missing-port", nil, BlockIPs{})
 
 	resp, err := r.Resolve(newTestDNSMsg("example.com"), "")
 	if err != nil || resp.Rcode != dns.RcodeRefused {
@@ -152,7 +159,7 @@ func TestResolver_NonBlockedDomain_IncrementsQueryStat(t *testing.T) {
 	}
 	stats := &mockStatsCache{}
 	upstream := udpUpstream(t, "127.0.0.1:0", replyOK)
-	r := NewResolver(blocker, stats, newTestDeviceCache("my-device"), upstream, nil)
+	r := NewResolver(blocker, stats, newTestDeviceCache("my-device"), upstream, nil, BlockIPs{})
 
 	r.Resolve(newTestDNSMsg("example.com"), "my-device")
 
@@ -164,7 +171,7 @@ func TestResolver_NonBlockedDomain_IncrementsQueryStat(t *testing.T) {
 func TestResolver_UnknownDevice_ReturnsREFUSED(t *testing.T) {
 	blocker := &mockContentBlocker{}
 	stats := &mockStatsCache{}
-	r := NewResolver(blocker, stats, newTestDeviceCache(), "missing-port", nil)
+	r := NewResolver(blocker, stats, newTestDeviceCache(), "missing-port", nil, BlockIPs{})
 
 	resp, err := r.Resolve(newTestDNSMsg("example.com"), "unknown-device")
 
@@ -187,7 +194,7 @@ func TestResolver_ContentBlockerError_DoesNotBlock(t *testing.T) {
 	}
 	stats := &mockStatsCache{}
 	upstream := udpUpstream(t, "127.0.0.1:0", replyOK)
-	r := NewResolver(blocker, stats, newTestDeviceCache("dev"), upstream, nil)
+	r := NewResolver(blocker, stats, newTestDeviceCache("dev"), upstream, nil, BlockIPs{})
 
 	resp, err := r.Resolve(newTestDNSMsg("_dmarc.example.com"), "dev")
 
@@ -204,7 +211,7 @@ func TestResolver_UpstreamFailure_ReturnsSERVFAIL(t *testing.T) {
 		isBlockedFunc: func(_, _ string) (bool, error) { return false, nil },
 	}
 	stats := &mockStatsCache{}
-	r := NewResolver(blocker, stats, newTestDeviceCache("dev"), "missing-port", nil)
+	r := NewResolver(blocker, stats, newTestDeviceCache("dev"), "missing-port", nil, BlockIPs{})
 
 	msg := newTestDNSMsg("example.com")
 	resp, err := r.Resolve(msg, "dev")
@@ -214,5 +221,195 @@ func TestResolver_UpstreamFailure_ReturnsSERVFAIL(t *testing.T) {
 	}
 	if resp.Rcode != dns.RcodeServerFailure {
 		t.Errorf("expected SERVFAIL (%d), got %d", dns.RcodeServerFailure, resp.Rcode)
+	}
+}
+
+func TestParseBlockIPs(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		v4, v6  string
+		wantV4  string
+		wantV6  string
+		wantErr bool
+	}{
+		{"empty", "", "", "", "", false},
+		{"ipv4-only", "203.0.113.10", "", "203.0.113.10", "", false},
+		{"dual-stack", "203.0.113.10", "2001:db8::10", "203.0.113.10", "2001:db8::10", false},
+		{"ipv6-only", "", "2001:db8::10", "", "2001:db8::10", false},
+		{"v6-in-v4", "2001:db8::10", "", "", "", true},
+		{"v4-in-v6", "", "203.0.113.10", "", "", true},
+		{"v4-mapped-in-v6", "", "::ffff:203.0.113.10", "", "", true},
+		{"unspecified-v4", "0.0.0.0", "", "", "", true},
+		{"unspecified-v6", "", "::", "", "", true},
+		{"zoned-v6", "", "fe80::1%eth0", "", "", true},
+		{"not-an-ip", "not-an-ip", "", "", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ips, err := ParseBlockIPs(tc.v4, tc.v6)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ParseBlockIPs(%q, %q) err = %v, wantErr=%v", tc.v4, tc.v6, err, tc.wantErr)
+			}
+			if tc.wantErr {
+				return
+			}
+			if tc.wantV4 != "" && ips.IPv4.String() != tc.wantV4 {
+				t.Fatalf("IPv4 = %v, want %s", ips.IPv4, tc.wantV4)
+			}
+			if tc.wantV6 != "" && ips.IPv6.String() != tc.wantV6 {
+				t.Fatalf("IPv6 = %v, want %s", ips.IPv6, tc.wantV6)
+			}
+		})
+	}
+}
+
+func TestResolveBlockIPs(t *testing.T) {
+	explicit := BlockIPs{IPv4: netip.MustParseAddr("203.0.113.10")}
+	lookupCalled := false
+	failLookup := func(context.Context, string) ([]netip.Addr, error) {
+		lookupCalled = true
+		return nil, errors.New("unexpected lookup")
+	}
+
+	// Explicit config skips DNS lookup.
+	got, err := ResolveBlockIPs(t.Context(), "dns.example.com", explicit, failLookup)
+	if err != nil || got != explicit || lookupCalled {
+		t.Fatalf("explicit config: got (%+v, %v, called=%v)", got, err, lookupCalled)
+	}
+
+	// Local mode skips DNS lookup and keeps NXDOMAIN fallback.
+	for _, domain := range []string{"", "localhost"} {
+		got, err = ResolveBlockIPs(t.Context(), domain, BlockIPs{}, failLookup)
+		if err != nil || got.Enabled() || lookupCalled {
+			t.Fatalf("local mode (%q): got (%+v, %v, called=%v)", domain, got, err, lookupCalled)
+		}
+	}
+
+	// Production mode with unset config resolves domain's A/AAAA records.
+	got, err = ResolveBlockIPs(t.Context(), "dns.example.com", BlockIPs{}, func(_ context.Context, host string) ([]netip.Addr, error) {
+		if host != "dns.example.com" {
+			t.Fatalf("lookup host = %q, want dns.example.com", host)
+		}
+		return []netip.Addr{
+			netip.MustParseAddr("0.0.0.0"),
+			netip.MustParseAddr("203.0.113.20"),
+			netip.MustParseAddr("203.0.113.21"),
+			netip.MustParseAddr("2001:db8::20"),
+		}, nil
+	})
+	if err != nil {
+		t.Fatalf("ResolveBlockIPs failed: %v", err)
+	}
+	if got.IPv4.String() != "203.0.113.20" || got.IPv6.String() != "2001:db8::20" {
+		t.Fatalf("resolved = %+v, want IPv4=203.0.113.20 IPv6=2001:db8::20", got)
+	}
+
+	// Lookup failures are returned to the caller.
+	if _, err := ResolveBlockIPs(t.Context(), "dns.example.com", BlockIPs{}, failLookup); err == nil {
+		t.Fatal("expected lookup error, got nil")
+	}
+}
+
+func TestResolver_BlockedDomain_RedirectsToServerIPs(t *testing.T) {
+	blocker := &mockContentBlocker{
+		isBlockedFunc: func(domain, _ string) (bool, error) {
+			return domain == "blocked.example", nil
+		},
+	}
+	dualStack := BlockIPs{
+		IPv4: netip.MustParseAddr("203.0.113.10"),
+		IPv6: netip.MustParseAddr("2001:db8::10"),
+	}
+	ipv4Only := BlockIPs{IPv4: netip.MustParseAddr("203.0.113.10")}
+
+	t.Run("A record dual-stack", func(t *testing.T) {
+		stats := &mockStatsCache{}
+		buf := NewQueryLogBuffer(nil)
+		r := NewResolver(blocker, stats, newTestDeviceCache("dev"), "missing-port", buf, dualStack)
+
+		resp, err := r.Resolve(newTestDNSMsgType("blocked.example", dns.TypeA), "dev")
+		if err != nil {
+			t.Fatalf("Resolve() error: %v", err)
+		}
+		if resp.Rcode != dns.RcodeSuccess {
+			t.Fatalf("Rcode = %d, want NOERROR (%d)", resp.Rcode, dns.RcodeSuccess)
+		}
+		if len(resp.Answer) != 1 {
+			t.Fatalf("len(Answer) = %d, want 1", len(resp.Answer))
+		}
+		rec, ok := resp.Answer[0].(*dns.A)
+		if !ok {
+			t.Fatalf("Answer[0] = %T, want *dns.A", resp.Answer[0])
+		}
+		if rec.A.String() != "203.0.113.10" {
+			t.Fatalf("A = %s, want 203.0.113.10", rec.A)
+		}
+		if rec.Hdr.Ttl != blockedRecordTTL {
+			t.Fatalf("TTL = %d, want %d", rec.Hdr.Ttl, blockedRecordTTL)
+		}
+		if len(stats.blockedHashes) != 1 || stats.blockedHashes[0] != "dev" {
+			t.Fatalf("blocked stats = %v, want [dev]", stats.blockedHashes)
+		}
+		if len(buf.ch) != 1 {
+			t.Fatalf("query log entries = %d, want 1", len(buf.ch))
+		}
+		entry := <-buf.ch
+		if entry.Domain != "blocked.example" || !entry.Blocked {
+			t.Fatalf("query log entry = %+v, want blocked.example blocked=true", entry)
+		}
+	})
+
+	t.Run("AAAA record dual-stack", func(t *testing.T) {
+		r := NewResolver(blocker, &mockStatsCache{}, newTestDeviceCache("dev"), "missing-port", nil, dualStack)
+
+		resp, err := r.Resolve(newTestDNSMsgType("blocked.example", dns.TypeAAAA), "dev")
+		if err != nil {
+			t.Fatalf("Resolve() error: %v", err)
+		}
+		if resp.Rcode != dns.RcodeSuccess || len(resp.Answer) != 1 {
+			t.Fatalf("got Rcode=%d len(Answer)=%d, want NOERROR with 1 record", resp.Rcode, len(resp.Answer))
+		}
+		rec, ok := resp.Answer[0].(*dns.AAAA)
+		if !ok || rec.AAAA.String() != "2001:db8::10" || rec.Hdr.Ttl != blockedRecordTTL {
+			t.Fatalf("AAAA answer = %v, want 2001:db8::10 TTL %d", resp.Answer[0], blockedRecordTTL)
+		}
+	})
+
+	t.Run("AAAA record with IPv4 only returns empty NOERROR", func(t *testing.T) {
+		r := NewResolver(blocker, &mockStatsCache{}, newTestDeviceCache("dev"), "missing-port", nil, ipv4Only)
+
+		resp, err := r.Resolve(newTestDNSMsgType("blocked.example", dns.TypeAAAA), "dev")
+		if err != nil {
+			t.Fatalf("Resolve() error: %v", err)
+		}
+		if resp.Rcode != dns.RcodeSuccess || len(resp.Answer) != 0 {
+			t.Fatalf("got Rcode=%d len(Answer)=%d, want empty NOERROR", resp.Rcode, len(resp.Answer))
+		}
+	})
+
+	t.Run("A record with IPv6 only returns empty NOERROR", func(t *testing.T) {
+		ipv6Only := BlockIPs{IPv6: netip.MustParseAddr("2001:db8::10")}
+		r := NewResolver(blocker, &mockStatsCache{}, newTestDeviceCache("dev"), "missing-port", nil, ipv6Only)
+
+		resp, err := r.Resolve(newTestDNSMsgType("blocked.example", dns.TypeA), "dev")
+		if err != nil {
+			t.Fatalf("Resolve() error: %v", err)
+		}
+		if resp.Rcode != dns.RcodeSuccess || len(resp.Answer) != 0 {
+			t.Fatalf("got Rcode=%d len(Answer)=%d, want empty NOERROR", resp.Rcode, len(resp.Answer))
+		}
+	})
+
+	for _, qtype := range []uint16{dns.TypeHTTPS, dns.TypeSVCB, dns.TypeTXT} {
+		t.Run("non-address "+dns.TypeToString[qtype]+" returns empty NOERROR", func(t *testing.T) {
+			r := NewResolver(blocker, &mockStatsCache{}, newTestDeviceCache("dev"), "missing-port", nil, dualStack)
+
+			resp, err := r.Resolve(newTestDNSMsgType("blocked.example", qtype), "dev")
+			if err != nil {
+				t.Fatalf("Resolve() error: %v", err)
+			}
+			if resp.Rcode != dns.RcodeSuccess || len(resp.Answer) != 0 {
+				t.Fatalf("got Rcode=%d len(Answer)=%d, want empty NOERROR", resp.Rcode, len(resp.Answer))
+			}
+		})
 	}
 }

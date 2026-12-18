@@ -3,6 +3,7 @@ package services
 import (
 	"fmt"
 	"log"
+	"net"
 	"net/netip"
 	"slices"
 	"strings"
@@ -12,6 +13,10 @@ import (
 	"github.com/blkhole-sh/blkhole/internal/cache"
 	"github.com/miekg/dns"
 )
+
+// Short TTL on synthetic block-page answers so schedule transitions stop
+// redirecting shortly after a blocking window ends.
+const blockedRecordTTL uint32 = 10
 
 // Resolver contains the core dns resolving logic used in DoH and DoT
 type Resolver interface {
@@ -33,16 +38,18 @@ type resolver struct {
 	upstreamDNS    string
 	upstreamMu     sync.RWMutex
 	queryLog       *QueryLogBuffer
+	blockIPs       BlockIPs
 }
 
 // NewResolver creates a new Resolver instance
-func NewResolver(contentBlocker ContentBlocker, statsCache cache.StatsCache, deviceCache cache.DeviceCache, upstreamDNS string, queryLog *QueryLogBuffer) MutableResolver {
+func NewResolver(contentBlocker ContentBlocker, statsCache cache.StatsCache, deviceCache cache.DeviceCache, upstreamDNS string, queryLog *QueryLogBuffer, blockIPs BlockIPs) MutableResolver {
 	return &resolver{
 		contentBlocker: contentBlocker,
 		statsCache:     statsCache,
 		deviceCache:    deviceCache,
 		upstreamDNS:    upstreamDNS,
 		queryLog:       queryLog,
+		blockIPs:       blockIPs,
 	}
 }
 
@@ -88,7 +95,7 @@ func (r *resolver) Resolve(msg *dns.Msg, deviceHash string) (*dns.Msg, error) {
 			if r.queryLog != nil {
 				r.queryLog.Enqueue(deviceHash, domain, true)
 			}
-			return new(dns.Msg).SetRcode(msg, dns.RcodeNameError), nil
+			return r.blockedResponse(msg, question), nil
 		}
 		if logDomain == "" {
 			logDomain = domain
@@ -126,4 +133,33 @@ func (r *resolver) Resolve(msg *dns.Msg, deviceHash string) (*dns.Msg, error) {
 	}
 	res.Id = msg.Id
 	return res, nil
+}
+
+// blockedResponse returns NXDOMAIN when no block IP is configured, or a NOERROR
+// response with synthetic A/AAAA records pointing at the blkhole server.
+// Non-address queries (e.g. HTTPS/SVCB) receive an empty NOERROR answer so
+// browsers do not receive upstream ECH, ALPN h3, or IP hints.
+func (r *resolver) blockedResponse(msg *dns.Msg, q dns.Question) *dns.Msg {
+	if !r.blockIPs.Enabled() {
+		return new(dns.Msg).SetRcode(msg, dns.RcodeNameError)
+	}
+
+	resp := new(dns.Msg).SetReply(msg)
+	switch q.Qtype {
+	case dns.TypeA:
+		if r.blockIPs.hasIPv4() {
+			resp.Answer = append(resp.Answer, &dns.A{
+				Hdr: dns.RR_Header{Name: q.Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: blockedRecordTTL},
+				A:   net.IP(r.blockIPs.IPv4.AsSlice()),
+			})
+		}
+	case dns.TypeAAAA:
+		if r.blockIPs.hasIPv6() {
+			resp.Answer = append(resp.Answer, &dns.AAAA{
+				Hdr:  dns.RR_Header{Name: q.Name, Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: blockedRecordTTL},
+				AAAA: net.IP(r.blockIPs.IPv6.AsSlice()),
+			})
+		}
+	}
+	return resp
 }

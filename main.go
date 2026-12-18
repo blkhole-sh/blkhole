@@ -48,6 +48,7 @@ type Config struct {
 	Port        string
 	UpstreamDNS string
 	Secret      []byte
+	BlockIPs    services.BlockIPs
 	TLSConfig   *tls.Config
 }
 
@@ -105,11 +106,15 @@ func envOrDefault(key, def string) string {
 func initConfig() (*Config, error) {
 	var cfg Config
 	var secretHex string
+	var blockIPv4 string
+	var blockIPv6 string
 
 	flag.StringVar(&cfg.Port, "p", envOrDefault("BLKHOLE_PORT", ""), "HTTP port (local mode only, mutually exclusive with -d)")
 	flag.StringVar(&cfg.Domain, "d", envOrDefault("BLKHOLE_DOMAIN", "localhost"), "Domain for HTTPS with autocert (production mode, mutually exclusive with -p)")
 	flag.StringVar(&cfg.UpstreamDNS, "u", envOrDefault("BLKHOLE_UPSTREAM_DNS", "9.9.9.9:53"), "Upstream DNS server")
 	flag.StringVar(&secretHex, "s", envOrDefault("BLKHOLE_SECRET", ""), "Instance secret for sessions and authenticator keys (32–64 hex-encoded bytes)")
+	flag.StringVar(&blockIPv4, "block-ipv4", envOrDefault("BLKHOLE_BLOCK_IPV4", ""), "IPv4 address returned for blocked DNS A queries")
+	flag.StringVar(&blockIPv6, "block-ipv6", envOrDefault("BLKHOLE_BLOCK_IPV6", ""), "Optional IPv6 address returned for blocked DNS AAAA queries")
 
 	flag.Parse()
 
@@ -139,6 +144,12 @@ func initConfig() (*Config, error) {
 		return nil, err
 	}
 	cfg.Secret = secret
+
+	blockIPs, err := services.ParseBlockIPs(blockIPv4, blockIPv6)
+	if err != nil {
+		return nil, err
+	}
+	cfg.BlockIPs = blockIPs
 	return &cfg, nil
 }
 
@@ -202,10 +213,27 @@ func initCaches() {
 	statsCache = cache.NewStatsCache(deviceCache)
 }
 
-func initServices(secret []byte, upstreamDNS string) {
+// initBlockIPs resolves block-page target IPs for production startup and falls
+// back to NXDOMAIN when lookup fails or no block IP is available.
+func initBlockIPs(cfg *Config) services.BlockIPs {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	ips, err := services.ResolveBlockIPs(ctx, cfg.Domain, cfg.BlockIPs, nil)
+	if err != nil {
+		log.Printf("DNS: failed to resolve block IPs for %s, falling back to NXDOMAIN: %v", cfg.Domain, err)
+		return services.BlockIPs{}
+	}
+	if ips.Enabled() {
+		log.Printf("DNS: redirecting blocked queries to IPv4=%v IPv6=%v", ips.IPv4, ips.IPv6)
+	}
+	return ips
+}
+
+func initServices(secret []byte, upstreamDNS string, blockIPs services.BlockIPs) {
 	contentBlocker = services.NewContentBlocker(devices, rules, schedules, domains, deviceCache)
 	queryLogBuffer = services.NewQueryLogBuffer(queryLogs)
-	resolver = services.NewResolver(contentBlocker, statsCache, deviceCache, upstreamDNS, queryLogBuffer)
+	resolver = services.NewResolver(contentBlocker, statsCache, deviceCache, upstreamDNS, queryLogBuffer, blockIPs)
 	cryptoService = services.NewCryptoService(secret)
 	listService = services.NewListService(lists, contentBlocker)
 
@@ -353,7 +381,7 @@ func initDependencies(cfg *Config, db *sql.DB) {
 		log.Fatalf("invalid persisted upstream dns setting: %v", err)
 	}
 	initCaches()
-	initServices(cfg.Secret, upstreamDNS)
+	initServices(cfg.Secret, upstreamDNS, cfg.BlockIPs)
 	initControllers(cfg.Domain)
 	initWeb()
 }
@@ -405,6 +433,9 @@ func main() {
 	}
 
 	log.Println("inizializing blkhole ...")
+
+	// Resolve block-page IPs before initializing the DNS resolver
+	cfg.BlockIPs = initBlockIPs(cfg)
 
 	// Initialize dependencies
 	db := initDatabase()
