@@ -138,3 +138,54 @@ func TestSplitTLSConfigsPropagatesAutocertError(t *testing.T) {
 		t.Fatalf("got error %v, want %v (must not fall back to Root CA on autocert error)", err, wantErr)
 	}
 }
+
+func TestSplitTLSConfigsCanonicalDomainAndMixedALPN(t *testing.T) {
+	ca, err := services.NewRootCAService(filepath.Join(t.TempDir(), "ca"))
+	if err != nil {
+		t.Fatalf("NewRootCAService failed: %v", err)
+	}
+
+	policy := instanceHostPolicy("instance.example.")
+	autocertMarker := &tls.Certificate{}
+	baseTLS := &tls.Config{
+		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			if err := policy(t.Context(), hello.ServerName); err != nil {
+				return nil, err
+			}
+			return autocertMarker, nil
+		},
+	}
+
+	httpTLS, _ := splitTLSConfigs("instance.example.", baseTLS, ca)
+
+	// Dotless client SNIs match a configured domain with trailing root dot.
+	for _, host := range []string{"instance.example", "device123.instance.example"} {
+		cert, err := httpTLS.GetCertificate(&tls.ClientHelloInfo{ServerName: host})
+		if err != nil || cert != autocertMarker {
+			t.Fatalf("host %q: got (%v, %v), want autocert marker", host, cert, err)
+		}
+	}
+
+	// Trailing dot on the wire SNI remains rejected.
+	if cert, err := httpTLS.GetCertificate(&tls.ClientHelloInfo{ServerName: "instance.example."}); err == nil || cert != nil {
+		t.Fatalf("wire SNI with trailing dot: got (%v, %v), want error", cert, err)
+	}
+
+	// Mixed ALPN offers (h2 + acme-tls/1) for third-party hosts use the private CA.
+	leaf, err := httpTLS.GetCertificate(&tls.ClientHelloInfo{
+		ServerName:      "www.instagram.com",
+		SupportedProtos: []string{"h2", acme.ALPNProto},
+	})
+	if err != nil || leaf == autocertMarker || leaf.Leaf == nil {
+		t.Fatalf("mixed ALPN offer for third-party host: got (%v, %v), want CA-signed leaf", leaf, err)
+	}
+
+	// Nil Root CA falls back cleanly to autocert-only without panicking.
+	httpNoCA, _ := splitTLSConfigs("instance.example", baseTLS, nil)
+	if cert, err := httpNoCA.GetCertificate(&tls.ClientHelloInfo{ServerName: "instance.example"}); err != nil || cert != autocertMarker {
+		t.Fatalf("nil CA own domain: got (%v, %v), want autocert marker", cert, err)
+	}
+	if cert, err := httpNoCA.GetCertificate(&tls.ClientHelloInfo{ServerName: "www.instagram.com"}); err == nil || cert != nil {
+		t.Fatalf("nil CA third-party host: got (%v, %v), want rejection", cert, err)
+	}
+}

@@ -281,10 +281,16 @@ func revisionFromModuleVersion(version string) string {
 	return matches[1]
 }
 
+// canonicalDomain lowercases a configured instance domain and strips any
+// trailing root dot so it matches dotless client TLS SNIs (RFC 6066).
+func canonicalDomain(domain string) string {
+	return strings.TrimSuffix(strings.ToLower(domain), ".")
+}
+
 // instanceHostPolicy restricts autocert issuance to the instance root domain
 // and single-level device subdomains (<device>.<domain>).
 func instanceHostPolicy(domain string) autocert.HostPolicy {
-	domain = strings.ToLower(domain)
+	domain = canonicalDomain(domain)
 	return func(_ context.Context, host string) error {
 		host = strings.ToLower(host)
 		if host == domain {
@@ -306,29 +312,27 @@ func instanceHostPolicy(domain string) autocert.HostPolicy {
 // falling back to the private Root CA.
 func isOwnDomainScope(host, domain string) bool {
 	host = strings.ToLower(host)
-	domain = strings.ToLower(domain)
+	domain = canonicalDomain(domain)
 	return host == domain || strings.HasSuffix(host, "."+domain)
 }
 
-// isACMETLSALPN reports whether the TLS handshake is an ACME TLS-ALPN-01 challenge.
+// isACMETLSALPN reports whether the TLS handshake is an ACME TLS-ALPN-01
+// challenge, matching autocert's requirement that acme-tls/1 is the sole offer.
 func isACMETLSALPN(hello *tls.ClientHelloInfo) bool {
-	for _, proto := range hello.SupportedProtos {
-		if proto == acme.ALPNProto {
-			return true
-		}
-	}
-	return false
+	return len(hello.SupportedProtos) == 1 && hello.SupportedProtos[0] == acme.ALPNProto
 }
 
 // newHTTPGetCertificate dispatches instance hosts and ACME challenges to
-// autocert and falls back to the private Root CA for third-party SNIs.
+// autocert and falls back to the private Root CA for third-party SNIs when
+// available.
 func newHTTPGetCertificate(
 	domain string,
 	autocertGetCert func(*tls.ClientHelloInfo) (*tls.Certificate, error),
 	ca services.RootCAService,
 ) func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	domain = canonicalDomain(domain)
 	return func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-		if isACMETLSALPN(hello) || isOwnDomainScope(hello.ServerName, domain) {
+		if ca == nil || isACMETLSALPN(hello) || isOwnDomainScope(hello.ServerName, domain) {
 			return autocertGetCert(hello)
 		}
 		return ca.CertificateForHost(hello.ServerName)
@@ -360,6 +364,7 @@ func wrapGetCertificateLogging(
 // HTTPS (:443) falls back to the private Root CA for third-party hosts, while
 // DoT/DoQ (:853) remain strictly autocert-only.
 func splitTLSConfigs(domain string, base *tls.Config, ca services.RootCAService) (*tls.Config, *tls.Config) {
+	domain = canonicalDomain(domain)
 	autocertGetCert := base.GetCertificate
 
 	dnsTLS := base.Clone()
@@ -372,6 +377,7 @@ func splitTLSConfigs(domain string, base *tls.Config, ca services.RootCAService)
 }
 
 func initTLS(domain string) (*tls.Config, *tls.Config) {
+	domain = canonicalDomain(domain)
 	// Only initialize TLS for production mode (when domain is set and not localhost)
 	if domain == "" || domain == "localhost" {
 		return nil, nil
@@ -383,9 +389,10 @@ func initTLS(domain string) (*tls.Config, *tls.Config) {
 	log.Printf("TLS: using Root CA directory: %s", caDir)
 	log.Printf("TLS: allowing root domain and single-level subdomains for: %s", domain)
 
+	// Keep autocert HTTPS, DoT, and DoQ available even if private CA init fails.
 	ca, err := services.NewRootCAService(caDir)
 	if err != nil {
-		log.Fatalf("failed to initialize Root CA: %v", err)
+		log.Printf("TLS: Root CA initialization failed, third-party TLS signing disabled: %v", err)
 	}
 
 	m := &autocert.Manager{
