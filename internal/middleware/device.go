@@ -18,6 +18,14 @@ func normalizedHost(host string) string {
 	return strings.TrimSuffix(strings.ToLower(host), ".")
 }
 
+// requestHost strips any port from an HTTP Host header value and normalizes it.
+func requestHost(host string) string {
+	if hostname, _, err := net.SplitHostPort(host); err == nil {
+		host = hostname
+	}
+	return normalizedHost(host)
+}
+
 // DeviceHashFromHost extracts a device hash from the subdomain.
 //
 // If the host matches the domain exactly → deviceHash is empty
@@ -27,11 +35,7 @@ func DeviceHashFromHost(domain string) func(http.Handler) http.Handler {
 	domain = normalizedHost(domain)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			host := r.Host
-			if hostname, _, err := net.SplitHostPort(host); err == nil {
-				host = hostname
-			}
-			host = normalizedHost(host)
+			host := requestHost(r.Host)
 			deviceHash := ""
 			if host != domain && !strings.ContainsAny(host, "[]:") && strings.HasSuffix(host, "."+domain) {
 				deviceHash = strings.TrimSuffix(host, "."+domain)
