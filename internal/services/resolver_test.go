@@ -412,4 +412,38 @@ func TestResolver_BlockedDomain_RedirectsToServerIPs(t *testing.T) {
 			}
 		})
 	}
+
+	for _, qtype := range []uint16{dns.TypeA, dns.TypeAAAA} {
+		t.Run("non-IN class "+dns.TypeToString[qtype]+" returns empty NOERROR", func(t *testing.T) {
+			r := NewResolver(blocker, &mockStatsCache{}, newTestDeviceCache("dev"), "missing-port", nil, dualStack)
+			msg := newTestDNSMsgType("blocked.example", qtype)
+			msg.Question[0].Qclass = dns.ClassCHAOS
+
+			resp, err := r.Resolve(msg, "dev")
+			if err != nil {
+				t.Fatalf("Resolve() error: %v", err)
+			}
+			if resp.Rcode != dns.RcodeSuccess || len(resp.Answer) != 0 {
+				t.Fatalf("got Rcode=%d len(Answer)=%d, want empty NOERROR", resp.Rcode, len(resp.Answer))
+			}
+		})
+	}
+
+	t.Run("ANY class A record synthesizes IN answer", func(t *testing.T) {
+		r := NewResolver(blocker, &mockStatsCache{}, newTestDeviceCache("dev"), "missing-port", nil, dualStack)
+		msg := newTestDNSMsgType("blocked.example", dns.TypeA)
+		msg.Question[0].Qclass = dns.ClassANY
+
+		resp, err := r.Resolve(msg, "dev")
+		if err != nil {
+			t.Fatalf("Resolve() error: %v", err)
+		}
+		if resp.Rcode != dns.RcodeSuccess || len(resp.Answer) != 1 {
+			t.Fatalf("got Rcode=%d len(Answer)=%d, want NOERROR with 1 record", resp.Rcode, len(resp.Answer))
+		}
+		rec, ok := resp.Answer[0].(*dns.A)
+		if !ok || rec.Hdr.Class != dns.ClassINET || rec.A.String() != "203.0.113.10" {
+			t.Fatalf("answer = %v, want IN A 203.0.113.10", resp.Answer[0])
+		}
+	})
 }
