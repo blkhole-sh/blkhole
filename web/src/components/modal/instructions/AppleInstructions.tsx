@@ -19,6 +19,35 @@ export default function AppleInstructions(props: Props) {
 			setDownloadFailed(true);
 		}
 	};
+	const rootCANote = () => {
+		if (!props.rootCAAvailable) return undefined;
+		if (isMacOS(props.device.os)) {
+			return (
+				<>
+					Firefox and Firefox-based browsers use the macOS trust store when{" "}
+					<code>security.enterprise_roots.enabled</code> is enabled in{" "}
+					<code>about:config</code>; otherwise download{" "}
+					<a
+						href="/api/ca.cer"
+						download="blkhole-root-ca.cer"
+						class="underline hover:text-zinc-700"
+					>
+						blkhole-root-ca.cer
+					</a>{" "}
+					and import it under{" "}
+					<strong>
+						Settings → Privacy &amp; Security → Certificates → View Certificates
+						→ Authorities
+					</strong>
+					.
+				</>
+			);
+		}
+		if (isIOS(props.device.os)) {
+			return "If a browser still shows a certificate warning after enabling full trust, force-close and reopen it so it reloads the updated trust store.";
+		}
+		return undefined;
+	};
 	return (
 		<>
 			<Instructions.Title>
@@ -43,7 +72,7 @@ export default function AppleInstructions(props: Props) {
 					Unable to download the profile. Please try again.
 				</p>
 			</Show>
-			<Instructions>
+			<Instructions note={rootCANote()}>
 				<Show when={isIOS(props.device.os)}>
 					<li>Tap the downloaded .mobileconfig file</li>
 					<li>
@@ -72,8 +101,13 @@ export default function AppleInstructions(props: Props) {
 					<li>
 						Go to{" "}
 						<span class="font-medium tracking-wide">
-							System Settings → Privacy & Security → Profiles
-						</span>
+							System Settings → General → Device Management
+						</span>{" "}
+						(or{" "}
+						<span class="font-medium tracking-wide">
+							Privacy &amp; Security → Profiles
+						</span>{" "}
+						on older macOS)
 					</li>
 					<li>
 						Select the profile and click{" "}
@@ -86,12 +120,16 @@ export default function AppleInstructions(props: Props) {
 							select the <span class="font-medium tracking-wide">System</span>{" "}
 							keychain, double-click{" "}
 							<span class="font-medium tracking-wide">blkhole Root CA</span>,
-							expand <span class="font-medium tracking-wide">Trust</span>, and
-							set{" "}
+							expand <span class="font-medium tracking-wide">Trust</span>, set{" "}
+							<span class="font-medium tracking-wide">
+								Secure Sockets Layer (SSL)
+							</span>{" "}
+							(or{" "}
 							<span class="font-medium tracking-wide">
 								When using this certificate
-							</span>{" "}
-							to <span class="font-medium tracking-wide">Always Trust</span>
+							</span>
+							) to <span class="font-medium tracking-wide">Always Trust</span>,
+							then close the window to save
 						</li>
 					</Show>
 				</Show>

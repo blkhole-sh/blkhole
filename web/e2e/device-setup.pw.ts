@@ -118,9 +118,17 @@ for (const device of devices) {
 				if (device.os === "iOS") {
 					await expect(dialog).toContainText("Certificate Trust Settings");
 					await expect(dialog).toContainText("blkhole Root CA");
+					await expect(dialog).toContainText("force-close and reopen");
 				} else {
 					await expect(dialog).toContainText("Keychain Access");
+					await expect(dialog).toContainText("Secure Sockets Layer (SSL)");
 					await expect(dialog).toContainText("Always Trust");
+					await expect(dialog).toContainText(
+						"security.enterprise_roots.enabled",
+					);
+					await expect(
+						dialog.getByRole("link", { name: "blkhole-root-ca.cer" }),
+					).toHaveAttribute("href", "/api/ca.cer");
 				}
 			}
 		}
