@@ -17,10 +17,10 @@ describe("editing a stored list source", () => {
 		expect(classifyListSource(source)).toEqual({ tab: "file" });
 	});
 
-	it.each([
-		"https://example.com/list",
-		"http://example.com/legacy",
-	])("opens %s in the URL editor", (source) => {
-		expect(classifyListSource(source)).toEqual({ tab: "url" });
-	});
+	it.each(["https://example.com/list", "http://example.com/legacy"])(
+		"opens %s in the URL editor",
+		(source) => {
+			expect(classifyListSource(source)).toEqual({ tab: "url" });
+		},
+	);
 });

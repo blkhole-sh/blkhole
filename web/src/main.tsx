@@ -1,6 +1,6 @@
-import { Route, Router } from "@solidjs/router";
-import { ErrorBoundary, lazy, Show, Suspense } from "solid-js";
-import { render } from "solid-js/web";
+import { createRouter } from "@solidjs/router";
+import { render } from "@solidjs/web";
+import { Errored, Loading, lazy, Show } from "solid-js";
 import "virtual:uno.css";
 import "./app.css";
 
@@ -21,6 +21,25 @@ import {
 	dnsRefreshPending,
 	setDnsRefreshPending,
 } from "./lib/dnsRefreshNotice";
+
+const Router = createRouter({
+	routes: [
+		{ path: "/auth/signin", component: SignIn },
+		{ path: "/auth/signup", component: SignUp },
+		{ path: "/blocked", component: Blocked },
+		{
+			path: "/",
+			component: AuthLayout,
+			children: [
+				{ path: "/", component: Dashboard },
+				{ path: "/devices", component: Devices },
+				{ path: "/lists", component: Lists },
+				{ path: "/schedules", component: Schedules },
+				{ path: "/settings", component: Settings },
+			],
+		},
+	],
+});
 
 const root = document.getElementById("root");
 
@@ -50,9 +69,9 @@ render(
 					</div>
 				</Show>
 			</div>
-			<Router
-				root={(props) => (
-					<ErrorBoundary
+			<Router>
+				{(props) => (
+					<Errored
 						fallback={() => (
 							<div role="alert" class="p-12 text-sm">
 								<p>This page could not be loaded.</p>
@@ -66,7 +85,7 @@ render(
 							</div>
 						)}
 					>
-						<Suspense
+						<Loading
 							fallback={
 								<p role="status" class="p-12 text-sm text-zinc-500">
 									Loading…
@@ -74,20 +93,9 @@ render(
 							}
 						>
 							{props.children}
-						</Suspense>
-					</ErrorBoundary>
+						</Loading>
+					</Errored>
 				)}
-			>
-				<Route path="/auth/signin" component={SignIn} />
-				<Route path="/auth/signup" component={SignUp} />
-				<Route path="/blocked" component={Blocked} />
-				<Route path="/" component={AuthLayout}>
-					<Route path="" component={Dashboard} />
-					<Route path="/devices" component={Devices} />
-					<Route path="/lists" component={Lists} />
-					<Route path="/schedules" component={Schedules} />
-					<Route path="/settings" component={Settings} />
-				</Route>
 			</Router>
 		</AuthProvider>
 	),

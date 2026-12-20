@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
 import { deleteDevice } from "~/lib/api";
-import { createAuthStore } from "./AuthContext";
+import { createAuthStore } from "./authStore";
 
 const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
 const oldUser = { id: 1, email: "old@example.test" };

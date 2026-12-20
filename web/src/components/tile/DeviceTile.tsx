@@ -1,5 +1,5 @@
 import { useNavigate } from "@solidjs/router";
-import { createSignal, Index, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import OSIcon from "~/components/icons/OSIcon";
 import ActionButton from "~/components/ui/ActionButton";
 import Tag from "~/components/ui/Tag";
@@ -38,8 +38,10 @@ export default function DeviceTile(props: Props) {
 	return (
 		<div
 			id={`device-${props.device.id}`}
-			class="py-5 grid grid-cols-1 gap-3 xl:col-span-full xl:grid-cols-subgrid xl:items-center xl:gap-x-8"
-			classList={{ "pt-0": props.first }}
+			class={[
+				"py-5 grid grid-cols-1 gap-3 xl:col-span-full xl:grid-cols-subgrid xl:items-center xl:gap-x-8",
+				{ "pt-0": props.first },
+			]}
 		>
 			<div class="min-w-0 min-h-6.5 flex items-center gap-4">
 				<OSIcon os={props.device.os} class="shrink-0" />
@@ -62,7 +64,7 @@ export default function DeviceTile(props: Props) {
 					when={props.device.scheduleNames.length > 0}
 					fallback={<p class="text-zinc-500">—</p>}
 				>
-					<Index each={props.device.scheduleNames}>
+					<For each={props.device.scheduleNames} keyed={false}>
 						{(name, i) => (
 							<Tag
 								onclick={() =>
@@ -72,7 +74,7 @@ export default function DeviceTile(props: Props) {
 								{name()}
 							</Tag>
 						)}
-					</Index>
+					</For>
 				</Show>
 			</div>
 			<div class="flex flex-wrap gap-6 xl:justify-end">

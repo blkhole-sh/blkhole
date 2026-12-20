@@ -12,12 +12,15 @@ export default function DeleteModal(props: Props) {
 	const [error, setError] = createSignal("");
 
 	let session = 0;
-	createEffect(() => {
-		if (!props.open) {
-			session++;
-			setError("");
-		}
-	});
+	createEffect(
+		() => props.open,
+		(open) => {
+			if (!open) {
+				session++;
+				setError("");
+			}
+		},
+	);
 
 	const handleConfirm = async () => {
 		const startedIn = session;

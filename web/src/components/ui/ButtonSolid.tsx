@@ -1,4 +1,5 @@
-import type { JSX, ParentProps } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import type { ParentProps } from "solid-js";
 import { cx } from "~/lib/utils";
 
 interface Props extends ParentProps {
@@ -15,7 +16,7 @@ export default function ButtonSolid(props: Props) {
 				"px-4 font-medium bg-black text-white cursor-pointer",
 				props.class || "py-2 text-sm",
 			)}
-			onclick={props.onclick}
+			onClick={props.onclick}
 		>
 			{props.children}
 		</button>
