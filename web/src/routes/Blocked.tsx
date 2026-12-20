@@ -1,9 +1,10 @@
-import { createResource, Show } from "solid-js";
+import { Show } from "solid-js";
 import Logo from "~/components/ui/Logo";
 import { getQuote } from "~/lib/api";
+import { createQuery } from "~/lib/hooks";
 
 export default function Blocked() {
-	const [quote] = createResource(getQuote);
+	const quote = createQuery(getQuote);
 
 	return (
 		<div class="relative min-h-dvh px-5 py-6 md:px-24 md:py-8 flex flex-col md:items-center md:justify-center">
@@ -14,7 +15,7 @@ export default function Blocked() {
 				<p class="mb-8 text-zinc-500 text-sm text-center tracking-wider">
 					THIS PAGE HAS BEEN BLOCKED.
 				</p>
-				<Show when={quote.state === "ready" && quote.latest}>
+				<Show when={quote.ready ? quote() : undefined}>
 					{(q) => (
 						<>
 							<p class="mb-4 font-display text-2xl text-center">

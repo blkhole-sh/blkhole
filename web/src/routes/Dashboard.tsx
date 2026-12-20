@@ -1,12 +1,8 @@
 import {
-	batch,
 	createMemo,
-	createResource,
 	createSignal,
 	For,
-	onCleanup,
-	onMount,
-	type ResourceReturn,
+	onSettled,
 	Show,
 	untrack,
 } from "solid-js";
@@ -27,19 +23,17 @@ import {
 	getQueryStats,
 	getSchedules,
 } from "~/lib/api";
+import { createQuery, type QueryState } from "~/lib/hooks";
 
 type TimeRange = "24h" | "7d" | "30d";
 const LOG_PAGE_SIZE = 8;
 
 // Keep the last successful response mounted only for the filters it belongs to.
-function panelData<T>(
-	[resource, { refetch }]: ResourceReturn<T>,
-	key = () => "",
-) {
+function panelData<T>(query: QueryState<T>, key = () => "") {
 	const snapshot = createMemo<{ key: string; data: T } | undefined>(
 		(previous) =>
-			resource.state === "ready"
-				? { key: untrack(key), data: resource.latest }
+			!query.loading && query.ready && query.latest !== undefined
+				? { key: untrack(key), data: query.latest }
 				: previous,
 	);
 	return {
@@ -47,9 +41,9 @@ function panelData<T>(
 			const last = snapshot();
 			return last?.key === key() ? last.data : undefined;
 		},
-		failed: () => !!resource.error,
+		failed: () => !!query.error,
 		retry: () => {
-			if (resource.error) void refetch();
+			if (query.error) query.refetch();
 		},
 	};
 }
@@ -73,7 +67,7 @@ export default function Dashboard() {
 	const [exportOpen, setExportOpen] = createSignal(false);
 	const statsKey = () => `${range()}:${deviceId()}`;
 	const stats = panelData(
-		createResource(
+		createQuery(
 			() => ({ tick: tick(), range: range(), deviceId: deviceId() }),
 			(source) =>
 				getQueryStats(
@@ -84,15 +78,15 @@ export default function Dashboard() {
 		statsKey,
 	);
 	const schedules = panelData(
-		createResource(
+		createQuery(
 			() => Math.floor(tick() / 300_000),
 			() => getSchedules(true),
 		),
 	);
-	const devices = panelData(createResource(getDevices));
-	const lists = panelData(createResource(getLists));
+	const devices = panelData(createQuery(getDevices));
+	const lists = panelData(createQuery(getLists));
 	const logs = panelData(
-		createResource(
+		createQuery(
 			() => ({
 				tick: tick(),
 				range: range(),
@@ -110,20 +104,18 @@ export default function Dashboard() {
 		() => `${statsKey()}:${logPage()}`,
 	);
 	const panels = [stats, logs, schedules, devices, lists];
-	const selectDevice = (id: string) =>
-		batch(() => {
-			setLogPage(0);
-			setDeviceId(id);
-		});
-	const selectRange = (value: TimeRange) =>
-		batch(() => {
-			setLogPage(0);
-			setRange(value);
-		});
+	const selectDevice = (id: string) => {
+		setLogPage(0);
+		setDeviceId(id);
+	};
+	const selectRange = (value: TimeRange) => {
+		setLogPage(0);
+		setRange(value);
+	};
 
-	onMount(() => {
+	onSettled(() => {
 		const id = setInterval(() => setTick(Date.now()), 10_000);
-		onCleanup(() => clearInterval(id));
+		return () => clearInterval(id);
 	});
 
 	const formatDate = () => {

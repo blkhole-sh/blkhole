@@ -69,7 +69,7 @@ export default function DashboardSidebar(props: Props) {
 								<button
 									type="button"
 									class="flex flex-col text-left cursor-pointer"
-									onclick={() => navigate(`/schedules#schedule-${schedule.id}`)}
+									onClick={() => navigate(`/schedules#schedule-${schedule.id}`)}
 								>
 									<span class="max-w-full break-words font-medium text-sm tracking-wider">
 										{schedule.name}
@@ -106,7 +106,7 @@ export default function DashboardSidebar(props: Props) {
 										<button
 											type="button"
 											class="flex items-baseline justify-between gap-4 text-left cursor-pointer"
-											onclick={() => navigate(`/lists#list-${list.id}`)}
+											onClick={() => navigate(`/lists#list-${list.id}`)}
 										>
 											<span class="min-w-0 truncate font-medium text-sm tracking-wider">
 												{list.name}
@@ -146,7 +146,7 @@ export default function DashboardSidebar(props: Props) {
 									<button
 										type="button"
 										class="flex flex-row items-center gap-3 text-left cursor-pointer"
-										onclick={() => navigate(`/devices#device-${row.deviceId}`)}
+										onClick={() => navigate(`/devices#device-${row.deviceId}`)}
 									>
 										<OSIcon os={deviceFor(row.deviceId)?.os ?? ""} />
 										<span class="min-w-0 flex flex-col">

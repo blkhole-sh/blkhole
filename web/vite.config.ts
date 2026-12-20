@@ -1,12 +1,12 @@
 import { defineConfig } from "vite";
-import solid from "vite-plugin-solid";
+import solid from "@solidjs/vite-plugin";
 import UnoCSS from "unocss/vite";
 import { resolve } from "path";
-import compression from "vite-plugin-compression";
+import { compression } from "vite-plugin-compression2";
 import { readFileSync } from "fs";
 
 const { version } = JSON.parse(
-	readFileSync(resolve(__dirname, "./package.json"), "utf-8"),
+	readFileSync(resolve(import.meta.dirname, "./package.json"), "utf-8"),
 );
 
 export default defineConfig({
@@ -22,21 +22,13 @@ export default defineConfig({
 		solid(),
 		UnoCSS(),
 		compression({
-			algorithm: "brotliCompress",
-			ext: ".br",
+			algorithms: ["brotliCompress", "gzip"],
 			threshold: 1024,
-			deleteOriginFile: false,
-		}),
-		compression({
-			algorithm: "gzip",
-			ext: ".gz",
-			threshold: 1024,
-			deleteOriginFile: false,
 		}),
 	],
 	resolve: {
 		alias: {
-			"~": resolve(__dirname, "./src"),
+			"~": resolve(import.meta.dirname, "./src"),
 		},
 	},
 	build: {
@@ -57,8 +49,13 @@ export default defineConfig({
 		},
 		rollupOptions: {
 			output: {
-				manualChunks: {
-					vendor: ["solid-js", "@solidjs/router"],
+				manualChunks(id) {
+					if (
+						id.includes("node_modules/solid-js") ||
+						id.includes("node_modules/@solidjs/")
+					) {
+						return "vendor";
+					}
 				},
 			},
 		},

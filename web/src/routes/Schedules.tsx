@@ -1,10 +1,10 @@
-import { createResource, createSignal, For, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import PageShell from "~/components/layout/PageShell";
 import ScheduleModal from "~/components/modal/ScheduleModal";
 import ScheduleTile from "~/components/tile/ScheduleTile";
 import EmptyState from "~/components/ui/EmptyState";
 import { getSchedules } from "~/lib/api";
-import { useScrollToHash } from "~/lib/hooks";
+import { createQuery, useScrollToHash } from "~/lib/hooks";
 import type { Schedule } from "~/lib/model";
 
 export default function Schedules() {
@@ -12,8 +12,8 @@ export default function Schedules() {
 	const [editingSchedule, setEditingSchedule] = createSignal<Schedule | null>(
 		null,
 	);
-	const [schedules, { refetch }] = createResource(() => getSchedules());
-	useScrollToHash(() => schedules.state === "ready");
+	const schedules = createQuery(() => getSchedules());
+	useScrollToHash(() => schedules.ready);
 
 	const handleCreate = () => {
 		setEditingSchedule(null);
@@ -28,7 +28,7 @@ export default function Schedules() {
 	const handleSaved = () => {
 		setModalOpen(false);
 		setEditingSchedule(null);
-		refetch();
+		schedules.refetch();
 	};
 
 	return (
@@ -58,8 +58,8 @@ export default function Schedules() {
 									schedule={schedule}
 									first={index() === 0}
 									onEdit={handleEdit}
-									onDeleted={refetch}
-									onUpdated={refetch}
+									onDeleted={() => schedules.refetch()}
+									onUpdated={() => schedules.refetch()}
 								/>
 							)}
 						</For>

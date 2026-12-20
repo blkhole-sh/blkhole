@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
-import { deleteAccountAndLogout } from "~/components/modal/DeleteAccountModal";
-import { createAuthStore } from "~/context/AuthContext";
+import { deleteAccountAndLogout } from "~/components/modal/deleteAccount";
+import { createAuthStore } from "~/context/authStore";
 import { createList, deleteList, updateList } from "./api";
 import { dnsRefreshPending, setDnsRefreshPending } from "./dnsRefreshNotice";
 

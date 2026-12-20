@@ -1,8 +1,8 @@
+import type { JSX } from "@solidjs/web";
 import {
 	children,
 	createEffect,
 	createSignal,
-	type JSX,
 	type ParentProps,
 	Show,
 } from "solid-js";
@@ -30,19 +30,19 @@ function MultiStepModal(props: Props) {
 	const [step, setStep] = createSignal(0);
 	const resolved = children(() => props.children);
 
-	createEffect(() => {
-		if (props.open && !ref.open) {
-			ref.showModal();
-			// Focus the dialog itself to prevent auto-focus on close button
-			setTimeout(() => ref.focus(), 0);
-		} else if (!props.open && ref.open) {
-			ref.close();
-		}
-	});
-
-	createEffect(() => {
-		if (!props.open) setStep(0);
-	});
+	createEffect(
+		() => props.open,
+		(open) => {
+			if (open && !ref.open) {
+				ref.showModal();
+				// Focus the dialog itself to prevent auto-focus on close button
+				setTimeout(() => ref.focus(), 0);
+			} else if (!open && ref.open) {
+				ref.close();
+			}
+			if (!open) setStep(0);
+		},
+	);
 
 	const steps = () => (resolved.toArray() as JSX.Element[]).filter(Boolean);
 	const isFirst = () => step() === 0;
