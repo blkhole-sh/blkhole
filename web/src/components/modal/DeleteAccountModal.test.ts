@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
-import { createAuthStore } from "~/context/AuthContext";
-import { deleteAccountAndLogout } from "./DeleteAccountModal";
+import { createAuthStore } from "~/context/authStore";
+import { deleteAccountAndLogout } from "./deleteAccount";
 
 const user = {
 	id: 1,

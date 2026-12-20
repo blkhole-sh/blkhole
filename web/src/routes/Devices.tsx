@@ -1,17 +1,17 @@
-import { createResource, createSignal, For, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import PageShell from "~/components/layout/PageShell";
 import DeviceModal from "~/components/modal/DeviceModal";
 import DeviceTile from "~/components/tile/DeviceTile";
 import EmptyState from "~/components/ui/EmptyState";
 import { getDevices } from "~/lib/api";
-import { useScrollToHash } from "~/lib/hooks";
+import { createQuery, useScrollToHash } from "~/lib/hooks";
 import type { Device } from "~/lib/model";
 
 export default function Devices() {
 	const [modalOpen, setModalOpen] = createSignal(false);
 	const [editingDevice, setEditingDevice] = createSignal<Device | null>(null);
-	const [devices, { refetch }] = createResource(getDevices);
-	useScrollToHash(() => devices.state === "ready");
+	const devices = createQuery(getDevices);
+	useScrollToHash(() => devices.ready);
 
 	const handleAdd = () => {
 		setEditingDevice(null);
@@ -26,7 +26,7 @@ export default function Devices() {
 	const handleSaved = () => {
 		setModalOpen(false);
 		setEditingDevice(null);
-		refetch();
+		devices.refetch();
 	};
 
 	return (
@@ -56,7 +56,7 @@ export default function Devices() {
 									device={device}
 									first={index() === 0}
 									onEdit={handleEdit}
-									onDeleted={refetch}
+									onDeleted={() => devices.refetch()}
 								/>
 							)}
 						</For>

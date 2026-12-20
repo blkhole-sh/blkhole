@@ -1,10 +1,11 @@
-import { createResource, createSignal, Show } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import PageShell from "~/components/layout/PageShell";
 import DeleteAccountModal from "~/components/modal/DeleteAccountModal";
 import AccountSettings from "~/components/settings/AccountSettings";
 import DNSSettings from "~/components/settings/DNSSettings";
 import { useAuth } from "~/context/AuthContext";
 import { getSettings, updateAccount, updateSettings } from "~/lib/api";
+import { createQuery } from "~/lib/hooks";
 import type { User } from "~/lib/model";
 import {
 	compose,
@@ -17,7 +18,7 @@ export default function Settings() {
 	const auth = useAuth();
 	const [deleteModalOpen, setDeleteModalOpen] = createSignal(false);
 	const isAdmin = () => auth.user()?.isAdmin === true;
-	const [settings, { mutate }] = createResource(isAdmin, getSettings);
+	const settings = createQuery(isAdmin, getSettings);
 	const [emailDraft, setEmail] = createSignal<string>();
 	const [timezoneDraft, setTimezone] = createSignal<string>();
 	const savedTimezone = () => auth.user()?.timezone || "UTC";
@@ -85,7 +86,7 @@ export default function Settings() {
 					!upstreamDNSError() &&
 					updateSettings(sentDNS.trim())
 						.then((updated) => {
-							mutate(updated);
+							settings.mutate(updated);
 							if (dnsDraft() === sentDNS) setUpstreamDNS(undefined);
 						})
 						.catch(() =>

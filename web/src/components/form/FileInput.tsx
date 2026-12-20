@@ -34,11 +34,13 @@ export default function FileInput(props: Props) {
 			</p>
 			<label
 				for={inputId}
-				class="border-2 border-dashed p-4 sm:p-8 text-center flex flex-col items-center gap-2 cursor-pointer"
-				classList={{
-					"border-black": dragOver(),
-					"border-zinc-200": !dragOver(),
-				}}
+				class={[
+					"border-2 border-dashed p-4 sm:p-8 text-center flex flex-col items-center gap-2 cursor-pointer",
+					{
+						"border-black": dragOver(),
+						"border-zinc-200": !dragOver(),
+					},
+				]}
 				onDragOver={(e) => {
 					e.preventDefault();
 					setDragOver(true);
