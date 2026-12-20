@@ -47,6 +47,7 @@ The repository lives at `blkhole-sh/blkhole` (moved from `Lemon3Studio/blkhole`;
 - Always branch from `main`
 - Always submit work via PR — never push directly to any branch
 - PRs always target `main`
+- Do not commit built `static/` assets in PRs — CI rebuilds `static/` on `main` when `web/` changes
 
 ## Commit Messages
 
@@ -78,6 +79,8 @@ go build ./...                 # verify build
 # create a new migration (requires goose installed)
 goose -dir internal/db/migrations create name_of_migration sql
 ```
+
+```sh
 # Frontend (run from web/)
 bun run dev                    # dev server
 bun run build                  # production build
