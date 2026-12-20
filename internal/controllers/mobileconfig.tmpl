@@ -6,7 +6,7 @@
     <key>PayloadDisplayName</key>
     <string>blkhole for {{ .DeviceName | xml }}</string>
     <key>PayloadDescription</key>
-    <string>Adds encrypted DNS configuration to iOS 14 (or newer) based systems</string>
+    <string>Adds encrypted DNS configuration{{ if .RootCACert }} and the blkhole Root CA{{ end }} to iOS 14 (or newer) and macOS systems</string>
     <key>PayloadIdentifier</key>
     <string>sh.blkhole.{{ .DeviceHash | xml }}</string>
     <key>PayloadType</key>
@@ -51,6 +51,26 @@
             <key>ProhibitDisablement</key>
             <false/>
         </dict>
+{{- if .RootCACert }}
+        <dict>
+            <key>PayloadType</key>
+            <string>com.apple.security.root</string>
+            <key>PayloadIdentifier</key>
+            <string>sh.blkhole.{{ .DeviceHash | xml }}.ca</string>
+            <key>PayloadUUID</key>
+            <string>{{ .CAUUID | xml }}</string>
+            <key>PayloadVersion</key>
+            <integer>1</integer>
+            <key>PayloadDisplayName</key>
+            <string>blkhole Root CA</string>
+            <key>PayloadDescription</key>
+            <string>Installs the blkhole Root CA certificate for HTTPS block pages</string>
+            <key>PayloadCertificateFileName</key>
+            <string>blkhole-root-ca.cer</string>
+            <key>PayloadContent</key>
+            <data>{{ .RootCACert | xml }}</data>
+        </dict>
+{{- end }}
     </array>
 </dict>
 </plist>

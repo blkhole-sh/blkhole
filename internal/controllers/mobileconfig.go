@@ -1,8 +1,10 @@
 package controllers
 
 import (
+	"bytes"
 	"crypto/rand"
 	_ "embed"
+	"encoding/base64"
 	"encoding/xml"
 	"fmt"
 	"log"
@@ -52,14 +54,16 @@ type mobileConfigController struct {
 	domain      string
 	devices     repos.DeviceRepo
 	authService services.AuthService
+	ca          services.RootCAService
 }
 
 // NewMobileConfigController creates a new MobileConfigController instance
-func NewMobileConfigController(domain string, devices repos.DeviceRepo, authService services.AuthService) MobileConfigController {
+func NewMobileConfigController(domain string, devices repos.DeviceRepo, authService services.AuthService, ca services.RootCAService) MobileConfigController {
 	return &mobileConfigController{
 		domain:      domain,
 		devices:     devices,
 		authService: authService,
+		ca:          ca,
 	}
 }
 
@@ -110,6 +114,19 @@ func (mc *mobileConfigController) GenerateConfig(w http.ResponseWriter, r *http.
 		return
 	}
 
+	var rootCACert, caUUID string
+	if mc.ca != nil {
+		if cert := mc.ca.RootCertificate(); cert != nil && len(cert.Raw) > 0 {
+			caUUID, err = generateUUID()
+			if err != nil {
+				log.Printf("failed to generate uuid: %v", err)
+				http.Error(w, "Unable to generate uuid", http.StatusInternalServerError)
+				return
+			}
+			rootCACert = base64.StdEncoding.EncodeToString(cert.Raw)
+		}
+	}
+
 	// Build server URL using device hash (required for DNS query endpoint)
 	serverURL := "https://" + device.SetupHostname(mc.domain) + "/dns-query"
 
@@ -119,22 +136,29 @@ func (mc *mobileConfigController) GenerateConfig(w http.ResponseWriter, r *http.
 		DeviceName string
 		UUID       string
 		DNSUUID    string
+		CAUUID     string
+		RootCACert string
 		ServerURL  string
 	}{
 		DeviceHash: device.Hash,
 		DeviceName: device.Name,
 		UUID:       uuid1,
 		DNSUUID:    uuid2,
+		CAUUID:     caUUID,
+		RootCACert: rootCACert,
 		ServerURL:  serverURL,
+	}
+
+	// Render before writing headers so template errors return a clean 500
+	var buf bytes.Buffer
+	if err := mobileConfigTemplate.Execute(&buf, data); err != nil {
+		log.Printf("failed to execute mobile config template: %v", err)
+		http.Error(w, "Unable to generate mobile config", http.StatusInternalServerError)
+		return
 	}
 
 	// Set response headers
 	w.Header().Set("Content-Type", "application/x-apple-aspen-config")
 	w.Header().Set("Content-Disposition", `attachment; filename="blkhole.mobileconfig"`)
-
-	// Execute template
-	if err := mobileConfigTemplate.Execute(w, data); err != nil {
-		log.Printf("failed to execute mobile config template: %v", err)
-		http.Error(w, "Unable to generate mobile config", http.StatusInternalServerError)
-	}
+	_, _ = w.Write(buf.Bytes())
 }

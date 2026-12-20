@@ -70,6 +70,13 @@ for (const device of devices) {
 				await expect(dialog).not.toContainText(
 					/automatic template|\b(?:\d{1,3}\.){3}\d{1,3}\b/i,
 				);
+				await expect(
+					dialog.getByRole("link", { name: "DOWNLOAD ROOT CA CERTIFICATE" }),
+				).toHaveAttribute("href", "/api/ca.cer");
+				await expect(dialog).toContainText(
+					"Trusted Root Certification Authorities",
+				);
+				await expect(dialog).toContainText("security.enterprise_roots.enabled");
 				break;
 			case "Linux":
 				await expect(dialog).toContainText(`host='${host}'`);
@@ -80,10 +87,20 @@ for (const device of devices) {
 				await expect(dialog).toContainText(
 					"sudo systemctl restart systemd-resolved",
 				);
+				await expect(
+					dialog.getByRole("link", { name: "DOWNLOAD ROOT CA CERTIFICATE" }),
+				).toHaveAttribute("href", "/api/ca.cer");
+				await expect(dialog).toContainText("update-ca-certificates");
+				await expect(dialog).toContainText("Firefox");
 				break;
 			case "Android":
 				await expect(dialog).toContainText("Private DNS provider hostname");
 				await expect(dialog.getByText(host, { exact: true })).toBeVisible();
+				await expect(
+					dialog.getByRole("link", { name: "DOWNLOAD ROOT CA CERTIFICATE" }),
+				).toHaveAttribute("href", "/api/ca.cer");
+				await expect(dialog).toContainText("CA certificate");
+				await expect(dialog).toContainText("Use third party CA certificates");
 				break;
 			default: {
 				const download = page.waitForEvent("download");
@@ -93,6 +110,13 @@ for (const device of devices) {
 				expect((await download).suggestedFilename()).toBe(
 					"blkhole.mobileconfig",
 				);
+				if (device.os === "iOS") {
+					await expect(dialog).toContainText("Certificate Trust Settings");
+					await expect(dialog).toContainText("blkhole Root CA");
+				} else {
+					await expect(dialog).toContainText("Keychain Access");
+					await expect(dialog).toContainText("Always Trust");
+				}
 			}
 		}
 		const overflowing = await dialog.evaluate((el) =>
