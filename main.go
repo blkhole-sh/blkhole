@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -23,6 +24,7 @@ import (
 	"github.com/blkhole-sh/blkhole/internal/cache"
 	"github.com/blkhole-sh/blkhole/internal/controllers"
 	schema "github.com/blkhole-sh/blkhole/internal/db"
+	"github.com/blkhole-sh/blkhole/internal/middleware"
 	"github.com/blkhole-sh/blkhole/internal/repos"
 	"github.com/blkhole-sh/blkhole/internal/routes"
 	"github.com/blkhole-sh/blkhole/internal/servers"
@@ -335,6 +337,13 @@ func instanceHostPolicy(domain string) autocert.HostPolicy {
 	}
 }
 
+// acmeHTTPHandler serves ACME HTTP-01 challenges directly, applies the foreign
+// host 302/204 handling to plain-HTTP requests, and preserves autocert's
+// default HTTP-to-HTTPS redirect for own hostnames.
+func acmeHTTPHandler(m *autocert.Manager, domain string) http.Handler {
+	return m.HTTPHandler(middleware.BlockedHostRedirect(domain)(m.HTTPHandler(nil)))
+}
+
 // isOwnDomainScope reports whether host belongs to the instance's own domain
 // hierarchy so unauthorized subdomains are rejected by autocert instead of
 // falling back to the private Root CA.
@@ -432,7 +441,7 @@ func initTLS(domain string) (*tls.Config, *tls.Config) {
 	// Start ACME HTTP Challenge server on :80 for Let's Encrypt certificate verification
 	go func() {
 		log.Println("starting acme http server on :80")
-		if err := servers.NewHTTPServer(":80", m.HTTPHandler(nil)).ListenAndServe(); err != nil {
+		if err := servers.NewHTTPServer(":80", acmeHTTPHandler(m, domain)).ListenAndServe(); err != nil {
 			log.Printf("acme http server error: %v", err)
 		}
 	}()
@@ -464,6 +473,10 @@ func initDependencies(cfg *Config, db *sql.DB) {
 func initRouter(cfg *Config) *chi.Mux {
 	// Create a new router using chi
 	r := chi.NewRouter()
+
+	// Intercept foreign hosts before logging so intercepted third-party paths,
+	// query parameters, and cookies are never written to server logs.
+	r.Use(middleware.BlockedHostRedirect(cfg.Domain))
 
 	// Add some middleware for better logging and recovery
 	r.Use(chimw.Logger)
