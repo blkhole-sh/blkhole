@@ -49,6 +49,7 @@ type Config struct {
 	Port          string
 	UpstreamDNS   string
 	Secret        []byte
+	RootCA        services.RootCAService
 	HTTPTLSConfig *tls.Config
 	DNSTLSConfig  *tls.Config
 }
@@ -88,6 +89,7 @@ var (
 	dohController          controllers.DoHController
 	listController         controllers.ListController
 	mobileConfigController controllers.MobileConfigController
+	caController           controllers.CAController
 	scheduleController     controllers.ScheduleController
 	quoteController        controllers.QuoteController
 	authController         controllers.AuthController
@@ -215,7 +217,7 @@ func initServices(secret []byte, upstreamDNS string) {
 	authService = services.NewAuthService(users, schedules, cryptoService, tokenAuth, factors, secret)
 }
 
-func initControllers(domain string) {
+func initControllers(domain string, ca services.RootCAService) {
 	// Production mode serves over HTTPS, so auth cookies must be Secure
 	secureCookies := domain != "" && domain != "localhost"
 
@@ -223,7 +225,8 @@ func initControllers(domain string) {
 	userController = controllers.NewUserController(users, contentBlocker, authService, cryptoService, secureCookies)
 	dohController = controllers.NewDoHController(resolver)
 	listController = controllers.NewListController(lists, listService, authService)
-	mobileConfigController = controllers.NewMobileConfigController(domain, devices, authService)
+	mobileConfigController = controllers.NewMobileConfigController(domain, devices, authService, ca)
+	caController = controllers.NewCAController(ca)
 	scheduleController = controllers.NewScheduleController(schedules, devices, lists, contentBlocker, authService)
 	quoteController = controllers.NewQuoteController()
 	authController = controllers.NewAuthController(authService, listService, secureCookies)
@@ -376,7 +379,20 @@ func splitTLSConfigs(domain string, base *tls.Config, ca services.RootCAService)
 	return httpTLS, dnsTLS
 }
 
-func initTLS(domain string) (*tls.Config, *tls.Config) {
+func initRootCA() services.RootCAService {
+	caDir := configPath("ca")
+	log.Printf("TLS: using Root CA directory: %s", caDir)
+
+	// Keep autocert HTTPS, DoT, and DoQ available even if private CA init fails.
+	ca, err := services.NewRootCAService(caDir)
+	if err != nil {
+		log.Printf("TLS: Root CA initialization failed, third-party TLS signing disabled: %v", err)
+		return nil
+	}
+	return ca
+}
+
+func initTLS(domain string, ca services.RootCAService) (*tls.Config, *tls.Config) {
 	domain = canonicalDomain(domain)
 	// Only initialize TLS for production mode (when domain is set and not localhost)
 	if domain == "" || domain == "localhost" {
@@ -384,16 +400,8 @@ func initTLS(domain string) (*tls.Config, *tls.Config) {
 	}
 
 	certDir := configPath("certs")
-	caDir := configPath("ca")
 	log.Printf("TLS: using certificate cache directory: %s", certDir)
-	log.Printf("TLS: using Root CA directory: %s", caDir)
 	log.Printf("TLS: allowing root domain and single-level subdomains for: %s", domain)
-
-	// Keep autocert HTTPS, DoT, and DoQ available even if private CA init fails.
-	ca, err := services.NewRootCAService(caDir)
-	if err != nil {
-		log.Printf("TLS: Root CA initialization failed, third-party TLS signing disabled: %v", err)
-	}
 
 	m := &autocert.Manager{
 		Cache:      autocert.DirCache(certDir),
@@ -429,7 +437,7 @@ func initDependencies(cfg *Config, db *sql.DB) {
 	}
 	initCaches()
 	initServices(cfg.Secret, upstreamDNS)
-	initControllers(cfg.Domain)
+	initControllers(cfg.Domain, cfg.RootCA)
 	initWeb()
 }
 
@@ -464,7 +472,7 @@ func initRouter(cfg *Config) *chi.Mux {
 	}))
 
 	// Initialize routes
-	routes.InitAPI(r, authController, userController, deviceController, listController, scheduleController, statsController, quoteController, mobileConfigController, settingsController, webController, queryLogController, tokenAuth)
+	routes.InitAPI(r, authController, userController, deviceController, listController, scheduleController, statsController, quoteController, caController, mobileConfigController, settingsController, webController, queryLogController, tokenAuth)
 	routes.InitWeb(r, webController, &webFS, devMode)
 	routes.InitDoH(r, dohController, cfg.Domain)
 
@@ -483,10 +491,11 @@ func main() {
 
 	// Initialize dependencies
 	db := initDatabase()
+	cfg.RootCA = initRootCA()
 	initDependencies(cfg, db)
 
 	// Initialize TLS configurations (for production mode with domain)
-	cfg.HTTPTLSConfig, cfg.DNSTLSConfig = initTLS(cfg.Domain)
+	cfg.HTTPTLSConfig, cfg.DNSTLSConfig = initTLS(cfg.Domain, cfg.RootCA)
 
 	// Initialize content blocker
 	if err = contentBlocker.Init(); err != nil {

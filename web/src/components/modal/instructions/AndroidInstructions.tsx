@@ -34,6 +34,47 @@ export default function AndroidInstructions(props: Props) {
 					Tap <span class="font-medium tracking-wide">Save</span>
 				</li>
 			</Instructions>
+			<div class="flex flex-col gap-4">
+				<Instructions.Title>
+					Install the blkhole Root CA so HTTPS block pages display without
+					certificate warnings.
+				</Instructions.Title>
+				<a
+					href="/api/ca.cer"
+					download="blkhole-root-ca.cer"
+					class="self-start text-sm text-black font-medium underline tracking-wider hover:text-zinc-600"
+				>
+					DOWNLOAD ROOT CA CERTIFICATE
+				</a>
+				<Instructions
+					heading="ROOT CA INSTALLATION"
+					note={
+						<>
+							Firefox for Android ignores user-installed CAs by default: open{" "}
+							<strong>Settings → About Firefox</strong>, tap the Firefox logo 5
+							times, then enable{" "}
+							<strong>Secret Settings → Use third party CA certificates</strong>
+							.
+						</>
+					}
+				>
+					<li>Download the Root CA certificate using the link above</li>
+					<li>
+						Go to{" "}
+						<span class="font-medium tracking-wide">
+							Settings → Security & privacy → Encryption & credentials → Install
+							a certificate → CA certificate
+						</span>{" "}
+						(or search{" "}
+						<span class="font-medium tracking-wide">Install a certificate</span>{" "}
+						in Settings)
+					</li>
+					<li>
+						Tap <span class="font-medium tracking-wide">Install anyway</span>{" "}
+						and select <code>blkhole-root-ca.cer</code>
+					</li>
+				</Instructions>
+			</div>
 		</>
 	);
 }

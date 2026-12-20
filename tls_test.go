@@ -110,11 +110,15 @@ func TestSplitTLSConfigsDispatch(t *testing.T) {
 }
 
 func TestInitTLSLocalMode(t *testing.T) {
-	httpTLS, dnsTLS := initTLS("localhost")
+	ca, err := services.NewRootCAService(filepath.Join(t.TempDir(), "ca"))
+	if err != nil {
+		t.Fatalf("NewRootCAService failed: %v", err)
+	}
+	httpTLS, dnsTLS := initTLS("localhost", ca)
 	if httpTLS != nil || dnsTLS != nil {
 		t.Fatalf("initTLS(localhost) = (%v, %v), want (nil, nil)", httpTLS, dnsTLS)
 	}
-	httpTLS, dnsTLS = initTLS("")
+	httpTLS, dnsTLS = initTLS("", nil)
 	if httpTLS != nil || dnsTLS != nil {
 		t.Fatalf("initTLS(\"\") = (%v, %v), want (nil, nil)", httpTLS, dnsTLS)
 	}

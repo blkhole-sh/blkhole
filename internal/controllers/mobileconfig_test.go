@@ -1,11 +1,15 @@
 package controllers
 
 import (
+	"bytes"
 	"context"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/xml"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -87,6 +91,10 @@ func TestGenerateConfig(t *testing.T) {
 			2: {ID: 2, UserID: 200, Name: "Other's Device", Hash: "hash2"},
 		},
 	}
+	ca, err := services.NewRootCAService(filepath.Join(t.TempDir(), "ca"))
+	if err != nil {
+		t.Fatalf("NewRootCAService failed: %v", err)
+	}
 
 	tests := []struct {
 		name           string
@@ -140,7 +148,7 @@ func TestGenerateConfig(t *testing.T) {
 				currentUser: tt.currentUser,
 				err:         tt.authErr,
 			}
-			controller := NewMobileConfigController("example.com", deviceRepo, authService)
+			controller := NewMobileConfigController("example.com", deviceRepo, authService, ca)
 
 			req := httptest.NewRequest("GET", "https://alias.invalid/devices/"+tt.deviceID+"/config", nil)
 
@@ -179,22 +187,105 @@ func TestGenerateConfig(t *testing.T) {
 					t.Errorf("unexpected display name: %q", display.Text)
 				}
 				content := profile.Dict.value(t, "PayloadContent")
-				if content.XMLName.Local != "array" || len(content.Children) != 1 {
-					t.Fatalf("unexpected payload content: %+v", content)
+				if content.XMLName.Local != "array" || len(content.Children) != 2 {
+					t.Fatalf("expected 2 payloads in PayloadContent, got %+v", content)
 				}
-				settings := content.Children[0].value(t, "DNSSettings")
+
+				// Payload 0: DNS over HTTPS
+				dnsPayload := content.Children[0]
+				if typ := dnsPayload.value(t, "PayloadType"); typ.XMLName.Local != "string" || typ.Text != "com.apple.dnsSettings.managed" {
+					t.Errorf("unexpected DNS PayloadType: %q", typ.Text)
+				}
+				if ident := dnsPayload.value(t, "PayloadIdentifier"); ident.XMLName.Local != "string" || ident.Text != "sh.blkhole.hash1.settings" {
+					t.Errorf("unexpected DNS PayloadIdentifier: %q", ident.Text)
+				}
+				settings := dnsPayload.value(t, "DNSSettings")
 				if url := settings.value(t, "ServerURL"); url.XMLName.Local != "string" || url.Text != "https://hash1.example.com/dns-query" {
 					t.Errorf("unexpected DNS ServerURL: %q", url.Text)
 				}
 
-				// Verify UUIDs are generated
-				uuidRegex := regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}`)
-				matches := uuidRegex.FindAllString(w.Body.String(), -1)
-				if len(matches) < 2 {
-					t.Errorf("expected at least 2 UUIDs in body, found %d", len(matches))
+				// Payload 1: Root CA certificate
+				caPayload := content.Children[1]
+				if typ := caPayload.value(t, "PayloadType"); typ.XMLName.Local != "string" || typ.Text != "com.apple.security.root" {
+					t.Errorf("unexpected CA PayloadType: %q", typ.Text)
+				}
+				if ident := caPayload.value(t, "PayloadIdentifier"); ident.XMLName.Local != "string" || ident.Text != "sh.blkhole.hash1.ca" {
+					t.Errorf("unexpected CA PayloadIdentifier: %q", ident.Text)
+				}
+				if file := caPayload.value(t, "PayloadCertificateFileName"); file.XMLName.Local != "string" || file.Text != "blkhole-root-ca.cer" {
+					t.Errorf("unexpected CA PayloadCertificateFileName: %q", file.Text)
+				}
+				certData := caPayload.value(t, "PayloadContent")
+				if certData.XMLName.Local != "data" {
+					t.Fatalf("expected <data> element for CA PayloadContent, got <%s>", certData.XMLName.Local)
+				}
+				certDER, err := base64.StdEncoding.DecodeString(strings.TrimSpace(certData.Text))
+				if err != nil {
+					t.Fatalf("failed to decode base64 CA PayloadContent: %v", err)
+				}
+				parsedCert, err := x509.ParseCertificate(certDER)
+				if err != nil {
+					t.Fatalf("embedded CA certificate is not valid X.509 DER: %v", err)
+				}
+				if !parsedCert.IsCA || !bytes.Equal(parsedCert.Raw, ca.RootCertificate().Raw) {
+					t.Errorf("embedded CA certificate does not match active Root CA")
+				}
+
+				// Verify all 3 payload UUIDs are valid v4 and strictly distinct
+				uuidRegex := regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+				uuids := []string{
+					profile.Dict.value(t, "PayloadUUID").Text,
+					dnsPayload.value(t, "PayloadUUID").Text,
+					caPayload.value(t, "PayloadUUID").Text,
+				}
+				seen := make(map[string]bool, len(uuids))
+				for _, u := range uuids {
+					if !uuidRegex.MatchString(u) {
+						t.Errorf("invalid UUID v4 %q", u)
+					}
+					if seen[u] {
+						t.Errorf("duplicate PayloadUUID %q", u)
+					}
+					seen[u] = true
 				}
 			}
 		})
+	}
+}
+
+func TestGenerateConfigWithoutRootCA(t *testing.T) {
+	deviceRepo := &mockDeviceRepo{
+		devices: map[int]*model.Device{
+			1: {ID: 1, UserID: 100, Name: "iPhone", Hash: "hash1"},
+		},
+	}
+	authService := &mockAuthService{currentUser: &model.User{ID: 100}}
+	controller := NewMobileConfigController("example.com", deviceRepo, authService, nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/devices/1/config", nil)
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("id", "1")
+	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+
+	w := httptest.NewRecorder()
+	controller.GenerateConfig(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", w.Code, http.StatusOK)
+	}
+	var profile struct {
+		XMLName xml.Name     `xml:"plist"`
+		Dict    plistElement `xml:"dict"`
+	}
+	if err := xml.Unmarshal(w.Body.Bytes(), &profile); err != nil {
+		t.Fatalf("invalid profile XML: %v", err)
+	}
+	content := profile.Dict.value(t, "PayloadContent")
+	if content.XMLName.Local != "array" || len(content.Children) != 1 {
+		t.Fatalf("expected 1 payload without Root CA, got %d", len(content.Children))
+	}
+	if typ := content.Children[0].value(t, "PayloadType"); typ.Text != "com.apple.dnsSettings.managed" {
+		t.Errorf("unexpected PayloadType: %q", typ.Text)
 	}
 }
 

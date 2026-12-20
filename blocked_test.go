@@ -1,6 +1,9 @@
 package main
 
 import (
+	"bytes"
+	"crypto/x509"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -8,6 +11,7 @@ import (
 	"testing"
 
 	schema "github.com/blkhole-sh/blkhole/internal/db"
+	"github.com/blkhole-sh/blkhole/internal/services"
 )
 
 func TestPublicBlockedPage(t *testing.T) {
@@ -19,7 +23,11 @@ func TestPublicBlockedPage(t *testing.T) {
 	if err := schema.Init(db); err != nil {
 		t.Fatal(err)
 	}
-	cfg := &Config{Domain: "instance.example", UpstreamDNS: "127.0.0.1:53", Secret: []byte("test-secret")}
+	ca, err := services.NewRootCAService(filepath.Join(t.TempDir(), "ca"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &Config{Domain: "instance.example", UpstreamDNS: "127.0.0.1:53", Secret: []byte("test-secret"), RootCA: ca}
 	initDependencies(cfg, db)
 	router := initRouter(cfg)
 	get := func(path string) *httptest.ResponseRecorder {
@@ -34,6 +42,21 @@ func TestPublicBlockedPage(t *testing.T) {
 	w = get("/api/quote")
 	if w.Code != http.StatusOK || !strings.HasPrefix(w.Header().Get("Content-Type"), "application/json") {
 		t.Fatalf("expected a public JSON quote, got %d %s", w.Code, w.Body.String())
+	}
+	w = get("/api/ca.cer")
+	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/x-x509-ca-cert" {
+		t.Fatalf("expected public Root CA cert, got %d %q", w.Code, w.Header().Get("Content-Type"))
+	}
+	if got := w.Header().Get("Content-Disposition"); got != `attachment; filename="blkhole-root-ca.cer"` {
+		t.Fatalf("unexpected Content-Disposition: %q", got)
+	}
+	block, _ := pem.Decode(w.Body.Bytes())
+	if block == nil {
+		t.Fatal("expected PEM certificate from /api/ca.cer")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil || !bytes.Equal(cert.Raw, ca.RootCertificate().Raw) {
+		t.Fatalf("unexpected certificate from /api/ca.cer: err=%v", err)
 	}
 }
 
