@@ -1,4 +1,4 @@
-import { createEffect, createSignal, Match, onCleanup, Switch } from "solid-js";
+import { createEffect, createSignal, Match, Switch } from "solid-js";
 import { isRootCAAvailable } from "~/lib/api";
 import type { Device } from "~/lib/model";
 import { isAndroid, isApple, isLinux, isWindows } from "~/lib/utils";
@@ -17,19 +17,22 @@ interface Props {
 export default function DeviceSetupModal(props: Props) {
 	const [rootCAAvailable, setRootCAAvailable] = createSignal(false);
 
-	createEffect(() => {
-		if (!props.open) {
-			setRootCAAvailable(false);
-			return;
-		}
-		let cancelled = false;
-		void isRootCAAvailable().then((available) => {
-			if (!cancelled) setRootCAAvailable(available);
-		});
-		onCleanup(() => {
-			cancelled = true;
-		});
-	});
+	createEffect(
+		() => props.open,
+		(open) => {
+			if (!open) {
+				setRootCAAvailable(false);
+				return;
+			}
+			let cancelled = false;
+			void isRootCAAvailable().then((available) => {
+				if (!cancelled) setRootCAAvailable(available);
+			});
+			return () => {
+				cancelled = true;
+			};
+		},
+	);
 
 	const title = () => {
 		if (isApple(props.device.os)) return "Apple Setup";

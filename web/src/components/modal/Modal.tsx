@@ -15,15 +15,18 @@ interface Props extends ParentProps {
 export default function Modal(props: Props) {
 	let ref!: HTMLDialogElement;
 
-	createEffect(() => {
-		if (props.open && !ref.open) {
-			ref.showModal();
-			// Focus the dialog itself to prevent auto-focus on close button
-			setTimeout(() => ref.focus(), 0);
-		} else if (!props.open && ref.open) {
-			ref.close();
-		}
-	});
+	createEffect(
+		() => props.open,
+		(open) => {
+			if (open && !ref.open) {
+				ref.showModal();
+				// Focus the dialog itself to prevent auto-focus on close button
+				setTimeout(() => ref.focus(), 0);
+			} else if (!open && ref.open) {
+				ref.close();
+			}
+		},
+	);
 
 	const handleSubmit = (e: Event) => {
 		e.preventDefault();
