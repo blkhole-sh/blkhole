@@ -1,17 +1,17 @@
-import { createResource, createSignal, For, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import PageShell from "~/components/layout/PageShell";
 import ListModal from "~/components/modal/ListModal";
 import ListTile from "~/components/tile/ListTile";
 import EmptyState from "~/components/ui/EmptyState";
 import { getLists } from "~/lib/api";
-import { useScrollToHash } from "~/lib/hooks";
+import { createQuery, useScrollToHash } from "~/lib/hooks";
 import type { List } from "~/lib/model";
 
 export default function Lists() {
 	const [modalOpen, setModalOpen] = createSignal(false);
 	const [editingList, setEditingList] = createSignal<List | null>(null);
-	const [lists, { refetch }] = createResource(getLists);
-	useScrollToHash(() => lists.state === "ready");
+	const lists = createQuery(getLists);
+	useScrollToHash(() => lists.ready);
 
 	const handleCreate = () => {
 		setEditingList(null);
@@ -26,7 +26,7 @@ export default function Lists() {
 	const handleSaved = () => {
 		setModalOpen(false);
 		setEditingList(null);
-		refetch();
+		lists.refetch();
 	};
 
 	return (
@@ -56,7 +56,7 @@ export default function Lists() {
 									list={list}
 									first={index() === 0}
 									onEdit={handleEdit}
-									onDeleted={refetch}
+									onDeleted={() => lists.refetch()}
 								/>
 							)}
 						</For>

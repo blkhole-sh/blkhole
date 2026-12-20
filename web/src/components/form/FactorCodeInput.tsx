@@ -1,4 +1,4 @@
-import { onMount } from "solid-js";
+import { onSettled } from "solid-js";
 
 export default function FactorCodeInput(props: {
 	value: string;
@@ -7,7 +7,7 @@ export default function FactorCodeInput(props: {
 	focus?: boolean;
 }) {
 	let input!: HTMLInputElement;
-	onMount(() => {
+	onSettled(() => {
 		if (props.focus) queueMicrotask(() => input.focus());
 	});
 	return (

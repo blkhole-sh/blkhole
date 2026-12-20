@@ -18,13 +18,16 @@ export default function ExportQueriesModal(props: Props) {
 	const [range, setRange] = createSignal<ExportRange>("24h");
 	const [error, setError] = createSignal("");
 
-	createEffect(() => {
-		if (props.open) {
-			setSelected((props.devices ?? []).map((device) => device.id));
-			setRange("24h");
-			setError("");
-		}
-	});
+	createEffect(
+		() => ({ open: props.open, devices: props.devices }),
+		({ open, devices }) => {
+			if (open) {
+				setSelected((devices ?? []).map((device) => device.id));
+				setRange("24h");
+				setError("");
+			}
+		},
+	);
 
 	const allSelected = () => selected().length === (props.devices?.length ?? 0);
 	const toggle = (id: number) =>

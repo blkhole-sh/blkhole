@@ -1,5 +1,4 @@
-import { Axis, AxisLabel, AxisLine, Chart, Line } from "solid-charts";
-import { createMemo, createSignal, onCleanup, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { QueryStats } from "~/lib/model";
 
 interface Props {
@@ -16,6 +15,24 @@ const labelFormats: Record<string, Intl.DateTimeFormatOptions> = {
 	"7d": { weekday: "short", hour: "2-digit", minute: "2-digit" },
 	"30d": { month: "short", day: "numeric" },
 };
+
+const TICK_FONT = "12px system-ui";
+const TOP_PAD = 8;
+const BOTTOM_PAD = 24;
+
+function niceMax(value: number): { max: number; ticks: number[] } {
+	if (value <= 0) return { max: 1, ticks: [0, 1] };
+	const rawStep = value / 4;
+	const mag = 10 ** Math.floor(Math.log10(rawStep));
+	const norm = rawStep / mag;
+	const step = (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10) * mag;
+	const count = Math.max(1, Math.ceil(value / step));
+	const ticks: number[] = [];
+	for (let i = 0; i <= count; i++) {
+		ticks.push(Math.round(i * step * 1e6) / 1e6);
+	}
+	return { max: ticks[ticks.length - 1] ?? value, ticks };
+}
 
 export default function QueriesPanel(props: Props) {
 	// Build a map keyed by timestamp so every point carries both series values
@@ -53,6 +70,7 @@ export default function QueriesPanel(props: Props) {
 
 		return [...byTimestamp.values()].sort((a, b) => a.timestamp - b.timestamp);
 	});
+
 	const formatter = createMemo(
 		() =>
 			new Intl.DateTimeFormat(undefined, {
@@ -66,57 +84,113 @@ export default function QueriesPanel(props: Props) {
 	const hasData = () =>
 		data().some((point) => (point.total ?? 0) > 0 || (point.blocked ?? 0) > 0);
 
-	// Generate parameterized x-axis ticks without rounding
-	const getXAxisTicks = (count: number = 4) => {
+	const ticks = createMemo(() => {
 		const d = data();
+		const count = props.tickCount ?? 4;
 		if (d.length === 0 || count <= 0) return [];
 
 		const first = d[0];
 		if (!first) return [];
 		const tickCount = Math.min(count, d.length);
-		if (tickCount === 1) return [first.timestamp];
+		if (tickCount === 1) return [{ index: 0, timestamp: first.timestamp }];
 
-		const ticks: number[] = [];
+		const result: { index: number; timestamp: number }[] = [];
 		for (let i = 0; i < tickCount; i++) {
 			const idx = Math.floor((i * (d.length - 1)) / (tickCount - 1));
 			const point = d[idx];
-			if (point) ticks.push(point.timestamp);
+			if (point) result.push({ index: idx, timestamp: point.timestamp });
 		}
+		return result;
+	});
 
-		return ticks;
+	const measure = document.createElement("canvas").getContext("2d");
+	const measureText = (text: string) => {
+		if (!measure) return text.length * 7;
+		measure.font = TICK_FONT;
+		return measure.measureText(text).width;
 	};
 
-	const ticks = createMemo(() => getXAxisTicks(props.tickCount ?? 4));
-	// solid-charts estimates tick widths from Latin letters. Measure the actual
-	// localized labels instead so even wide weekdays and offsets fit the SVG.
-	const tickFont = "12px system-ui";
-	const measure = document.createElement("canvas").getContext("2d");
-	const widest = createMemo(() => {
-		if (!measure) return 0;
-		measure.font = tickFont;
-		return Math.max(
+	const widest = createMemo(() =>
+		Math.max(
 			0,
-			...ticks().map((t) => measure.measureText(formatter().format(t)).width),
+			...ticks().map((t) => measureText(formatter().format(t.timestamp))),
+		),
+	);
+
+	const yScale = createMemo(() => {
+		const peak = Math.max(
+			0,
+			...data().map((point) => Math.max(point.total, point.blocked)),
 		);
+		return niceMax(peak);
 	});
-	const inset = () => Math.ceil(widest() / 2) + 2;
-	const [plotWidth, setPlotWidth] = createSignal(0);
-	const observeWidth = (line: SVGLineElement) => {
-		const observer = new ResizeObserver(([entry]) =>
-			setPlotWidth(entry?.contentRect.width ?? 0),
-		);
-		observer.observe(line);
+
+	const yLabelWidth = createMemo(
+		() =>
+			Math.ceil(
+				Math.max(
+					0,
+					...yScale().ticks.map((v) => measureText(v.toLocaleString())),
+				),
+			) + 10,
+	);
+
+	const [size, setSize] = createSignal({ width: 0, height: 0 });
+	const observeContainer = (el: HTMLDivElement) => {
+		const update = (w: number, h: number) => {
+			if (w > 0 && h > 0) setSize({ width: w, height: h });
+		};
+		update(el.clientWidth, el.clientHeight);
+		const observer = new ResizeObserver(([entry]) => {
+			if (!entry) return;
+			update(entry.contentRect.width, entry.contentRect.height);
+		});
+		observer.observe(el);
 		onCleanup(() => observer.disconnect());
 	};
+
+	const halfLabel = () => Math.ceil(widest() / 2) + 4;
+	const leftInset = () => Math.max(yLabelWidth(), halfLabel());
+	const rightInset = () => halfLabel();
+	const plotWidth = () =>
+		Math.max(1, size().width - leftInset() - rightInset());
+	const plotHeight = () => Math.max(1, size().height - TOP_PAD - BOTTOM_PAD);
+
+	const xForIndex = (index: number) => {
+		const len = data().length;
+		if (len <= 1) return leftInset() + plotWidth() / 2;
+		return leftInset() + (index / (len - 1)) * plotWidth();
+	};
+
+	const yForValue = (value: number) => {
+		const max = yScale().max;
+		if (max <= 0) return TOP_PAD + plotHeight();
+		return TOP_PAD + plotHeight() - (value / max) * plotHeight();
+	};
+
 	const visibleTicks = createMemo(() => {
 		const all = ticks();
 		if (all.length <= 2) return all;
-		// The categorical axis spaces samples evenly; selected indexes round down.
-		const steps = data().length - 1;
-		const closestGap =
-			(plotWidth() * Math.floor(steps / (all.length - 1))) / steps;
-		return closestGap >= widest() + 8 ? all : [all[0], all[all.length - 1]];
+		const len = data().length - 1;
+		if (len <= 0) return all;
+		let minGap = Number.POSITIVE_INFINITY;
+		for (let i = 0; i < all.length - 1; i++) {
+			const a = all[i];
+			const b = all[i + 1];
+			if (a && b) {
+				minGap = Math.min(minGap, ((b.index - a.index) / len) * plotWidth());
+			}
+		}
+		if (minGap >= widest() + 8) return all;
+		const first = all[0];
+		const last = all[all.length - 1];
+		return first && last ? [first, last] : all;
 	});
+
+	const linePoints = (field: "total" | "blocked") =>
+		data()
+			.map((point, index) => `${xForIndex(index)},${yForValue(point[field])}`)
+			.join(" ");
 
 	return (
 		<div class="pt-8 h-full flex flex-col">
@@ -156,7 +230,7 @@ export default function QueriesPanel(props: Props) {
 					</div>
 				</Show>
 			</div>
-			<div class="min-h-0 min-w-0 flex-1">
+			<div ref={observeContainer} class="min-h-0 min-w-0 flex-1">
 				<Show
 					when={hasData()}
 					fallback={
@@ -165,32 +239,61 @@ export default function QueriesPanel(props: Props) {
 						</div>
 					}
 				>
-					<Chart data={data()} inset={{ left: inset(), right: inset() }}>
-						<Axis axis="y" position="left">
-							<AxisLabel class="text-zinc-400 text-xs" />
-						</Axis>
-						<Axis
-							axis="x"
-							position="bottom"
-							dataKey="timestamp"
-							tickValues={visibleTicks()}
+					<Show when={size().width > 0 && size().height > 0}>
+						<svg
+							role="img"
+							aria-label="Queries per second"
+							width={size().width}
+							height={size().height}
+							class="block size-full overflow-visible"
 						>
-							<AxisLabel
-								interval={1}
-								format={(timestamp) => formatter().format(timestamp)}
-								style={{ font: tickFont }}
-								class="text-zinc-400"
+							<For each={yScale().ticks}>
+								{(value) => (
+									<text
+										x={leftInset() - 8}
+										y={yForValue(value) + 4}
+										text-anchor="end"
+										class="fill-zinc-400 text-xs"
+									>
+										{value.toLocaleString()}
+									</text>
+								)}
+							</For>
+							<line
+								x1={leftInset()}
+								y1={TOP_PAD + plotHeight()}
+								x2={leftInset() + plotWidth()}
+								y2={TOP_PAD + plotHeight()}
+								class="stroke-zinc-200"
 							/>
-							<AxisLine ref={observeWidth} class="stroke-zinc-200" />
-						</Axis>
-						<Line dataKey="total" stroke-width={2} class="stroke-black" />
-						<Line
-							dataKey="blocked"
-							stroke-width={2}
-							class="stroke-zinc-400"
-							stroke-dasharray="4 3"
-						/>
-					</Chart>
+							<For each={visibleTicks()}>
+								{(tick) => (
+									<text
+										x={xForIndex(tick.index)}
+										y={size().height - 6}
+										text-anchor="middle"
+										style={{ font: TICK_FONT }}
+										class="fill-zinc-400"
+									>
+										{formatter().format(tick.timestamp)}
+									</text>
+								)}
+							</For>
+							<polyline
+								fill="none"
+								stroke-width={2}
+								class="stroke-black"
+								points={linePoints("total")}
+							/>
+							<polyline
+								fill="none"
+								stroke-width={2}
+								stroke-dasharray="4 3"
+								class="stroke-zinc-400"
+								points={linePoints("blocked")}
+							/>
+						</svg>
+					</Show>
 				</Show>
 			</div>
 		</div>

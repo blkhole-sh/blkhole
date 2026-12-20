@@ -36,19 +36,22 @@ export default function DeviceModal(props: Props) {
 	const title = () => (isEditMode() ? "Edit Device" : "Add Device");
 
 	// Pre-fill form when opening in edit mode
-	createEffect(() => {
-		if (props.device && props.open) {
-			setName(props.device.name);
-			setOs(props.device.os);
-		} else if (!props.open) {
-			// Reset when modal closes
-			setName("");
-			setOs("");
-			setSubmitted(false);
-			setOsError("");
-			setError("");
-		}
-	});
+	createEffect(
+		() => ({ open: props.open, device: props.device }),
+		({ open, device }) => {
+			if (device && open) {
+				setName(device.name);
+				setOs(device.os);
+			} else if (!open) {
+				// Reset when modal closes
+				setName("");
+				setOs("");
+				setSubmitted(false);
+				setOsError("");
+				setError("");
+			}
+		},
+	);
 
 	const handleClose = () => {
 		setSubmitted(false);

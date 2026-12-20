@@ -1,11 +1,12 @@
-import { type JSX, Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { Show } from "solid-js";
 import { cx } from "~/lib/utils";
 import Divider from "../ui/Divider";
 
 interface Props {
 	label: string;
 	value: string;
-	onInput?: JSX.EventHandlerUnion<HTMLInputElement, InputEvent>;
+	onInput?: JSX.InputEventHandlerUnion<HTMLInputElement, InputEvent>;
 	hint?: string;
 	error?: string;
 	validate?: (value: string) => string | undefined;

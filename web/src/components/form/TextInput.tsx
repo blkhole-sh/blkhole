@@ -1,4 +1,5 @@
-import { createSignal, type JSX, Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { createSignal, Show } from "solid-js";
 import Eye from "../icons/Eye";
 import EyeSlash from "../icons/EyeSlash";
 import Divider from "../ui/Divider";
@@ -6,7 +7,7 @@ import Divider from "../ui/Divider";
 interface Props {
 	label: string;
 	value: string;
-	onInput?: JSX.EventHandlerUnion<HTMLInputElement, InputEvent>;
+	onInput?: JSX.InputEventHandlerUnion<HTMLInputElement, InputEvent>;
 	type?: "text" | "email" | "password";
 	placeholder?: string;
 	list?: string;
@@ -44,8 +45,10 @@ export default function TextInput(props: Props) {
 							placeholder={props.placeholder ?? ""}
 							value={props.value}
 							onInput={props.onInput}
-							class="w-full py-2 text-base sm:text-sm leading-snug tracking-wider outline-none"
-							classList={{ "pr-12 sm:pr-8": props.type === "password" }}
+							class={[
+								"w-full py-2 text-base sm:text-sm leading-snug tracking-wider outline-none",
+								{ "pr-12 sm:pr-8": props.type === "password" },
+							]}
 						/>
 					}
 				>
@@ -61,7 +64,7 @@ export default function TextInput(props: Props) {
 				<Show when={props.type === "password"}>
 					<button
 						type="button"
-						onclick={() => setShowPassword((v) => !v)}
+						onClick={() => setShowPassword((v) => !v)}
 						class="absolute right-0 sm:right-1 max-sm:size-11 grid place-items-center top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 cursor-pointer"
 						aria-label={showPassword() ? "Hide password" : "Show password"}
 					>

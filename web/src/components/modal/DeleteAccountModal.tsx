@@ -1,18 +1,13 @@
 import { createSignal, Show } from "solid-js";
 import { useAuth } from "~/context/AuthContext";
-import { deleteAccount } from "~/lib/api";
+import { deleteAccountAndLogout } from "./deleteAccount";
 import Modal from "./Modal";
+
+export { deleteAccountAndLogout };
 
 interface Props {
 	open: boolean;
 	onClose: () => void;
-}
-
-export async function deleteAccountAndLogout(
-	auth: Pick<ReturnType<typeof useAuth>, "logout">,
-) {
-	await deleteAccount();
-	await auth.logout();
 }
 
 export default function DeleteAccountModal(props: Props) {

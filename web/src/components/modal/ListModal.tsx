@@ -80,17 +80,19 @@ export default function ListModal(props: Props) {
 	};
 
 	// Pre-fill form when opening in edit mode
-	createEffect(() => {
-		reset();
-		const list = props.list;
-		if (props.open && list) {
-			setName(list.name);
-			const source = classifyListSource(list.source);
-			setSourceTab(source.tab);
-			if (source.tab === "url") setUrlValue(list.source);
-			if (source.tab === "manual") setManualDomains(source.domains);
-		}
-	});
+	createEffect(
+		() => ({ open: props.open, list: props.list }),
+		({ open, list }) => {
+			reset();
+			if (open && list) {
+				setName(list.name);
+				const source = classifyListSource(list.source);
+				setSourceTab(source.tab);
+				if (source.tab === "url") setUrlValue(list.source);
+				if (source.tab === "manual") setManualDomains(source.domains);
+			}
+		},
+	);
 
 	const handleClose = () => {
 		reset();
