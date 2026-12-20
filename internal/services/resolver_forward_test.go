@@ -84,7 +84,7 @@ func TestResolver_UpstreamReply(t *testing.T) {
 					t.Error(err)
 				}
 			})
-			r := NewResolver(&mockContentBlocker{}, &mockStatsCache{}, newTestDeviceCache("dev"), upstream, nil)
+			r := NewResolver(&mockContentBlocker{}, &mockStatsCache{}, newTestDeviceCache("dev"), upstream, nil, BlockIPs{})
 			res, err := r.Resolve(msg, "dev")
 			if err != nil {
 				t.Fatal(err)
@@ -138,7 +138,7 @@ func TestResolver_TCPFallback(t *testing.T) {
 		res.Truncated = true
 		w.WriteMsg(res)
 	})
-	r := NewResolver(&mockContentBlocker{}, &mockStatsCache{}, newTestDeviceCache("dev"), upstream, nil)
+	r := NewResolver(&mockContentBlocker{}, &mockStatsCache{}, newTestDeviceCache("dev"), upstream, nil, BlockIPs{})
 	msg := newTestDNSMsg("test.example")
 	res, err := r.Resolve(msg, "dev")
 	if err != nil || res.Id != msg.Id || res.Truncated || len(res.Answer) != 1 {
@@ -164,7 +164,7 @@ func TestResolver_LogAttribution(t *testing.T) {
 				}
 				return strings.EqualFold(domain, "blocked.example"), nil
 			}}
-			r := NewResolver(blocker, &mockStatsCache{}, newTestDeviceCache("dev"), "missing-port", buf)
+			r := NewResolver(blocker, &mockStatsCache{}, newTestDeviceCache("dev"), "missing-port", buf, BlockIPs{})
 			msg := new(dns.Msg)
 			for _, name := range tc.questions {
 				msg.Question = append(msg.Question, dns.Question{Name: dns.Fqdn(name), Qtype: dns.TypeA, Qclass: dns.ClassINET})
