@@ -1,12 +1,13 @@
 import { useNavigate } from "@solidjs/router";
-import { createEffect, createResource, type ParentProps, Show } from "solid-js";
+import { createEffect, type ParentProps, Show } from "solid-js";
 import Sidebar from "~/components/layout/Sidebar";
 import { useAuth } from "~/context/AuthContext";
+import { createQuery } from "~/lib/hooks";
 
 export default function AuthLayout(props: ParentProps) {
 	const auth = useAuth();
 	const navigate = useNavigate();
-	const [checked, { refetch }] = createResource(async () => {
+	const checked = createQuery(async () => {
 		try {
 			await auth.checkAuth();
 			return true;
@@ -15,11 +16,14 @@ export default function AuthLayout(props: ParentProps) {
 		}
 	});
 
-	createEffect(() => {
-		if (checked() && !auth.isAuthenticated()) {
-			navigate("/auth/signin", { replace: true });
-		}
-	});
+	createEffect(
+		() => ({ done: checked(), authenticated: auth.isAuthenticated() }),
+		({ done, authenticated }) => {
+			if (done && !authenticated) {
+				navigate("/auth/signin", { replace: true });
+			}
+		},
+	);
 
 	return (
 		<Show
@@ -28,7 +32,7 @@ export default function AuthLayout(props: ParentProps) {
 				<Show when={checked() === false}>
 					<main class="min-h-dvh flex flex-col gap-4 items-center justify-center">
 						<p>Unable to verify your session.</p>
-						<button type="button" onClick={() => refetch()}>
+						<button type="button" onClick={() => checked.refetch()}>
 							Try again
 						</button>
 					</main>

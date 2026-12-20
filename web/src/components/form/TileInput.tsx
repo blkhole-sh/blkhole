@@ -1,4 +1,5 @@
-import { For, type JSX, Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { For, Show } from "solid-js";
 
 export interface TileOption {
 	value: string;
@@ -27,13 +28,15 @@ export default function TileInput(props: Props) {
 					{(option) => (
 						<button
 							type="button"
-							onclick={() => props.onChange(option.value)}
-							class="flex flex-col items-center gap-2 px-2 py-3 sm:px-3 border cursor-pointer"
-							classList={{
-								"border-black text-black": props.value === option.value,
-								"border-zinc-200 text-zinc-400 hover:border-zinc-400":
-									props.value !== option.value,
-							}}
+							onClick={() => props.onChange(option.value)}
+							class={[
+								"flex flex-col items-center gap-2 px-2 py-3 sm:px-3 border cursor-pointer",
+								{
+									"border-black text-black": props.value === option.value,
+									"border-zinc-200 text-zinc-400 hover:border-zinc-400":
+										props.value !== option.value,
+								},
+							]}
 						>
 							{option.icon()}
 							<span class="text-xs tracking-wider">{option.label}</span>

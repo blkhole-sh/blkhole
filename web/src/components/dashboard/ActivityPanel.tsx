@@ -36,7 +36,7 @@ export default function ActivityPanel(props: Props) {
 							<button
 								type="button"
 								class="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-4 xl:gap-6 text-left cursor-pointer"
-								onclick={() => props.onSelect(String(row.deviceId))}
+								onClick={() => props.onSelect(String(row.deviceId))}
 							>
 								<span class="max-w-full sm:w-1/3 sm:max-w-50 flex-shrink-0 truncate text-sm tracking-wider text-zinc-500">
 									{row.deviceName}

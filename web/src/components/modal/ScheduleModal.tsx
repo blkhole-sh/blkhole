@@ -1,16 +1,12 @@
-import {
-	createEffect,
-	createResource,
-	createSignal,
-	For,
-	type JSX,
-} from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { createEffect, createSignal, For } from "solid-js";
 import {
 	createSchedule,
 	getDevices,
 	getLists,
 	updateSchedule,
 } from "~/lib/api";
+import { createQuery } from "~/lib/hooks";
 import type { Schedule } from "~/lib/model";
 import { required, scheduleTime } from "~/lib/validate";
 import CheckboxInput from "../form/CheckboxInput";
@@ -51,8 +47,8 @@ const DEFAULT_DAYS = {
 };
 
 export default function ScheduleModal(props: Props) {
-	const [devices] = createResource(getDevices);
-	const [lists] = createResource(getLists);
+	const devices = createQuery(getDevices);
+	const lists = createQuery(getLists);
 	const [name, setName] = createSignal("");
 	const [startTime, setStartTime] = createSignal("08:00");
 	const [endTime, setEndTime] = createSignal("17:00");
@@ -69,37 +65,45 @@ export default function ScheduleModal(props: Props) {
 	const title = () => (isEditMode() ? "Edit Schedule" : "Create Schedule");
 
 	// Pre-fill form when opening in edit mode
-	createEffect(() => {
-		if (props.schedule && props.open && devices() && lists()) {
-			setName(props.schedule.name);
-			setStartTime(props.schedule.startTime);
-			setEndTime(props.schedule.endTime);
-			setDays({
-				monday: props.schedule.monday,
-				tuesday: props.schedule.tuesday,
-				wednesday: props.schedule.wednesday,
-				thursday: props.schedule.thursday,
-				friday: props.schedule.friday,
-				saturday: props.schedule.saturday,
-				sunday: props.schedule.sunday,
-			});
-			setListIds(props.schedule.listIds);
-			setDeviceIds(props.schedule.deviceIds);
-		} else if (!props.open) {
-			// Reset when modal closes
-			setName("");
-			setStartTime("08:00");
-			setEndTime("17:00");
-			setDays({ ...DEFAULT_DAYS });
-			setListIds([]);
-			setDeviceIds([]);
-			setStep1Submitted(false);
-			setDaysError("");
-			setListsError("");
-			setDevicesError("");
-			setError("");
-		}
-	});
+	createEffect(
+		() => ({
+			open: props.open,
+			schedule: props.schedule,
+			devices: devices(),
+			lists: lists(),
+		}),
+		({ open, schedule, devices: devs, lists: ls }) => {
+			if (schedule && open && devs && ls) {
+				setName(schedule.name);
+				setStartTime(schedule.startTime);
+				setEndTime(schedule.endTime);
+				setDays({
+					monday: schedule.monday,
+					tuesday: schedule.tuesday,
+					wednesday: schedule.wednesday,
+					thursday: schedule.thursday,
+					friday: schedule.friday,
+					saturday: schedule.saturday,
+					sunday: schedule.sunday,
+				});
+				setListIds(schedule.listIds);
+				setDeviceIds(schedule.deviceIds);
+			} else if (!open) {
+				// Reset when modal closes
+				setName("");
+				setStartTime("08:00");
+				setEndTime("17:00");
+				setDays({ ...DEFAULT_DAYS });
+				setListIds([]);
+				setDeviceIds([]);
+				setStep1Submitted(false);
+				setDaysError("");
+				setListsError("");
+				setDevicesError("");
+				setError("");
+			}
+		},
+	);
 
 	const toggleList = (id: number) => {
 		setListIds((prev) => {

@@ -1,5 +1,5 @@
 import { useNavigate } from "@solidjs/router";
-import { createEffect, createSignal, For, Index, Show } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 import DeleteModal from "~/components/modal/DeleteModal";
 import ActionButton from "~/components/ui/ActionButton";
 import Switch from "~/components/ui/Switch";
@@ -36,12 +36,14 @@ export default function ScheduleTile(props: Props) {
 
 	const active = () => optimisticActive() ?? props.schedule.active;
 
-	createEffect(() => {
-		const pa = props.schedule.active;
-		if (optimisticActive() !== undefined && pa === optimisticActive()) {
-			setOptimisticActive(undefined);
-		}
-	});
+	createEffect(
+		() => ({ actual: props.schedule.active, optimistic: optimisticActive() }),
+		({ actual, optimistic }) => {
+			if (optimistic !== undefined && actual === optimistic) {
+				setOptimisticActive(undefined);
+			}
+		},
+	);
 
 	const handleToggleActive = async () => {
 		const next = !active();
@@ -75,8 +77,10 @@ export default function ScheduleTile(props: Props) {
 	return (
 		<div
 			id={`schedule-${props.schedule.id}`}
-			class="py-5 grid grid-cols-[auto_minmax(0,1fr)] items-center gap-3 xl:flex xl:gap-6"
-			classList={{ "opacity-50": !active(), "pt-0": props.first }}
+			class={[
+				"py-5 grid grid-cols-[auto_minmax(0,1fr)] items-center gap-3 xl:flex xl:gap-6",
+				{ "opacity-50": !active(), "pt-0": props.first },
+			]}
 		>
 			<Switch checked={active()} onChange={handleToggleActive} />
 			<p class="min-w-0 wrap-anywhere font-medium tracking-wider xl:w-28 xl:shrink-0 xl:truncate">
@@ -92,8 +96,10 @@ export default function ScheduleTile(props: Props) {
 					<For each={days}>
 						{({ label, key }) => (
 							<span
-								class="w-3.5 text-center"
-								classList={{ "text-black": props.schedule[key] }}
+								class={[
+									"w-3.5 text-center",
+									{ "text-black": props.schedule[key] },
+								]}
 							>
 								{label}
 							</span>
@@ -102,7 +108,7 @@ export default function ScheduleTile(props: Props) {
 				</div>
 			</div>
 			<div class="col-span-full min-w-0 flex flex-wrap gap-2 wrap-anywhere xl:ml-8 xl:flex-1">
-				<Index each={props.schedule.deviceNames}>
+				<For each={props.schedule.deviceNames} keyed={false}>
 					{(name, i) => (
 						<Tag
 							onclick={() =>
@@ -112,8 +118,8 @@ export default function ScheduleTile(props: Props) {
 							{name()}
 						</Tag>
 					)}
-				</Index>
-				<Index each={props.schedule.listNames}>
+				</For>
+				<For each={props.schedule.listNames} keyed={false}>
 					{(name, i) => (
 						<Tag
 							onclick={() =>
@@ -123,7 +129,7 @@ export default function ScheduleTile(props: Props) {
 							{name()}
 						</Tag>
 					)}
-				</Index>
+				</For>
 				<Show
 					when={
 						props.schedule.deviceNames.length === 0 &&

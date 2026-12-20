@@ -35,14 +35,16 @@ export default function DaysInput(props: Props) {
 					{(day) => (
 						<button
 							type="button"
-							onclick={() => toggle(day.key)}
+							onClick={() => toggle(day.key)}
 							aria-label={day.key}
-							aria-pressed={props.value[day.key]}
-							class="max-sm:min-h-11 text-sm tracking-wider cursor-pointer"
-							classList={{
-								"text-black font-medium": props.value[day.key],
-								"text-zinc-400": !props.value[day.key],
-							}}
+							aria-pressed={props.value[day.key] ? "true" : "false"}
+							class={[
+								"max-sm:min-h-11 text-sm tracking-wider cursor-pointer",
+								{
+									"text-black font-medium": props.value[day.key],
+									"text-zinc-400": !props.value[day.key],
+								},
+							]}
 						>
 							{day.label}
 						</button>

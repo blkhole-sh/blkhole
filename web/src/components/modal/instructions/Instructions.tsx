@@ -1,4 +1,5 @@
-import { type JSX, type ParentProps, Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { type ParentProps, Show } from "solid-js";
 
 function Title(props: ParentProps) {
 	return <p class="text-sm text-zinc-700">{props.children}</p>;

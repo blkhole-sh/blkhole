@@ -1,12 +1,5 @@
 import { useLocation } from "@solidjs/router";
-import {
-	createEffect,
-	createSignal,
-	For,
-	on,
-	onCleanup,
-	onMount,
-} from "solid-js";
+import { createEffect, createSignal, For, onSettled } from "solid-js";
 import { useAuth } from "~/context/AuthContext";
 import XMark from "../icons/XMark";
 import ActionButton from "../ui/ActionButton";
@@ -36,13 +29,16 @@ function Navigation(props: { onNavigate?: () => void }) {
 										location.pathname === route.href ? "page" : undefined
 									}
 									onClick={props.onNavigate}
-									class="block py-3 pr-6 pl-5.5 lg:pr-8 lg:pl-7.5 md:py-2.5 border-l-2"
-									classList={{
-										"md:pt-0": index() === 0,
-										"border-black text-black": location.pathname === route.href,
-										"border-transparent text-zinc-700 hover:text-black":
-											location.pathname !== route.href,
-									}}
+									class={[
+										"block py-3 pr-6 pl-5.5 lg:pr-8 lg:pl-7.5 md:py-2.5 border-l-2",
+										{
+											"md:pt-0": index() === 0,
+											"border-black text-black":
+												location.pathname === route.href,
+											"border-transparent text-zinc-700 hover:text-black":
+												location.pathname !== route.href,
+										},
+									]}
 								>
 									{route.label}
 								</a>
@@ -65,17 +61,17 @@ export default function Sidebar() {
 	let trigger!: HTMLButtonElement;
 	const close = () => drawer.close();
 	createEffect(
-		on(() => [location.pathname, location.search, location.hash], close, {
-			defer: true,
-		}),
+		() => [location.pathname, location.search, location.hash],
+		close,
+		{ defer: true },
 	);
-	onMount(() => {
+	onSettled(() => {
 		const desktop = window.matchMedia("(min-width: 48rem)");
 		const resize = () => {
 			if (desktop.matches) close();
 		};
 		desktop.addEventListener("change", resize);
-		onCleanup(() => desktop.removeEventListener("change", resize));
+		return () => desktop.removeEventListener("change", resize);
 	});
 
 	return (
@@ -91,7 +87,7 @@ export default function Sidebar() {
 					aria-label="Open navigation"
 					aria-haspopup="dialog"
 					aria-controls="navigation-drawer"
-					aria-expanded={open()}
+					aria-expanded={open() ? "true" : "false"}
 					onClick={() => {
 						drawer.showModal();
 						setOpen(true);
