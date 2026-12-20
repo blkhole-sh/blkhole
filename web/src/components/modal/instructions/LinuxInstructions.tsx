@@ -1,8 +1,10 @@
+import { Show } from "solid-js";
 import type { Device } from "~/lib/model";
 import Instructions from "./Instructions";
 
 interface Props {
 	device: Device;
+	rootCAAvailable: boolean;
 }
 
 export default function LinuxInstructions(props: Props) {
@@ -34,52 +36,53 @@ export default function LinuxInstructions(props: Props) {
 					</Instructions.Code>
 				</li>
 			</Instructions>
-			<div class="flex flex-col gap-4">
-				<Instructions.Title>
-					Install the blkhole Root CA so HTTPS block pages display without
-					certificate warnings.
-				</Instructions.Title>
-				<a
-					href="/api/ca.cer"
-					download="blkhole-root-ca.cer"
-					class="self-start text-sm text-black font-medium underline tracking-wider hover:text-zinc-600"
-				>
-					DOWNLOAD ROOT CA CERTIFICATE
-				</a>
-				<Instructions
-					heading="ROOT CA INSTALLATION"
-					note={
-						<>
-							Firefox uses its own certificate store on Linux: import{" "}
-							<code>blkhole-root-ca.cer</code> under{" "}
-							<strong>
-								Settings → Privacy &amp; Security → Certificates → View
-								Certificates → Authorities
-							</strong>{" "}
-							(or enable <code>security.enterprise_roots.enabled</code> in{" "}
-							<code>about:config</code>).
-						</>
-					}
-				>
-					<li>Download the Root CA certificate using the link above.</li>
-					<li>
-						Install it into your distribution’s trust store:
-						<Instructions.Code>
-							{
-								"# Debian / Ubuntu\nsudo cp blkhole-root-ca.cer /usr/local/share/ca-certificates/blkhole-root-ca.crt\nsudo update-ca-certificates"
-							}
-						</Instructions.Code>
-						<Instructions.Code>
-							{
-								"# Fedora / RHEL\nsudo cp blkhole-root-ca.cer /etc/pki/ca-trust/source/anchors/blkhole-root-ca.crt\nsudo update-ca-trust"
-							}
-						</Instructions.Code>
-						<Instructions.Code>
-							{"# Arch\nsudo trust anchor blkhole-root-ca.cer"}
-						</Instructions.Code>
-					</li>
-				</Instructions>
-			</div>
+			<Show when={props.rootCAAvailable}>
+				<div class="flex flex-col gap-4">
+					<Instructions.Title>
+						Install the blkhole Root CA so HTTPS block pages display without
+						certificate warnings.
+					</Instructions.Title>
+					<a
+						href="/api/ca.cer"
+						download="blkhole-root-ca.cer"
+						class="self-start text-sm text-black font-medium underline tracking-wider hover:text-zinc-600"
+					>
+						DOWNLOAD ROOT CA CERTIFICATE
+					</a>
+					<Instructions
+						heading="ROOT CA INSTALLATION"
+						note={
+							<>
+								Firefox uses its own certificate store on Linux: import{" "}
+								<code>blkhole-root-ca.cer</code> under{" "}
+								<strong>
+									Settings → Privacy &amp; Security → Certificates → View
+									Certificates → Authorities
+								</strong>
+								.
+							</>
+						}
+					>
+						<li>Download the Root CA certificate using the link above.</li>
+						<li>
+							Install it into your distribution’s trust store:
+							<Instructions.Code>
+								{
+									"# Debian / Ubuntu\nsudo cp blkhole-root-ca.cer /usr/local/share/ca-certificates/blkhole-root-ca.crt\nsudo update-ca-certificates"
+								}
+							</Instructions.Code>
+							<Instructions.Code>
+								{
+									"# Fedora / RHEL\nsudo cp blkhole-root-ca.cer /etc/pki/ca-trust/source/anchors/blkhole-root-ca.crt\nsudo update-ca-trust"
+								}
+							</Instructions.Code>
+							<Instructions.Code>
+								{"# Arch\nsudo trust anchor blkhole-root-ca.cer"}
+							</Instructions.Code>
+						</li>
+					</Instructions>
+				</div>
+			</Show>
 		</>
 	);
 }

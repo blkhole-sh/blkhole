@@ -398,6 +398,18 @@ export const exportQueryLogs = async (
 export const downloadMobileConfig = (deviceId: number) =>
 	download(`/devices/${deviceId}/config`, "blkhole.mobileconfig");
 
+export const isRootCAAvailable = async (): Promise<boolean> => {
+	try {
+		const response = await fetch(`${API_BASE}/ca.cer`, {
+			method: "HEAD",
+			cache: "no-store",
+		});
+		return response.ok;
+	} catch {
+		return false;
+	}
+};
+
 const download = async (endpoint: string, filename: string) => {
 	const response = await authenticatedFetch(endpoint);
 	const blobUrl = URL.createObjectURL(await response.blob());

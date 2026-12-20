@@ -22,13 +22,31 @@ func NewCAController(ca services.RootCAService) CAController {
 }
 
 func (c *caController) DownloadCert(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+
 	if c.ca == nil {
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		http.Error(w, "Root CA is not available", http.StatusServiceUnavailable)
 		return
 	}
 	cert := c.ca.RootCertificate()
 	if cert == nil || len(cert.Raw) == 0 {
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		http.Error(w, "Root CA is not available", http.StatusServiceUnavailable)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/x-x509-ca-cert")
+	w.Header().Set("Content-Disposition", `attachment; filename="blkhole-root-ca.cer"`)
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
 		return
 	}
 
@@ -36,10 +54,5 @@ func (c *caController) DownloadCert(w http.ResponseWriter, r *http.Request) {
 		Type:  "CERTIFICATE",
 		Bytes: cert.Raw,
 	})
-
-	w.Header().Set("Content-Type", "application/x-x509-ca-cert")
-	w.Header().Set("Content-Disposition", `attachment; filename="blkhole-root-ca.cer"`)
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
 	_, _ = w.Write(certPEM)
 }

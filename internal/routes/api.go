@@ -37,6 +37,7 @@ func InitAPI(
 		r.Post("/auth/logout", authController.Logout)
 		r.Get("/quote", quoteController.Random)
 		r.Get("/ca.cer", caController.DownloadCert)
+		r.Head("/ca.cer", caController.DownloadCert)
 
 		// Protected routes
 		r.Group(func(r chi.Router) {
