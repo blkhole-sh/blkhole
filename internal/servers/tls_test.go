@@ -1,15 +1,83 @@
-package main
+package servers
 
 import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 
 	"github.com/blkhole-sh/blkhole/internal/services"
 	"golang.org/x/crypto/acme"
+	"golang.org/x/crypto/acme/autocert"
 )
+
+func TestInstanceHostPolicy(t *testing.T) {
+	policy := instanceHostPolicy("instance.example")
+	for _, tc := range []struct {
+		host    string
+		allowed bool
+	}{
+		{"instance.example", true},
+		{"device123.instance.example", true},
+		{"nested.device123.instance.example", false},
+		{"notinstance.example", false},
+		{"unrelated.test", false},
+	} {
+		t.Run(tc.host, func(t *testing.T) {
+			if err := policy(t.Context(), tc.host); (err == nil) != tc.allowed {
+				t.Fatalf("certificate policy: got %v, want allowed=%t", err, tc.allowed)
+			}
+		})
+	}
+}
+
+func TestACMEHTTPHandler(t *testing.T) {
+	const domain = "instance.example"
+	m := &autocert.Manager{
+		Cache:      autocert.DirCache(t.TempDir()),
+		HostPolicy: instanceHostPolicy(domain),
+	}
+	handler := acmeHTTPHandler(m, domain)
+
+	// ACME HTTP-01 paths bypass BlockedHostRedirect and reach autocert directly.
+	acmeReq := httptest.NewRequest(http.MethodGet, "http://instance.example/.well-known/acme-challenge/test-token", nil)
+	acmeReq.Header.Set("Sec-Fetch-Mode", "navigate")
+	acmeRes := httptest.NewRecorder()
+	handler.ServeHTTP(acmeRes, acmeReq)
+	if acmeRes.Header().Get("Location") != "" || acmeRes.Code == http.StatusFound || acmeRes.Code == http.StatusNoContent {
+		t.Fatalf("ACME challenge was intercepted: status=%d location=%q", acmeRes.Code, acmeRes.Header().Get("Location"))
+	}
+
+	// Plain-HTTP foreign navigation redirects to https://<domain>/blocked.
+	navReq := httptest.NewRequest(http.MethodGet, "http://www.instagram.com/reels", nil)
+	navReq.Header.Set("Sec-Fetch-Mode", "navigate")
+	navRes := httptest.NewRecorder()
+	handler.ServeHTTP(navRes, navReq)
+	if navRes.Code != http.StatusFound || navRes.Header().Get("Location") != "https://instance.example/blocked" || navRes.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("plain-HTTP foreign navigation: status=%d location=%q cache=%q", navRes.Code, navRes.Header().Get("Location"), navRes.Header().Get("Cache-Control"))
+	}
+
+	// Plain-HTTP foreign subresource returns 204 No Content.
+	subReq := httptest.NewRequest(http.MethodGet, "http://tracker.example/ad.js", nil)
+	subReq.Header.Set("Sec-Fetch-Mode", "no-cors")
+	subRes := httptest.NewRecorder()
+	handler.ServeHTTP(subRes, subReq)
+	if subRes.Code != http.StatusNoContent || subRes.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("plain-HTTP foreign subresource: status=%d cache=%q", subRes.Code, subRes.Header().Get("Cache-Control"))
+	}
+
+	// Plain-HTTP own domain preserves autocert's HTTPS redirect.
+	ownReq := httptest.NewRequest(http.MethodGet, "http://instance.example/dashboard", nil)
+	ownReq.Header.Set("Sec-Fetch-Mode", "navigate")
+	ownRes := httptest.NewRecorder()
+	handler.ServeHTTP(ownRes, ownReq)
+	if ownRes.Code != http.StatusFound || ownRes.Header().Get("Location") != "https://instance.example/dashboard" {
+		t.Fatalf("plain-HTTP own domain: status=%d location=%q", ownRes.Code, ownRes.Header().Get("Location"))
+	}
+}
 
 func TestSplitTLSConfigsDispatch(t *testing.T) {
 	const domain = "instance.example"
@@ -110,13 +178,13 @@ func TestSplitTLSConfigsDispatch(t *testing.T) {
 }
 
 func TestInitTLSLocalMode(t *testing.T) {
-	httpTLS, dnsTLS := initTLS("localhost")
+	httpTLS, dnsTLS := InitTLS("localhost", "", "")
 	if httpTLS != nil || dnsTLS != nil {
-		t.Fatalf("initTLS(localhost) = (%v, %v), want (nil, nil)", httpTLS, dnsTLS)
+		t.Fatalf("InitTLS(localhost) = (%v, %v), want (nil, nil)", httpTLS, dnsTLS)
 	}
-	httpTLS, dnsTLS = initTLS("")
+	httpTLS, dnsTLS = InitTLS("", "", "")
 	if httpTLS != nil || dnsTLS != nil {
-		t.Fatalf("initTLS(\"\") = (%v, %v), want (nil, nil)", httpTLS, dnsTLS)
+		t.Fatalf("InitTLS(\"\") = (%v, %v), want (nil, nil)", httpTLS, dnsTLS)
 	}
 }
 

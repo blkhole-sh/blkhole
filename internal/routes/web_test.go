@@ -1,7 +1,6 @@
 package routes
 
 import (
-	"embed"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,7 +22,7 @@ func TestInitWebDoesNotExposeLocalStaticDirectory(t *testing.T) {
 	index := "<html>app</html>"
 	controller := controllers.NewWebController(fstest.MapFS{"index.html": {Data: []byte(index)}}, "")
 	router := chi.NewRouter()
-	InitWeb(router, controller, &embed.FS{}, "false")
+	InitWeb(router, controller, fstest.MapFS{}, "false")
 	for _, path := range []string{"/static/", "/static/local.txt"} {
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
