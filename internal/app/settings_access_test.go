@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"encoding/json"
@@ -22,13 +22,13 @@ func TestSettingsAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &Config{UpstreamDNS: "9.9.9.9:53", Secret: []byte("test-secret")}
-	initDependencies(cfg, db)
-	r := initRouter(cfg)
-	admin, err := authService.Register("one@example.test", "test password", "")
+	a := newApp(cfg, db, testWebFS(), "false")
+	r := a.router()
+	admin, err := a.authService.Register("one@example.test", "test password", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	member, err := authService.Register("two@example.test", "test password", "")
+	member, err := a.authService.Register("two@example.test", "test password", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,10 +78,10 @@ func TestSettingsAccess(t *testing.T) {
 	}
 	assertRole(request("GET", "/api/auth/me", admin.AccessToken, "", http.StatusOK), true)
 	assertRole(request("PATCH", "/api/users/2", member.AccessToken, `{"email":"changed@example.test","id":1,"isAdmin":true}`, http.StatusOK), false)
-	if _, err := users.FindByEmail("changed@example.test"); err != nil {
+	if _, err := a.users.FindByEmail("changed@example.test"); err != nil {
 		t.Fatal(err)
 	}
-	if err := users.Delete(1); err != nil {
+	if err := a.users.Delete(1); err != nil {
 		t.Fatal(err)
 	}
 	assertRole(request("GET", "/api/auth/me", member.AccessToken, "", http.StatusOK), false)
@@ -103,9 +103,9 @@ func TestSettingsAccess(t *testing.T) {
 	if err := schema.Init(reopened); err != nil {
 		t.Fatal(err)
 	}
-	initDependencies(cfg, reopened)
-	r = initRouter(cfg)
-	next, err := authService.Register("new@example.test", "test password", "")
+	a = newApp(cfg, reopened, testWebFS(), "false")
+	r = a.router()
+	next, err := a.authService.Register("new@example.test", "test password", "")
 	if err != nil {
 		t.Fatal(err)
 	}
