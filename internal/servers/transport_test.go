@@ -44,7 +44,7 @@ func TestTransportDeviceIdentity(t *testing.T) {
 	})})
 	devices := cache.NewDeviceCache()
 	devices.Load([]*model.Device{{ID: 1, Hash: "registered"}}, nil)
-	r := services.NewResolver(testBlocker{}, cache.NewStatsCache(devices), devices, upstream.LocalAddr().String(), nil)
+	r := services.NewResolver(testBlocker{}, cache.NewStatsCache(devices), devices, upstream.LocalAddr().String(), nil, services.BlockIPs{})
 
 	doh := chi.NewRouter()
 	routes.InitDoH(doh, controllers.NewDoHController(r), "example.com")
