@@ -72,6 +72,19 @@ func TestCAControllerDownloadCert(t *testing.T) {
 	if !bytes.Equal(cert.Raw, ca.RootCertificate().Raw) {
 		t.Error("downloaded certificate does not match active Root CA")
 	}
+
+	headReq := httptest.NewRequest(http.MethodHead, "/api/ca.cer", nil)
+	headW := httptest.NewRecorder()
+	controller.DownloadCert(headW, headReq)
+	if headW.Code != http.StatusOK {
+		t.Fatalf("HEAD status = %d, want %d", headW.Code, http.StatusOK)
+	}
+	if headW.Body.Len() != 0 {
+		t.Errorf("HEAD response body should be empty, got %d bytes", headW.Body.Len())
+	}
+	if got := headW.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("HEAD Cache-Control = %q, want %q", got, "no-store")
+	}
 }
 
 func TestCAControllerDownloadCertUnavailable(t *testing.T) {
@@ -87,12 +100,20 @@ func TestCAControllerDownloadCertUnavailable(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			controller := NewCAController(tt.ca)
-			req := httptest.NewRequest(http.MethodGet, "/api/ca.cer", nil)
-			w := httptest.NewRecorder()
-			controller.DownloadCert(w, req)
+			for _, method := range []string{http.MethodGet, http.MethodHead} {
+				req := httptest.NewRequest(method, "/api/ca.cer", nil)
+				w := httptest.NewRecorder()
+				controller.DownloadCert(w, req)
 
-			if w.Code != http.StatusServiceUnavailable {
-				t.Errorf("status = %d, want %d", w.Code, http.StatusServiceUnavailable)
+				if w.Code != http.StatusServiceUnavailable {
+					t.Errorf("%s status = %d, want %d", method, w.Code, http.StatusServiceUnavailable)
+				}
+				if got := w.Header().Get("Cache-Control"); got != "no-store" {
+					t.Errorf("%s Cache-Control = %q, want %q", method, got, "no-store")
+				}
+				if method == http.MethodHead && w.Body.Len() != 0 {
+					t.Errorf("HEAD response body should be empty, got %d bytes", w.Body.Len())
+				}
 			}
 		})
 	}

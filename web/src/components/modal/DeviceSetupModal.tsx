@@ -1,4 +1,5 @@
-import { Match, Switch } from "solid-js";
+import { createEffect, createSignal, Match, onCleanup, Switch } from "solid-js";
+import { isRootCAAvailable } from "~/lib/api";
 import type { Device } from "~/lib/model";
 import { isAndroid, isApple, isLinux, isWindows } from "~/lib/utils";
 import AndroidInstructions from "./instructions/AndroidInstructions";
@@ -14,6 +15,22 @@ interface Props {
 }
 
 export default function DeviceSetupModal(props: Props) {
+	const [rootCAAvailable, setRootCAAvailable] = createSignal(false);
+
+	createEffect(() => {
+		if (!props.open) {
+			setRootCAAvailable(false);
+			return;
+		}
+		let cancelled = false;
+		void isRootCAAvailable().then((available) => {
+			if (!cancelled) setRootCAAvailable(available);
+		});
+		onCleanup(() => {
+			cancelled = true;
+		});
+	});
+
 	const title = () => {
 		if (isApple(props.device.os)) return "Apple Setup";
 		if (isAndroid(props.device.os)) return "Android Setup";
@@ -39,16 +56,28 @@ export default function DeviceSetupModal(props: Props) {
 					}
 				>
 					<Match when={props.open && isApple(props.device.os)}>
-						<AppleInstructions device={props.device} />
+						<AppleInstructions
+							device={props.device}
+							rootCAAvailable={rootCAAvailable()}
+						/>
 					</Match>
 					<Match when={isAndroid(props.device.os)}>
-						<AndroidInstructions device={props.device} />
+						<AndroidInstructions
+							device={props.device}
+							rootCAAvailable={rootCAAvailable()}
+						/>
 					</Match>
 					<Match when={isLinux(props.device.os)}>
-						<LinuxInstructions device={props.device} />
+						<LinuxInstructions
+							device={props.device}
+							rootCAAvailable={rootCAAvailable()}
+						/>
 					</Match>
 					<Match when={isWindows(props.device.os)}>
-						<WindowsInstructions device={props.device} />
+						<WindowsInstructions
+							device={props.device}
+							rootCAAvailable={rootCAAvailable()}
+						/>
 					</Match>
 				</Switch>
 			</div>
