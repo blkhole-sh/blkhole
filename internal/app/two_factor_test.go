@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"bytes"
@@ -24,6 +24,7 @@ import (
 const factorPassword = "fixture-only password"
 
 type factorClient struct {
+	app    *App
 	router http.Handler
 	email  string
 }
@@ -39,10 +40,10 @@ func newFactorClient(t *testing.T) factorClient {
 		t.Fatal(err)
 	}
 	cfg := &Config{Secret: bytes.Repeat([]byte{'x'}, 32), UpstreamDNS: "127.0.0.1:53"}
-	initDependencies(cfg, db)
-	c := factorClient{initRouter(cfg), "factor@example.test"}
+	a := newApp(cfg, db, testWebFS(), "false")
+	c := factorClient{app: a, router: a.router(), email: "factor@example.test"}
 	// Seed without the public registration handler's external breach check or list downloads.
-	if _, err := authService.Register(c.email, factorPassword, "Asia/Kathmandu"); err != nil {
+	if _, err := a.authService.Register(c.email, factorPassword, "Asia/Kathmandu"); err != nil {
 		t.Fatal(err)
 	}
 	return c
@@ -351,8 +352,8 @@ func TestTwoFactorAccountThrottle(t *testing.T) {
 		old := factorCookies(t, c.login("", ""), false)
 		secret := c.setup(t, old)
 		c.confirm(t, old, secret)
-		other := factorClient{c.router, "independent@example.test"}
-		if _, err := authService.Register(other.email, factorPassword, ""); err != nil {
+		other := factorClient{app: c.app, router: c.router, email: "independent@example.test"}
+		if _, err := c.app.authService.Register(other.email, factorPassword, ""); err != nil {
 			t.Fatal(err)
 		}
 		otherSession := factorCookies(t, other.login("", ""), false)
