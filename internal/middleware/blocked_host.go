@@ -43,9 +43,12 @@ func isAllowedHost(host, domain string) bool {
 }
 
 // isBrowserNavigation identifies top-level page navigations so embedded
-// trackers, scripts, and API fetches get a quiet 204 instead of a redirect.
+// iframes, trackers, scripts, and API fetches get a quiet 204 instead of a redirect.
 func isBrowserNavigation(r *http.Request) bool {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	if dest := strings.TrimSpace(r.Header.Get("Sec-Fetch-Dest")); dest != "" && !strings.EqualFold(dest, "document") {
 		return false
 	}
 	if mode := strings.TrimSpace(r.Header.Get("Sec-Fetch-Mode")); mode != "" {

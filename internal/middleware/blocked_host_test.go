@@ -69,8 +69,16 @@ func TestBlockedHostRedirect_ForeignNavigationsRedirect(t *testing.T) {
 		host   string
 		method string
 		mode   string
+		dest   string
 		accept string
 	}{
+		{
+			name:   "GET with Sec-Fetch-Mode navigate and Sec-Fetch-Dest document",
+			host:   "www.instagram.com",
+			method: http.MethodGet,
+			mode:   "navigate",
+			dest:   "document",
+		},
 		{
 			name:   "GET with Sec-Fetch-Mode navigate",
 			host:   "www.instagram.com",
@@ -109,6 +117,9 @@ func TestBlockedHostRedirect_ForeignNavigationsRedirect(t *testing.T) {
 			if tc.mode != "" {
 				req.Header.Set("Sec-Fetch-Mode", tc.mode)
 			}
+			if tc.dest != "" {
+				req.Header.Set("Sec-Fetch-Dest", tc.dest)
+			}
 			if tc.accept != "" {
 				req.Header.Set("Accept", tc.accept)
 			}
@@ -139,8 +150,22 @@ func TestBlockedHostRedirect_ForeignSubresourcesReturn204(t *testing.T) {
 		name   string
 		method string
 		mode   string
+		dest   string
 		accept string
 	}{
+		{
+			name:   "Embedded iframe navigation with Sec-Fetch-Mode navigate",
+			method: http.MethodGet,
+			mode:   "navigate",
+			dest:   "iframe",
+			accept: "text/html",
+		},
+		{
+			name:   "Embedded frame without Sec-Fetch-Mode",
+			method: http.MethodGet,
+			dest:   "frame",
+			accept: "text/html",
+		},
 		{
 			name:   "Sec-Fetch-Mode no-cors even with HTML Accept",
 			method: http.MethodGet,
@@ -185,6 +210,9 @@ func TestBlockedHostRedirect_ForeignSubresourcesReturn204(t *testing.T) {
 			req.Host = "tracker.example.net"
 			if tc.mode != "" {
 				req.Header.Set("Sec-Fetch-Mode", tc.mode)
+			}
+			if tc.dest != "" {
+				req.Header.Set("Sec-Fetch-Dest", tc.dest)
 			}
 			if tc.accept != "" {
 				req.Header.Set("Accept", tc.accept)
