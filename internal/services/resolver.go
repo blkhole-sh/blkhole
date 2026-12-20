@@ -145,6 +145,9 @@ func (r *resolver) blockedResponse(msg *dns.Msg, q dns.Question) *dns.Msg {
 	}
 
 	resp := new(dns.Msg).SetReply(msg)
+	if q.Qclass != dns.ClassINET && q.Qclass != dns.ClassANY {
+		return resp
+	}
 	switch q.Qtype {
 	case dns.TypeA:
 		if r.blockIPs.hasIPv4() {
