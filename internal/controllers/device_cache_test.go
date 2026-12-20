@@ -58,7 +58,7 @@ func TestDeviceCacheAfterDeviceAndUserMutations(t *testing.T) {
 	}()
 	<-ready
 	t.Cleanup(func() { _ = upstream.Shutdown() })
-	resolver := services.NewResolver(blocker, cache.NewStatsCache(deviceCache), deviceCache, conn.LocalAddr().String(), nil)
+	resolver := services.NewResolver(blocker, cache.NewStatsCache(deviceCache), deviceCache, conn.LocalAddr().String(), nil, services.BlockIPs{})
 	checkDNS := func(hash string, want int) {
 		t.Helper()
 		q := new(dns.Msg).SetQuestion("example.org.", dns.TypeA)

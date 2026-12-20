@@ -29,6 +29,7 @@ import (
 	"github.com/blkhole-sh/blkhole/internal/routes"
 	"github.com/blkhole-sh/blkhole/internal/servers"
 	"github.com/blkhole-sh/blkhole/internal/services"
+	"golang.org/x/crypto/acme"
 	"golang.org/x/crypto/acme/autocert"
 	"golang.org/x/sync/errgroup"
 
@@ -46,11 +47,13 @@ var pseudoVersionHash = regexp.MustCompile(`^v\d+\.\d+\.\d+.*[-.]\d{8}(?:\d{6})?
 
 // Config defines the blkhole configuration
 type Config struct {
-	Domain      string
-	Port        string
-	UpstreamDNS string
-	Secret      []byte
-	TLSConfig   *tls.Config
+	Domain        string
+	Port          string
+	UpstreamDNS   string
+	Secret        []byte
+	BlockIPs      services.BlockIPs
+	HTTPTLSConfig *tls.Config
+	DNSTLSConfig  *tls.Config
 }
 
 var (
@@ -107,11 +110,15 @@ func envOrDefault(key, def string) string {
 func initConfig() (*Config, error) {
 	var cfg Config
 	var secretHex string
+	var blockIPv4 string
+	var blockIPv6 string
 
 	flag.StringVar(&cfg.Port, "p", envOrDefault("BLKHOLE_PORT", ""), "HTTP port (local mode only, mutually exclusive with -d)")
 	flag.StringVar(&cfg.Domain, "d", envOrDefault("BLKHOLE_DOMAIN", "localhost"), "Domain for HTTPS with autocert (production mode, mutually exclusive with -p)")
 	flag.StringVar(&cfg.UpstreamDNS, "u", envOrDefault("BLKHOLE_UPSTREAM_DNS", "9.9.9.9:53"), "Upstream DNS server")
 	flag.StringVar(&secretHex, "s", envOrDefault("BLKHOLE_SECRET", ""), "Instance secret for sessions and authenticator keys (32–64 hex-encoded bytes)")
+	flag.StringVar(&blockIPv4, "block-ipv4", envOrDefault("BLKHOLE_BLOCK_IPV4", ""), "IPv4 address returned for blocked DNS A queries")
+	flag.StringVar(&blockIPv6, "block-ipv6", envOrDefault("BLKHOLE_BLOCK_IPV6", ""), "Optional IPv6 address returned for blocked DNS AAAA queries")
 
 	flag.Parse()
 
@@ -141,6 +148,12 @@ func initConfig() (*Config, error) {
 		return nil, err
 	}
 	cfg.Secret = secret
+
+	blockIPs, err := services.ParseBlockIPs(blockIPv4, blockIPv6)
+	if err != nil {
+		return nil, err
+	}
+	cfg.BlockIPs = blockIPs
 	return &cfg, nil
 }
 
@@ -204,10 +217,27 @@ func initCaches() {
 	statsCache = cache.NewStatsCache(deviceCache)
 }
 
-func initServices(secret []byte, upstreamDNS string) {
+// initBlockIPs resolves block-page target IPs for production startup and falls
+// back to NXDOMAIN when lookup fails or no block IP is available.
+func initBlockIPs(cfg *Config) services.BlockIPs {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	ips, err := services.ResolveBlockIPs(ctx, cfg.Domain, cfg.BlockIPs, nil)
+	if err != nil {
+		log.Printf("DNS: failed to resolve block IPs for %s, falling back to NXDOMAIN: %v", cfg.Domain, err)
+		return services.BlockIPs{}
+	}
+	if ips.Enabled() {
+		log.Printf("DNS: redirecting blocked queries to IPv4=%v IPv6=%v", ips.IPv4, ips.IPv6)
+	}
+	return ips
+}
+
+func initServices(secret []byte, upstreamDNS string, blockIPs services.BlockIPs) {
 	contentBlocker = services.NewContentBlocker(devices, rules, schedules, domains, deviceCache)
 	queryLogBuffer = services.NewQueryLogBuffer(queryLogs)
-	resolver = services.NewResolver(contentBlocker, statsCache, deviceCache, upstreamDNS, queryLogBuffer)
+	resolver = services.NewResolver(contentBlocker, statsCache, deviceCache, upstreamDNS, queryLogBuffer, blockIPs)
 	cryptoService = services.NewCryptoService(secret)
 	listService = services.NewListService(lists, contentBlocker)
 
@@ -281,15 +311,25 @@ func revisionFromModuleVersion(version string) string {
 	return matches[1]
 }
 
+// canonicalDomain lowercases a configured instance domain and strips any
+// trailing root dot so it matches dotless client TLS SNIs (RFC 6066).
+func canonicalDomain(domain string) string {
+	return strings.TrimSuffix(strings.ToLower(domain), ".")
+}
+
+// instanceHostPolicy restricts autocert issuance to the instance root domain
+// and single-level device subdomains (<device>.<domain>).
 func instanceHostPolicy(domain string) autocert.HostPolicy {
+	domain = canonicalDomain(domain)
 	return func(_ context.Context, host string) error {
+		host = strings.ToLower(host)
 		if host == domain {
 			return nil
 		}
 		suffix := "." + domain
 		if strings.HasSuffix(host, suffix) {
 			prefix := host[:len(host)-len(suffix)]
-			if !strings.Contains(prefix, ".") {
+			if prefix != "" && !strings.Contains(prefix, ".") {
 				return nil
 			}
 		}
@@ -304,15 +344,93 @@ func acmeHTTPHandler(m *autocert.Manager, domain string) http.Handler {
 	return m.HTTPHandler(middleware.BlockedHostRedirect(domain)(m.HTTPHandler(nil)))
 }
 
-func initTLS(domain string) *tls.Config {
+// isOwnDomainScope reports whether host belongs to the instance's own domain
+// hierarchy so unauthorized subdomains are rejected by autocert instead of
+// falling back to the private Root CA.
+func isOwnDomainScope(host, domain string) bool {
+	host = strings.ToLower(host)
+	domain = canonicalDomain(domain)
+	return host == domain || strings.HasSuffix(host, "."+domain)
+}
+
+// isACMETLSALPN reports whether the TLS handshake is an ACME TLS-ALPN-01
+// challenge, matching autocert's requirement that acme-tls/1 is the sole offer.
+func isACMETLSALPN(hello *tls.ClientHelloInfo) bool {
+	return len(hello.SupportedProtos) == 1 && hello.SupportedProtos[0] == acme.ALPNProto
+}
+
+// newHTTPGetCertificate dispatches instance hosts and ACME challenges to
+// autocert and falls back to the private Root CA for third-party SNIs when
+// available.
+func newHTTPGetCertificate(
+	domain string,
+	autocertGetCert func(*tls.ClientHelloInfo) (*tls.Certificate, error),
+	ca services.RootCAService,
+) func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	domain = canonicalDomain(domain)
+	return func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		if ca == nil || isACMETLSALPN(hello) || isOwnDomainScope(hello.ServerName, domain) {
+			return autocertGetCert(hello)
+		}
+		return ca.CertificateForHost(hello.ServerName)
+	}
+}
+
+// wrapGetCertificateLogging logs TLS certificate lookups and errors per listener.
+func wrapGetCertificateLogging(
+	listener string,
+	getCert func(*tls.ClientHelloInfo) (*tls.Certificate, error),
+) func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	return func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		remote := "unknown"
+		if hello.Conn != nil && hello.Conn.RemoteAddr() != nil {
+			remote = hello.Conn.RemoteAddr().String()
+		}
+		log.Printf("TLS (%s): GetCertificate called for domain: %s (remote: %s)", listener, hello.ServerName, remote)
+		cert, err := getCert(hello)
+		if err != nil {
+			log.Printf("TLS (%s): GetCertificate error for %s (remote: %s): %v", listener, hello.ServerName, remote, err)
+			return nil, err
+		}
+		log.Printf("TLS (%s): GetCertificate success for %s (remote: %s)", listener, hello.ServerName, remote)
+		return cert, nil
+	}
+}
+
+// splitTLSConfigs derives separate TLS configs from autocert's base config:
+// HTTPS (:443) falls back to the private Root CA for third-party hosts, while
+// DoT/DoQ (:853) remain strictly autocert-only.
+func splitTLSConfigs(domain string, base *tls.Config, ca services.RootCAService) (*tls.Config, *tls.Config) {
+	domain = canonicalDomain(domain)
+	autocertGetCert := base.GetCertificate
+
+	dnsTLS := base.Clone()
+	dnsTLS.GetCertificate = wrapGetCertificateLogging("dns", autocertGetCert)
+
+	httpTLS := base.Clone()
+	httpTLS.GetCertificate = wrapGetCertificateLogging("https", newHTTPGetCertificate(domain, autocertGetCert, ca))
+
+	return httpTLS, dnsTLS
+}
+
+func initTLS(domain string) (*tls.Config, *tls.Config) {
+	domain = canonicalDomain(domain)
 	// Only initialize TLS for production mode (when domain is set and not localhost)
 	if domain == "" || domain == "localhost" {
-		return nil
+		return nil, nil
 	}
 
 	certDir := configPath("certs")
+	caDir := configPath("ca")
 	log.Printf("TLS: using certificate cache directory: %s", certDir)
+	log.Printf("TLS: using Root CA directory: %s", caDir)
 	log.Printf("TLS: allowing root domain and single-level subdomains for: %s", domain)
+
+	// Keep autocert HTTPS, DoT, and DoQ available even if private CA init fails.
+	ca, err := services.NewRootCAService(caDir)
+	if err != nil {
+		log.Printf("TLS: Root CA initialization failed, third-party TLS signing disabled: %v", err)
+	}
 
 	m := &autocert.Manager{
 		Cache:      autocert.DirCache(certDir),
@@ -328,22 +446,7 @@ func initTLS(domain string) *tls.Config {
 		}
 	}()
 
-	// Wrap TLS config to log certificate errors
-	tlsConfig := m.TLSConfig()
-	originalGetCert := tlsConfig.GetCertificate
-	tlsConfig.GetCertificate = func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-		remote := hello.Conn.RemoteAddr()
-		log.Printf("TLS: GetCertificate called for domain: %s (remote: %s)", hello.ServerName, remote)
-		cert, err := originalGetCert(hello)
-		if err != nil {
-			log.Printf("TLS: GetCertificate error for %s (remote: %s): %v", hello.ServerName, remote, err)
-			return nil, err
-		}
-		log.Printf("TLS: GetCertificate success for %s (remote: %s)", hello.ServerName, remote)
-		return cert, nil
-	}
-
-	return tlsConfig
+	return splitTLSConfigs(domain, m.TLSConfig(), ca)
 }
 
 func initDependencies(cfg *Config, db *sql.DB) {
@@ -362,7 +465,7 @@ func initDependencies(cfg *Config, db *sql.DB) {
 		log.Fatalf("invalid persisted upstream dns setting: %v", err)
 	}
 	initCaches()
-	initServices(cfg.Secret, upstreamDNS)
+	initServices(cfg.Secret, upstreamDNS, cfg.BlockIPs)
 	initControllers(cfg.Domain)
 	initWeb()
 }
@@ -419,12 +522,15 @@ func main() {
 
 	log.Println("inizializing blkhole ...")
 
+	// Resolve block-page IPs before initializing the DNS resolver
+	cfg.BlockIPs = initBlockIPs(cfg)
+
 	// Initialize dependencies
 	db := initDatabase()
 	initDependencies(cfg, db)
 
-	// Initialize TLS configuration (for production mode with domain)
-	cfg.TLSConfig = initTLS(cfg.Domain)
+	// Initialize TLS configurations (for production mode with domain)
+	cfg.HTTPTLSConfig, cfg.DNSTLSConfig = initTLS(cfg.Domain)
 
 	// Initialize content blocker
 	if err = contentBlocker.Init(); err != nil {
@@ -482,16 +588,16 @@ func main() {
 
 	// Start servers
 	g.Go(func() error {
-		err := servers.StartHTTP(serverCtx, r, cfg.Domain, cfg.Port, cfg.TLSConfig)
+		err := servers.StartHTTP(serverCtx, r, cfg.Domain, cfg.Port, cfg.HTTPTLSConfig)
 		if err != nil {
 			log.Printf("http server error: %v", err)
 		}
 		return err
 	})
 
-	if cfg.TLSConfig != nil {
+	if cfg.DNSTLSConfig != nil {
 		g.Go(func() error {
-			err := servers.StartDoT(serverCtx, resolver, cfg.Domain, cfg.TLSConfig)
+			err := servers.StartDoT(serverCtx, resolver, cfg.Domain, cfg.DNSTLSConfig)
 			if err != nil {
 				log.Printf("dot server error: %v", err)
 			}
@@ -500,7 +606,7 @@ func main() {
 		})
 
 		g.Go(func() error {
-			err := servers.StartDoQ(serverCtx, resolver, cfg.Domain, cfg.TLSConfig)
+			err := servers.StartDoQ(serverCtx, resolver, cfg.Domain, cfg.DNSTLSConfig)
 			if err != nil {
 				log.Printf("doq server error: %v", err)
 			}
