@@ -1,8 +1,6 @@
 # blkhole
 
-Self-hosted encrypted DNS that blocks ads, trackers, and distractions.
-
-One Go binary. SQLite for storage, Let's Encrypt for certificates, and a web UI
+Self-hosted encrypted DNS that blocks ads, trackers, and distractions. One Go binary. SQLite for storage, Let's Encrypt for certificates, and a web UI
 for everything else.
 
 ## Features
