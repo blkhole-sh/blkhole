@@ -5,8 +5,6 @@ Self-hosted encrypted DNS that blocks ads, trackers, and distractions.
 One Go binary. SQLite for storage, Let's Encrypt for certificates, and a web UI
 for everything else.
 
-![Dashboard with query volume, block rate, active schedules, and connected devices](docs/dashboard.png)
-
 ## Features
 
 - DNS-over-HTTPS, DNS-over-TLS, and DNS-over-QUIC with per-device endpoints
