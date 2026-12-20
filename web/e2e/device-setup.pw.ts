@@ -31,6 +31,8 @@ for (const device of devices) {
 				});
 			if (path === "/api/users/1/devices")
 				return route.fulfill({ json: devices });
+			if (path === "/api/ca.cer" && route.request().method() === "HEAD")
+				return route.fulfill({ status: 200 });
 			if (path === `/api/devices/${device.id}/config`)
 				return route.fulfill({
 					contentType: "application/x-apple-aspen-config",
@@ -70,6 +72,13 @@ for (const device of devices) {
 				await expect(dialog).not.toContainText(
 					/automatic template|\b(?:\d{1,3}\.){3}\d{1,3}\b/i,
 				);
+				await expect(
+					dialog.getByRole("link", { name: "DOWNLOAD ROOT CA CERTIFICATE" }),
+				).toHaveAttribute("href", "/api/ca.cer");
+				await expect(dialog).toContainText(
+					"Trusted Root Certification Authorities",
+				);
+				await expect(dialog).toContainText("security.enterprise_roots.enabled");
 				break;
 			case "Linux":
 				await expect(dialog).toContainText(`host='${host}'`);
@@ -80,10 +89,23 @@ for (const device of devices) {
 				await expect(dialog).toContainText(
 					"sudo systemctl restart systemd-resolved",
 				);
+				await expect(
+					dialog.getByRole("link", { name: "DOWNLOAD ROOT CA CERTIFICATE" }),
+				).toHaveAttribute("href", "/api/ca.cer");
+				await expect(dialog).toContainText("update-ca-certificates");
+				await expect(dialog).toContainText("Firefox");
+				await expect(dialog).not.toContainText(
+					"security.enterprise_roots.enabled",
+				);
 				break;
 			case "Android":
 				await expect(dialog).toContainText("Private DNS provider hostname");
 				await expect(dialog.getByText(host, { exact: true })).toBeVisible();
+				await expect(
+					dialog.getByRole("link", { name: "DOWNLOAD ROOT CA CERTIFICATE" }),
+				).toHaveAttribute("href", "/api/ca.cer");
+				await expect(dialog).toContainText("CA certificate");
+				await expect(dialog).toContainText("Use third party CA certificates");
 				break;
 			default: {
 				const download = page.waitForEvent("download");
@@ -93,6 +115,13 @@ for (const device of devices) {
 				expect((await download).suggestedFilename()).toBe(
 					"blkhole.mobileconfig",
 				);
+				if (device.os === "iOS") {
+					await expect(dialog).toContainText("Certificate Trust Settings");
+					await expect(dialog).toContainText("blkhole Root CA");
+				} else {
+					await expect(dialog).toContainText("Keychain Access");
+					await expect(dialog).toContainText("Always Trust");
+				}
 			}
 		}
 		const overflowing = await dialog.evaluate((el) =>
@@ -110,3 +139,47 @@ for (const device of devices) {
 		await expect(dialog.getByRole("button", { name: "DONE" })).toBeInViewport();
 	});
 }
+
+test("setup omits Root CA steps when the server has no active Root CA", async ({
+	page,
+}) => {
+	const iosDevice = devices.find((d) => d.os === "iOS");
+	if (!iosDevice) throw new Error("missing iOS test device");
+
+	await page.route("**/api/**", (route) => {
+		const path = new URL(route.request().url()).pathname;
+		if (path === "/api/auth/refresh")
+			return route.fulfill({
+				json: {
+					user: { id: 1, email: "admin@example.test", timezone: "UTC" },
+				},
+			});
+		if (path === "/api/users/1/devices")
+			return route.fulfill({ json: devices });
+		if (path === "/api/ca.cer") return route.fulfill({ status: 503 });
+		return route.abort();
+	});
+
+	await page.goto("/devices");
+
+	// iOS shows DNS-only profile instructions without Certificate Trust Settings.
+	await page
+		.locator(`#device-${iosDevice.id}`)
+		.getByRole("button", { name: "SETUP" })
+		.click();
+	const dialog = page.getByRole("dialog");
+	await expect(dialog).toContainText(iosDevice.setupHostname);
+	await expect(dialog).not.toContainText("blkhole Root CA");
+	await expect(dialog).not.toContainText("Certificate Trust Settings");
+	await dialog.getByRole("button", { name: "DONE" }).click();
+
+	// Linux shows systemd-resolved instructions without Root CA download.
+	await page
+		.locator("#device-2")
+		.getByRole("button", { name: "SETUP" })
+		.click();
+	await expect(dialog).toContainText("systemd-resolved");
+	await expect(
+		dialog.getByRole("link", { name: "DOWNLOAD ROOT CA CERTIFICATE" }),
+	).toHaveCount(0);
+});

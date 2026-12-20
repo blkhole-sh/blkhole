@@ -116,9 +116,27 @@ func splitTLSConfigs(domain string, base *tls.Config, ca services.RootCAService)
 	return httpTLS, dnsTLS
 }
 
+// InitRootCA initializes the private Root CA when production TLS is enabled
+// (domain set and not localhost). It returns nil in local/plain-HTTP mode or
+// when initialization fails so autocert HTTPS, DoT, and DoQ remain available.
+func InitRootCA(domain, caDir string) services.RootCAService {
+	domain = canonicalDomain(domain)
+	if domain == "" || domain == "localhost" {
+		return nil
+	}
+
+	log.Printf("TLS: using Root CA directory: %s", caDir)
+	ca, err := services.NewRootCAService(caDir)
+	if err != nil {
+		log.Printf("TLS: Root CA initialization failed, third-party TLS signing disabled: %v", err)
+		return nil
+	}
+	return ca
+}
+
 // InitTLS configures autocert TLS for production mode, starts the ACME HTTP-01
 // server on :80, and returns separate TLS configs for HTTPS (:443) and DoT/DoQ (:853).
-func InitTLS(domain, certDir, caDir string) (*tls.Config, *tls.Config) {
+func InitTLS(domain, certDir string, ca services.RootCAService) (*tls.Config, *tls.Config) {
 	domain = canonicalDomain(domain)
 	// Only initialize TLS for production mode (when domain is set and not localhost)
 	if domain == "" || domain == "localhost" {
@@ -126,14 +144,7 @@ func InitTLS(domain, certDir, caDir string) (*tls.Config, *tls.Config) {
 	}
 
 	log.Printf("TLS: using certificate cache directory: %s", certDir)
-	log.Printf("TLS: using Root CA directory: %s", caDir)
 	log.Printf("TLS: allowing root domain and single-level subdomains for: %s", domain)
-
-	// Keep autocert HTTPS, DoT, and DoQ available even if private CA init fails.
-	ca, err := services.NewRootCAService(caDir)
-	if err != nil {
-		log.Printf("TLS: Root CA initialization failed, third-party TLS signing disabled: %v", err)
-	}
 
 	m := &autocert.Manager{
 		Cache:      autocert.DirCache(certDir),

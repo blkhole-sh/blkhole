@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -178,13 +179,35 @@ func TestSplitTLSConfigsDispatch(t *testing.T) {
 }
 
 func TestInitTLSLocalMode(t *testing.T) {
-	httpTLS, dnsTLS := InitTLS("localhost", "", "")
+	ca, err := services.NewRootCAService(filepath.Join(t.TempDir(), "ca"))
+	if err != nil {
+		t.Fatalf("NewRootCAService failed: %v", err)
+	}
+	httpTLS, dnsTLS := InitTLS("localhost", "", ca)
 	if httpTLS != nil || dnsTLS != nil {
 		t.Fatalf("InitTLS(localhost) = (%v, %v), want (nil, nil)", httpTLS, dnsTLS)
 	}
-	httpTLS, dnsTLS = InitTLS("", "", "")
+	httpTLS, dnsTLS = InitTLS("", "", nil)
 	if httpTLS != nil || dnsTLS != nil {
 		t.Fatalf("InitTLS(\"\") = (%v, %v), want (nil, nil)", httpTLS, dnsTLS)
+	}
+}
+
+func TestInitRootCA(t *testing.T) {
+	for _, domain := range []string{"", "localhost", "LOCALHOST."} {
+		caDir := filepath.Join(t.TempDir(), "ca")
+		if ca := InitRootCA(domain, caDir); ca != nil {
+			t.Fatalf("InitRootCA(%q) = %v, want nil in local mode", domain, ca)
+		}
+		if _, err := os.Stat(caDir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("InitRootCA(%q) created %s unexpectedly: %v", domain, caDir, err)
+		}
+	}
+
+	caDir := filepath.Join(t.TempDir(), "ca")
+	ca := InitRootCA("instance.example", caDir)
+	if ca == nil || ca.RootCertificate() == nil {
+		t.Fatal("InitRootCA(instance.example) returned nil CA")
 	}
 }
 

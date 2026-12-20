@@ -23,6 +23,7 @@ type Config struct {
 	UpstreamDNS   string
 	Secret        []byte
 	BlockIPs      services.BlockIPs
+	RootCA        services.RootCAService
 	HTTPTLSConfig *tls.Config
 	DNSTLSConfig  *tls.Config
 }

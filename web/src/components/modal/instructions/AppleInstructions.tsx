@@ -6,6 +6,7 @@ import Instructions from "./Instructions";
 
 interface Props {
 	device: Device;
+	rootCAAvailable: boolean;
 }
 
 export default function AppleInstructions(props: Props) {
@@ -21,11 +22,14 @@ export default function AppleInstructions(props: Props) {
 	return (
 		<>
 			<Instructions.Title>
-				Download and install this device’s profile to use encrypted DNS at{" "}
+				Download and install this device’s profile to configure encrypted DNS at{" "}
 				<span class="font-medium tracking-wide">
 					{props.device.setupHostname}
 				</span>
-				.
+				<Show when={props.rootCAAvailable} fallback=".">
+					{" "}
+					and install the blkhole Root CA.
+				</Show>
 			</Instructions.Title>
 			<button
 				type="button"
@@ -52,6 +56,16 @@ export default function AppleInstructions(props: Props) {
 						Tap <span class="font-medium tracking-wide">Install</span> and
 						follow the prompts
 					</li>
+					<Show when={props.rootCAAvailable}>
+						<li>
+							Enable full trust for the Root CA: go to{" "}
+							<span class="font-medium tracking-wide">
+								Settings → General → About → Certificate Trust Settings
+							</span>{" "}
+							and enable full trust for{" "}
+							<span class="font-medium tracking-wide">blkhole Root CA</span>
+						</li>
+					</Show>
 				</Show>
 				<Show when={isMacOS(props.device.os)}>
 					<li>Open the downloaded .mobileconfig file</li>
@@ -65,6 +79,21 @@ export default function AppleInstructions(props: Props) {
 						Select the profile and click{" "}
 						<span class="font-medium tracking-wide">Install</span>
 					</li>
+					<Show when={props.rootCAAvailable}>
+						<li>
+							Trust the Root CA: open{" "}
+							<span class="font-medium tracking-wide">Keychain Access</span>,
+							select the <span class="font-medium tracking-wide">System</span>{" "}
+							keychain, double-click{" "}
+							<span class="font-medium tracking-wide">blkhole Root CA</span>,
+							expand <span class="font-medium tracking-wide">Trust</span>, and
+							set{" "}
+							<span class="font-medium tracking-wide">
+								When using this certificate
+							</span>{" "}
+							to <span class="font-medium tracking-wide">Always Trust</span>
+						</li>
+					</Show>
 				</Show>
 			</Instructions>
 		</>

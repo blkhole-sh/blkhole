@@ -1,8 +1,10 @@
+import { Show } from "solid-js";
 import type { Device } from "~/lib/model";
 import Instructions from "./Instructions";
 
 interface Props {
 	device: Device;
+	rootCAAvailable: boolean;
 }
 
 export default function WindowsInstructions(props: Props) {
@@ -45,6 +47,54 @@ export default function WindowsInstructions(props: Props) {
 					then select <strong>Save</strong>.
 				</li>
 			</Instructions>
+			<Show when={props.rootCAAvailable}>
+				<div class="flex flex-col gap-4">
+					<Instructions.Title>
+						Install the blkhole Root CA so HTTPS block pages display without
+						certificate warnings.
+					</Instructions.Title>
+					<a
+						href="/api/ca.cer"
+						download="blkhole-root-ca.cer"
+						class="self-start text-sm text-black font-medium underline tracking-wider hover:text-zinc-600"
+					>
+						DOWNLOAD ROOT CA CERTIFICATE
+					</a>
+					<Instructions
+						heading="ROOT CA INSTALLATION"
+						note={
+							<>
+								Firefox uses the Windows root store when{" "}
+								<code>security.enterprise_roots.enabled</code> is enabled in{" "}
+								<code>about:config</code>; otherwise import{" "}
+								<code>blkhole-root-ca.cer</code> under{" "}
+								<strong>
+									Settings → Privacy &amp; Security → Certificates → View
+									Certificates → Authorities
+								</strong>
+								.
+							</>
+						}
+					>
+						<li>Download the Root CA certificate using the link above.</li>
+						<li>
+							Open <code>blkhole-root-ca.cer</code> and click{" "}
+							<strong>Install Certificate</strong>.
+						</li>
+						<li>
+							Choose <strong>Local Machine</strong> (or{" "}
+							<strong>Current User</strong>), select{" "}
+							<strong>Place all certificates in the following store</strong>,
+							click <strong>Browse</strong>, and select{" "}
+							<strong>Trusted Root Certification Authorities</strong>.
+						</li>
+						<li>
+							Finish the wizard and confirm the security prompt to trust the
+							certificate.
+						</li>
+					</Instructions>
+				</div>
+			</Show>
 		</>
 	);
 }

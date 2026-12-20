@@ -65,6 +65,7 @@ type App struct {
 	dohController          controllers.DoHController
 	listController         controllers.ListController
 	mobileConfigController controllers.MobileConfigController
+	caController           controllers.CAController
 	scheduleController     controllers.ScheduleController
 	quoteController        controllers.QuoteController
 	authController         controllers.AuthController
@@ -156,7 +157,8 @@ func newApp(cfg *Config, db *sql.DB, webSubFS fs.FS, devMode string) *App {
 	a.userController = controllers.NewUserController(a.users, a.contentBlocker, a.authService, a.cryptoService, secureCookies)
 	a.dohController = controllers.NewDoHController(a.resolver)
 	a.listController = controllers.NewListController(a.lists, a.listService, a.authService)
-	a.mobileConfigController = controllers.NewMobileConfigController(cfg.Domain, a.devices, a.authService)
+	a.mobileConfigController = controllers.NewMobileConfigController(cfg.Domain, a.devices, a.authService, cfg.RootCA)
+	a.caController = controllers.NewCAController(cfg.RootCA)
 	a.scheduleController = controllers.NewScheduleController(a.schedules, a.devices, a.lists, a.contentBlocker, a.authService)
 	a.quoteController = controllers.NewQuoteController()
 	a.authController = controllers.NewAuthController(a.authService, a.listService, secureCookies)
@@ -199,7 +201,7 @@ func (a *App) router() *chi.Mux {
 		MaxAge:           300, // Max cache time for preflight requests
 	}))
 
-	routes.InitAPI(r, a.authController, a.userController, a.deviceController, a.listController, a.scheduleController, a.statsController, a.quoteController, a.mobileConfigController, a.settingsController, a.webController, a.queryLogController, a.tokenAuth)
+	routes.InitAPI(r, a.authController, a.userController, a.deviceController, a.listController, a.scheduleController, a.statsController, a.quoteController, a.caController, a.mobileConfigController, a.settingsController, a.webController, a.queryLogController, a.tokenAuth)
 	routes.InitWeb(r, a.webController, a.webSubFS, a.devMode)
 	routes.InitDoH(r, a.dohController, a.cfg.Domain)
 
@@ -220,10 +222,11 @@ func Run(webSubFS fs.FS, devMode string) {
 	cfg.BlockIPs = initBlockIPs(cfg)
 
 	db := initDatabase()
+	cfg.RootCA = servers.InitRootCA(cfg.Domain, configPath("ca"))
 	a := newApp(cfg, db, webSubFS, devMode)
 
 	// Initialize TLS configurations (for production mode with domain)
-	cfg.HTTPTLSConfig, cfg.DNSTLSConfig = servers.InitTLS(cfg.Domain, configPath("certs"), configPath("ca"))
+	cfg.HTTPTLSConfig, cfg.DNSTLSConfig = servers.InitTLS(cfg.Domain, configPath("certs"), cfg.RootCA)
 
 	if err = a.contentBlocker.Init(); err != nil {
 		log.Fatalf("failed to initialize content blocker: %v", err)

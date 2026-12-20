@@ -18,6 +18,7 @@ func InitAPI(
 	scheduleController controllers.ScheduleController,
 	statsController controllers.StatsController,
 	quoteController controllers.QuoteController,
+	caController controllers.CAController,
 	mobileConfigController controllers.MobileConfigController,
 	settingsController controllers.SettingsController,
 	webController controllers.WebController,
@@ -35,6 +36,8 @@ func InitAPI(
 		r.Post("/auth/refresh", authController.RefreshToken)
 		r.Post("/auth/logout", authController.Logout)
 		r.Get("/quote", quoteController.Random)
+		r.Get("/ca.cer", caController.DownloadCert)
+		r.Head("/ca.cer", caController.DownloadCert)
 
 		// Protected routes
 		r.Group(func(r chi.Router) {
