@@ -1,0 +1,332 @@
+package querylog
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestValidateUserSQL(t *testing.T) {
+	valid := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "simple select",
+			in:   "SELECT domain, count(*) FROM logs GROUP BY domain;",
+			want: "SELECT domain, count(*) FROM logs GROUP BY domain",
+		},
+		{
+			name: "with cte and trailing comment",
+			in:   "-- top blocked\nWITH b AS (SELECT * FROM logs WHERE blocked) SELECT domain FROM b -- end",
+			want: "-- top blocked\nWITH b AS (SELECT * FROM logs WHERE blocked) SELECT domain FROM b -- end",
+		},
+		{
+			name: "semicolon inside single and dollar quotes",
+			in:   "SELECT * FROM logs WHERE domain = 'a;b' OR device = $$;$$ /* nested /* ok */ */;",
+			want: "SELECT * FROM logs WHERE domain = 'a;b' OR device = $$;$$ /* nested /* ok */ */",
+		},
+	}
+
+	for _, tc := range valid {
+		t.Run("valid/"+tc.name, func(t *testing.T) {
+			got, err := validateUserSQL(tc.in)
+			if err != nil {
+				t.Fatalf("validateUserSQL(%q) unexpected error: %v", tc.in, err)
+			}
+			if got != tc.want {
+				t.Fatalf("validateUserSQL = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	invalid := []struct {
+		name string
+		in   string
+	}{
+		{"empty", "   "},
+		{"multi statement", "SELECT 1; SELECT 2"},
+		{"attach", "ATTACH '/tmp/x.db' AS x"},
+		{"copy to", "COPY (SELECT * FROM logs) TO '/tmp/out.csv'"},
+		{"set config", "SET allowed_directories = ['/']"},
+		{"install extension", "INSTALL httpfs"},
+		{"load extension", "LOAD httpfs"},
+		{"pragma", "PRAGMA version"},
+		{"parenthesis breakout", "SELECT 1) UNION ALL SELECT 2 -- ("},
+		{"unclosed paren", "SELECT (1"},
+		{"unclosed string", "SELECT 'abc"},
+		{"unclosed identifier", `SELECT "domain`},
+		{"unclosed block comment", "SELECT /* /* still open */ 1"},
+		{"unclosed dollar quote", "SELECT $tag$hello"},
+	}
+
+	for _, tc := range invalid {
+		t.Run("invalid/"+tc.name, func(t *testing.T) {
+			if got, err := validateUserSQL(tc.in); err == nil {
+				t.Fatalf("validateUserSQL(%q) succeeded with %q, want error", tc.in, got)
+			}
+		})
+	}
+}
+
+func TestBuildSandboxedSQLScript(t *testing.T) {
+	script := buildSandboxedSQLScript("/data/logs/ari's", "SELECT * FROM logs -- comment")
+	checks := []string{
+		"SET memory_limit = '128MB';",
+		"SET threads = 2;",
+		"SET allowed_directories = ['/data/logs/ari''s'];",
+		"SET autoload_known_extensions = false;",
+		"SET autoinstall_known_extensions = false;",
+		"SET lock_configuration = true;",
+		"CREATE VIEW logs AS",
+		"read_parquet('/data/logs/ari''s/**/*.parquet', union_by_name=false)",
+		"SELECT * FROM (\nSELECT * FROM logs -- comment\n) AS _blkhole_q LIMIT 501;",
+	}
+	for _, want := range checks {
+		if !strings.Contains(script, want) {
+			t.Errorf("sandboxed script missing %q:\n%s", want, script)
+		}
+	}
+}
+
+func TestQuerySQLEmptyLogsAndMissingBinary(t *testing.T) {
+	eng := NewEngine(Options{
+		LogsDir:    t.TempDir(),
+		DuckDBPath: filepath.Join(t.TempDir(), "does-not-exist-duckdb"),
+	})
+
+	if eng.DuckDBAvailable() {
+		t.Fatal("expected DuckDBAvailable()=false for nonexistent binary")
+	}
+
+	// Empty log directory returns 0 rows cleanly WITHOUT spawning duckdb.
+	res, err := eng.QuerySQL(context.Background(), "ari", "SELECT * FROM logs")
+	if err != nil {
+		t.Fatalf("QuerySQL on empty logs returned error: %v", err)
+	}
+	if res.RowCount != 0 || res.Truncated || len(res.Rows) != 0 {
+		t.Fatalf("unexpected empty result: %+v", res)
+	}
+
+	// Once at least one Parquet file exists, missing duckdb binary returns ErrDuckDBUnavailable.
+	eng.Enqueue("ari", "macbook", "example.com", false)
+	_, err = eng.QuerySQL(context.Background(), "ari", "SELECT * FROM logs")
+	if !errors.Is(err, ErrDuckDBUnavailable) {
+		t.Fatalf("QuerySQL with missing binary error = %v, want ErrDuckDBUnavailable", err)
+	}
+}
+
+func TestQuerySQLSubprocessControls(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script mock requires POSIX /bin/sh")
+	}
+
+	writeMockBin := func(t *testing.T, body string) string {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), "mock-duckdb")
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	seedUserLog := func(t *testing.T, eng *Engine) {
+		t.Helper()
+		eng.Enqueue("ari", "macbook", "example.com", true)
+		if err := eng.FlushUser("ari"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. 501 rows emitted -> truncated to 500 with Truncated=true, and env secrets stripped.
+	t.Run("truncation_and_minimal_env", func(t *testing.T) {
+		t.Setenv("BLKHOLE_SECRET", "super-secret-value")
+		rows501 := make([]map[string]any, 501)
+		for i := range rows501 {
+			rows501[i] = map[string]any{"n": i}
+		}
+		rawJSON, _ := json.Marshal(rows501)
+		jsonPath := filepath.Join(t.TempDir(), "rows.json")
+		if err := os.WriteFile(jsonPath, rawJSON, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		mock := writeMockBin(t, fmt.Sprintf(`
+if [ -n "$BLKHOLE_SECRET" ]; then
+  echo "SECRET_LEAKED" >&2
+  exit 2
+fi
+cat %q
+`, jsonPath))
+
+		eng := NewEngine(Options{
+			LogsDir:    t.TempDir(),
+			DuckDBPath: mock,
+		})
+		seedUserLog(t, eng)
+
+		res, err := eng.QuerySQL(context.Background(), "ari", "SELECT * FROM logs")
+		if err != nil {
+			t.Fatalf("QuerySQL: %v", err)
+		}
+		if res.RowCount != MaxSQLRows || len(res.Rows) != MaxSQLRows || !res.Truncated {
+			t.Fatalf("expected 500 truncated rows, got count=%d truncated=%v", res.RowCount, res.Truncated)
+		}
+	})
+
+	// 2. Empty stdout parses cleanly as 0 rows.
+	t.Run("empty_stdout", func(t *testing.T) {
+		mock := writeMockBin(t, "cat >/dev/null")
+		eng := NewEngine(Options{LogsDir: t.TempDir(), DuckDBPath: mock})
+		seedUserLog(t, eng)
+
+		res, err := eng.QuerySQL(context.Background(), "ari", "SELECT * FROM logs WHERE false")
+		if err != nil {
+			t.Fatalf("QuerySQL empty stdout: %v", err)
+		}
+		if res.RowCount != 0 || res.Truncated {
+			t.Fatalf("unexpected empty stdout result: %+v", res)
+		}
+	})
+
+	// 3. Stdout exceeding 1 MB is killed promptly and returns ErrSQLOutputTooLarge.
+	t.Run("stdout_cap", func(t *testing.T) {
+		mock := writeMockBin(t, `dd if=/dev/zero bs=1024 count=1200 2>/dev/null | tr '\0' 'a'`)
+		eng := NewEngine(Options{LogsDir: t.TempDir(), DuckDBPath: mock})
+		seedUserLog(t, eng)
+
+		_, err := eng.QuerySQL(context.Background(), "ari", "SELECT * FROM logs")
+		if !errors.Is(err, ErrSQLOutputTooLarge) {
+			t.Fatalf("stdout cap err = %v, want ErrSQLOutputTooLarge", err)
+		}
+	})
+
+	// 4. Runaway subprocess (and its background child) is killed at timeout cleanly.
+	t.Run("timeout_process_group_kill", func(t *testing.T) {
+		mock := writeMockBin(t, "sleep 30 & wait")
+		eng := NewEngine(Options{
+			LogsDir:    t.TempDir(),
+			DuckDBPath: mock,
+			SQLTimeout: 150 * time.Millisecond,
+		})
+		seedUserLog(t, eng)
+
+		start := time.Now()
+		_, err := eng.QuerySQL(context.Background(), "ari", "SELECT * FROM logs")
+		elapsed := time.Since(start)
+		if !errors.Is(err, ErrSQLTimeout) {
+			t.Fatalf("timeout err = %v, want ErrSQLTimeout", err)
+		}
+		if elapsed > 2*time.Second {
+			t.Fatalf("process group kill took too long: %s", elapsed)
+		}
+	})
+
+	// 5. Non-zero exit surfaces stderr message cleanly.
+	t.Run("stderr_error", func(t *testing.T) {
+		mock := writeMockBin(t, `echo "Binder Error: column foo not found" >&2; exit 1`)
+		eng := NewEngine(Options{LogsDir: t.TempDir(), DuckDBPath: mock})
+		seedUserLog(t, eng)
+
+		_, err := eng.QuerySQL(context.Background(), "ari", "SELECT foo FROM logs")
+		if err == nil || !strings.Contains(err.Error(), "Binder Error") {
+			t.Fatalf("expected stderr error message, got %v", err)
+		}
+	})
+}
+
+// TestDuckDBLiveAnalyticsAndSandboxIsolation runs automatically whenever the
+// real duckdb CLI binary is installed on PATH (e.g. Docker / CI / dev hosts).
+func TestDuckDBLiveAnalyticsAndSandboxIsolation(t *testing.T) {
+	if !DuckDBAvailable() {
+		t.Skip("duckdb binary not found on PATH")
+	}
+
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	eng := NewEngine(Options{
+		LogsDir:    t.TempDir(),
+		Now:        func() time.Time { return now },
+		SQLTimeout: 5 * time.Second,
+	})
+
+	// Seed compacted yesterday file + live today batch for ari, plus sibling user bob.
+	eng.Enqueue("ari", "macbook", "ads.example.com", true)
+	eng.Enqueue("ari", "macbook", "ads.example.com", true)
+	eng.Enqueue("bob", "linux", "bob-only.secret", false)
+	if err := eng.FlushAll(); err != nil {
+		t.Fatal(err)
+	}
+
+	now = time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC)
+	if err := eng.CompactAndPrune(); err != nil {
+		t.Fatal(err)
+	}
+	eng.Enqueue("ari", "iphone", "docs.example.com", false)
+	eng.Enqueue("ari", "iphone", "tracker.example.com", true)
+
+	// 1. Complex CTE + GROUP BY + window function across compacted + live batch files.
+	res, err := eng.QuerySQL(context.Background(), "ari", `
+		WITH per_device AS (
+			SELECT
+				device,
+				count(*) AS total,
+				sum(CASE WHEN blocked THEN 1 ELSE 0 END) AS blocked_count
+			FROM logs
+			GROUP BY device
+		)
+		SELECT
+			device,
+			total,
+			blocked_count,
+			row_number() OVER (ORDER BY device) AS rn
+		FROM per_device
+		ORDER BY device
+	`)
+	if err != nil {
+		t.Fatalf("live DuckDB CTE query failed: %v", err)
+	}
+	if res.RowCount != 2 || res.Truncated {
+		t.Fatalf("expected 2 device rows, got %+v", res)
+	}
+
+	// 2. Sandbox isolation checks: cross-user reads, host file reads, writes, config tampering, extensions.
+	bobDir, _ := canonicalDirPath(filepath.Join(eng.LogsDir(), "bob"))
+	blockedAttempts := []struct {
+		name string
+		sql  string
+	}{
+		{"relative sibling user parquet", "SELECT * FROM read_parquet('../bob/**/*.parquet')"},
+		{"absolute sibling user parquet", fmt.Sprintf("SELECT * FROM read_parquet('%s/**/*.parquet')", filepath.ToSlash(bobDir))},
+		{"host etc passwd", "SELECT * FROM read_csv('/etc/passwd', header=false)"},
+		{"attach database", "ATTACH '/tmp/escape.duckdb' AS esc"},
+		{"copy to file", "COPY (SELECT * FROM logs) TO '/tmp/leak.csv'"},
+		{"override allowed_directories", "SET allowed_directories = ['/']"},
+		{"install extension", "INSTALL httpfs"},
+		{"load extension", "LOAD httpfs"},
+	}
+
+	for _, tc := range blockedAttempts {
+		t.Run("sandbox/"+tc.name, func(t *testing.T) {
+			if out, err := eng.QuerySQL(context.Background(), "ari", tc.sql); err == nil {
+				t.Fatalf("sandbox failed to block %s; got %+v", tc.name, out)
+			}
+		})
+	}
+
+	// 3. Runaway query hits configured timeout cleanly.
+	shortEng := NewEngine(Options{
+		LogsDir:    eng.LogsDir(),
+		SQLTimeout: 300 * time.Millisecond,
+	})
+	if _, err := shortEng.QuerySQL(context.Background(), "ari", "SELECT count(*) FROM range(1000000000) a, range(1000) b"); !errors.Is(err, ErrSQLTimeout) {
+		t.Fatalf("runaway live DuckDB query error = %v, want ErrSQLTimeout", err)
+	}
+}

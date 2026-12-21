@@ -44,6 +44,8 @@ type Options struct {
 	MaxBatchSize        int
 	QueueSize           int
 	MaintenanceInterval time.Duration
+	DuckDBPath          string
+	SQLTimeout          time.Duration
 	UserExists          func(username string) bool
 	RetentionDays       func() int
 	UserTimezone        func(username string) string
@@ -77,6 +79,8 @@ type Engine struct {
 	flushInterval       time.Duration
 	maxBatchSize        int
 	maintenanceInterval time.Duration
+	duckDBPath          string
+	sqlTimeout          time.Duration
 	userExists          func(string) bool
 	retentionDays       func() int
 	userTimezone        func(string) string
@@ -114,6 +118,9 @@ func NewEngine(opts Options) *Engine {
 	if opts.MaintenanceInterval <= 0 {
 		opts.MaintenanceInterval = DefaultMaintenanceInterval
 	}
+	if opts.SQLTimeout <= 0 {
+		opts.SQLTimeout = DefaultSQLTimeout
+	}
 	if opts.UserExists == nil {
 		opts.UserExists = func(string) bool { return true }
 	}
@@ -132,6 +139,8 @@ func NewEngine(opts Options) *Engine {
 		flushInterval:       opts.FlushInterval,
 		maxBatchSize:        opts.MaxBatchSize,
 		maintenanceInterval: opts.MaintenanceInterval,
+		duckDBPath:          opts.DuckDBPath,
+		sqlTimeout:          opts.SQLTimeout,
 		userExists:          opts.UserExists,
 		retentionDays:       opts.RetentionDays,
 		userTimezone:        opts.UserTimezone,
