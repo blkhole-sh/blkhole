@@ -592,14 +592,18 @@ func TestWatcherAtomicRenameReloadAndSelfWriteDedup(t *testing.T) {
 	}, "local list file change did not trigger OnChange")
 
 	// 4. External edit to users/ari.yml reloads and generates a hash for a newly added device.
+	beforeExt := onChangeCount.Load()
 	extUserYAML := "settings:\n  timezone: America/New_York\n  logging: true\ndevices:\n  laptop: linux\n"
 	if err := WriteFileAtomic(paths.UserConfigPath("ari"), []byte(extUserYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	waitUntil(t, 2*time.Second, func() bool {
 		cfg, auth, err := s.GetUser("ari")
-		return err == nil && cfg.Settings.EffectiveTimezone() == "America/New_York" && auth.Devices["laptop"] != ""
-	}, "external edit to users/ari.yml did not reload")
+		return err == nil &&
+			cfg.Settings.EffectiveTimezone() == "America/New_York" &&
+			auth.Devices["laptop"] != "" &&
+			onChangeCount.Load() > beforeExt
+	}, "external edit to users/ari.yml did not reload and notify")
 
 	// 5. Server self-write via UpdateUserConfig triggers exactly 1 OnChange (no fsnotify loop!).
 	beforeSelf := onChangeCount.Load()
