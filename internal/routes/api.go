@@ -6,18 +6,21 @@ import (
 	"github.com/blkhole-sh/blkhole/internal/controllers"
 	"github.com/blkhole-sh/blkhole/internal/middleware"
 	"github.com/blkhole-sh/blkhole/internal/services"
+	"github.com/blkhole-sh/blkhole/internal/store"
 	"github.com/go-chi/chi/v5"
 )
 
 // InitAPI registers the v0.2 public utility, temporary device download, Passkey
-// authentication, invite/recovery, and authenticated setup endpoints.
+// authentication, invite/recovery, authenticated setup, and Parquet export endpoints.
 func InitAPI(
 	r *chi.Mux,
+	st *store.Store,
 	authService services.AuthService,
 	quoteController controllers.QuoteController,
 	caController controllers.CAController,
 	setupController controllers.SetupController,
 	deviceDownloadController controllers.DeviceDownloadController,
+	logsExportController controllers.LogsExportController,
 ) {
 	// Lightweight liveness probe for Docker and monitoring.
 	r.Get("/health", func(w http.ResponseWriter, _ *http.Request) {
@@ -37,6 +40,11 @@ func InitAPI(
 		r.Get("/quote", quoteController.Random)
 		r.Get("/ca.cer", caController.DownloadCert)
 		r.Head("/ca.cer", caController.DownloadCert)
+
+		// Parquet query-log export accepts either a signed session cookie or an MCP Bearer token.
+		if logsExportController != nil {
+			r.With(middleware.SessionOrMCPAuthMiddleware(authService, st)).Get("/logs/export", logsExportController.Export)
+		}
 
 		if setupController == nil {
 			return

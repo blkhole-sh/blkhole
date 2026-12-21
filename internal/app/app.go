@@ -15,6 +15,7 @@ import (
 	"github.com/blkhole-sh/blkhole/internal/controllers"
 	"github.com/blkhole-sh/blkhole/internal/ipc"
 	"github.com/blkhole-sh/blkhole/internal/middleware"
+	"github.com/blkhole-sh/blkhole/internal/querylog"
 	"github.com/blkhole-sh/blkhole/internal/routes"
 	"github.com/blkhole-sh/blkhole/internal/servers"
 	"github.com/blkhole-sh/blkhole/internal/services"
@@ -33,6 +34,7 @@ type App struct {
 	devMode  string
 
 	contentBlocker services.ManagedContentBlocker
+	queryLog       *querylog.Engine
 	resolver       services.Resolver
 	authService    services.AuthService
 
@@ -41,6 +43,7 @@ type App struct {
 	quoteController          controllers.QuoteController
 	setupController          controllers.SetupController
 	deviceDownloadController controllers.DeviceDownloadController
+	logsExportController     controllers.LogsExportController
 	webController            controllers.WebController
 }
 
@@ -61,10 +64,25 @@ func initBlockIPs(cfg *Config) services.BlockIPs {
 	return ips
 }
 
-// newApp wires blkhole's DNS engine, WebAuthn auth service, and HTTP controllers.
+// newApp wires blkhole's DNS engine, Parquet query log engine, WebAuthn auth
+// service, and HTTP controllers.
 func newApp(cfg *Config, st *store.Store, webSubFS fs.FS, devMode string) (*App, error) {
 	blocker := services.NewContentBlocker(st, nil)
-	resolver := services.NewResolver(blocker, nil, cfg.BlockIPs)
+	ql := querylog.NewEngine(querylog.Options{
+		LogsDir:    cfg.Paths.LogsDir,
+		UserExists: st.UserExists,
+		RetentionDays: func() int {
+			return st.GlobalConfig().Settings.EffectiveLogRetentionDays()
+		},
+		UserTimezone: func(username string) string {
+			userCfg, _, err := st.GetUser(username)
+			if err != nil {
+				return "UTC"
+			}
+			return userCfg.Settings.EffectiveTimezone()
+		},
+	})
+	resolver := services.NewResolver(blocker, ql, cfg.BlockIPs)
 
 	authSvc, err := services.NewAuthService(st, services.AuthConfig{
 		Domain:     cfg.Domain,
@@ -77,14 +95,16 @@ func newApp(cfg *Config, st *store.Store, webSubFS fs.FS, devMode string) (*App,
 	}
 
 	setupCtrl := controllers.NewSetupController(st, authSvc, controllers.SetupControllerConfig{
-		BaseURL: cfg.BaseURL(),
-		Domain:  cfg.Domain,
+		BaseURL:    cfg.BaseURL(),
+		Domain:     cfg.Domain,
+		DeleteLogs: ql.DeleteUserLogs,
 	})
 	dlCtrl := controllers.NewDeviceDownloadController(st, cfg.RootCA, controllers.DeviceDownloadConfig{
 		BaseURL: cfg.BaseURL(),
 		Domain:  cfg.Domain,
 		Port:    cfg.Port,
 	})
+	logsExportCtrl := controllers.NewLogsExportController(ql)
 
 	return &App{
 		cfg:                      cfg,
@@ -92,6 +112,7 @@ func newApp(cfg *Config, st *store.Store, webSubFS fs.FS, devMode string) (*App,
 		webSubFS:                 webSubFS,
 		devMode:                  devMode,
 		contentBlocker:           blocker,
+		queryLog:                 ql,
 		resolver:                 resolver,
 		authService:              authSvc,
 		dohController:            controllers.NewDoHController(resolver),
@@ -99,6 +120,7 @@ func newApp(cfg *Config, st *store.Store, webSubFS fs.FS, devMode string) (*App,
 		quoteController:          controllers.NewQuoteController(),
 		setupController:          setupCtrl,
 		deviceDownloadController: dlCtrl,
+		logsExportController:     logsExportCtrl,
 		webController:            controllers.NewWebController(webSubFS, buildRevision()),
 	}, nil
 }
@@ -133,7 +155,7 @@ func (a *App) router() *chi.Mux {
 		MaxAge:           300,
 	}))
 
-	routes.InitAPI(r, a.authService, a.quoteController, a.caController, a.setupController, a.deviceDownloadController)
+	routes.InitAPI(r, a.store, a.authService, a.quoteController, a.caController, a.setupController, a.deviceDownloadController, a.logsExportController)
 	routes.InitWeb(r, a.webController, a.webSubFS, a.devMode)
 	routes.InitDoH(r, a.dohController, a.cfg.Domain)
 
@@ -190,6 +212,16 @@ func RunServe(flags ServeFlags, webSubFS fs.FS, devMode string) error {
 			log.Printf("DNS snapshot reload failed: %v", err)
 		}
 	})
+
+	// Drop buffered query logs and delete logs/<user>/ atomically on user deletion/reset --all.
+	st.SetOnUserDeleted(func(username string) {
+		if err := a.queryLog.DeleteUserLogs(username); err != nil {
+			log.Printf("querylog: delete logs for %q failed: %v", username, err)
+		}
+	})
+
+	// Start non-blocking Parquet query log batching, periodic flushing, and daily compaction.
+	a.queryLog.Start(ctx)
 
 	// Start local admin Unix-socket IPC server (0600) now that blkhole.lock is held.
 	ipcSrv := ipc.NewServer(ipc.ServerConfig{
@@ -272,6 +304,7 @@ func RunServe(flags ServeFlags, webSubFS fs.FS, devMode string) error {
 
 	err = g.Wait()
 	a.contentBlocker.Stop()
+	a.queryLog.Stop()
 	if err != nil && ctx.Err() == nil {
 		return fmt.Errorf("server error: %w", err)
 	}
