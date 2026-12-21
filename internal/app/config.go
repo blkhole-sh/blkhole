@@ -2,7 +2,6 @@ package app
 
 import (
 	"crypto/tls"
-	"flag"
 	"fmt"
 	"regexp"
 	"runtime/debug"
@@ -39,18 +38,20 @@ type ServeFlags struct {
 	BlockIPv6  string
 }
 
-func parseServeFlags() ServeFlags {
-	var f ServeFlags
-	flag.StringVar(&f.DataDir, "data-dir", "", "Data directory (default ~/.config/blkhole or BLKHOLE_DATA_DIR)")
-	flag.StringVar(&f.ConfigPath, "config", "", "Explicit path to config.yml (default <data-dir>/config.yml or BLKHOLE_CONFIG)")
-	flag.StringVar(&f.SocketPath, "socket", "", "Admin Unix socket path (default <data-dir>/admin.sock or BLKHOLE_SOCKET)")
-	flag.StringVar(&f.Port, "p", "", "HTTP port (local mode only, mutually exclusive with -d)")
-	flag.StringVar(&f.Domain, "d", "", "Domain for HTTPS with autocert (production mode, mutually exclusive with -p)")
-	flag.StringVar(&f.Upstream, "u", "", "Upstream DNS server (host:port)")
-	flag.StringVar(&f.BlockIPv4, "block-ipv4", "", "IPv4 address returned for blocked DNS A queries")
-	flag.StringVar(&f.BlockIPv6, "block-ipv6", "", "Optional IPv6 address returned for blocked DNS AAAA queries")
-	flag.Parse()
-	return f
+// BaseURL returns the external scheme + host URL for this server instance.
+func (c *Config) BaseURL() string {
+	if c.Port != "" {
+		return "http://localhost:" + c.Port
+	}
+	return "https://" + c.Domain
+}
+
+// Mode reports whether the instance runs in "standalone" (HTTPS/DoT/DoQ) or "http" mode.
+func (c *Config) Mode() string {
+	if c.Port != "" {
+		return "http"
+	}
+	return "standalone"
 }
 
 // initRuntimeConfig resolves paths, opens the YAML store, applies CLI flag
