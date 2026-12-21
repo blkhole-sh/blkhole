@@ -1,22 +1,14 @@
 package services
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"regexp"
-	"strings"
 
 	"github.com/blkhole-sh/blkhole/internal/model"
 	"github.com/blkhole-sh/blkhole/internal/repos"
-)
-
-var (
-	adblockPattern = regexp.MustCompile(`^(@@)?\|\|([^\s^]+)\^$`)
-	hostsPattern   = regexp.MustCompile(`^(?:0\.0\.0\.0|127\.0\.0\.1)\s+`)
 )
 
 // defaultLists are the curated blocklists seeded for every new user.
@@ -46,44 +38,13 @@ func NewListService(lists repos.ListRepo, contentBlocker ContentBlocker) ListSer
 
 // Parse line by line, including files whose leading comments exceed 100 lines.
 func parseList(r io.Reader) ([]repos.ListEntry, error) {
-	limited := &io.LimitedReader{R: r, N: MaxListSourceBytes + 1}
-	scanner := bufio.NewScanner(limited)
-	var entries []repos.ListEntry
-	for scanner.Scan() {
-		if limited.N == 0 {
-			return nil, ErrListTooLarge
-		}
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.ContainsRune("#![", rune(line[0])) {
-			continue
-		}
-		candidates := []string{line}
-		allowed, hosts := false, false
-		if match := adblockPattern.FindStringSubmatch(line); match != nil {
-			candidates[0], allowed = match[2], match[1] == "@@"
-		} else if prefix := hostsPattern.FindString(line); prefix != "" {
-			names, _, _ := strings.Cut(line[len(prefix):], "#")
-			candidates, hosts = strings.Fields(names), true
-		}
-		for _, candidate := range candidates {
-			domain, ok := normalizeListDomain(candidate)
-			if !ok || (hosts && domain == "localhost.localdomain") {
-				continue
-			}
-			if len(entries) >= 500_000 {
-				return nil, ErrListTooLarge
-			}
-			entries = append(entries, repos.ListEntry{Domain: domain, Allowed: allowed})
-		}
-	}
-	if limited.N == 0 {
-		return nil, ErrListTooLarge
-	}
-	if err := scanner.Err(); err != nil {
+	rules, err := ParseListRules(r)
+	if err != nil {
 		return nil, err
 	}
-	if len(entries) == 0 {
-		return nil, errors.New("no recognizable blocklist rules")
+	entries := make([]repos.ListEntry, len(rules))
+	for i, rule := range rules {
+		entries[i] = repos.ListEntry{Domain: rule.Domain, Allowed: rule.Allowed}
 	}
 	return entries, nil
 }
