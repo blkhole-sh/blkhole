@@ -26,12 +26,14 @@ type Paths struct {
 
 // ResolvePaths determines runtime paths using precedence:
 // explicit flag value > BLKHOLE_* env var > default under UserConfigDir/blkhole.
+// All returned paths are cleaned and converted to absolute paths so later
+// directory-watch comparisons and relative list resolution stay stable.
 func ResolvePaths(dataDir, configPath, socketPath string, lookupEnv func(string) (string, bool)) (Paths, error) {
 	if lookupEnv == nil {
 		lookupEnv = os.LookupEnv
 	}
 
-	// Resolve DataDir: flag -> BLKHOLE_DATA_DIR -> ~/.config/blkhole.
+	// 1. Resolve DataDir: explicit flag -> BLKHOLE_DATA_DIR -> ~/.config/blkhole.
 	dir := strings.TrimSpace(dataDir)
 	if dir == "" {
 		if v, ok := lookupEnv("BLKHOLE_DATA_DIR"); ok && strings.TrimSpace(v) != "" {
@@ -50,7 +52,8 @@ func ResolvePaths(dataDir, configPath, socketPath string, lookupEnv func(string)
 		return Paths{}, fmt.Errorf("resolve data dir %q: %w", dir, err)
 	}
 
-	// Resolve ConfigPath: flag -> BLKHOLE_CONFIG -> <data-dir>/config.yml.
+	// 2. Resolve ConfigPath: explicit flag -> BLKHOLE_CONFIG -> <data-dir>/config.yml.
+	// Keeping ConfigPath independent allows read-only GitOps mounts in Docker.
 	cfgPath := strings.TrimSpace(configPath)
 	if cfgPath == "" {
 		if v, ok := lookupEnv("BLKHOLE_CONFIG"); ok && strings.TrimSpace(v) != "" {
@@ -65,7 +68,8 @@ func ResolvePaths(dataDir, configPath, socketPath string, lookupEnv func(string)
 		return Paths{}, fmt.Errorf("resolve config path %q: %w", cfgPath, err)
 	}
 
-	// Resolve SocketPath: flag -> BLKHOLE_SOCKET -> <data-dir>/admin.sock.
+	// 3. Resolve SocketPath: explicit flag -> BLKHOLE_SOCKET -> <data-dir>/admin.sock.
+	// In Docker, BLKHOLE_SOCKET defaults to /tmp/blkhole.sock to avoid bind-mount socket issues.
 	sockPath := strings.TrimSpace(socketPath)
 	if sockPath == "" {
 		if v, ok := lookupEnv("BLKHOLE_SOCKET"); ok && strings.TrimSpace(v) != "" {
@@ -115,19 +119,19 @@ func LoadOrCreateSessionKey(path string, lookupEnv func(string) (string, bool)) 
 		lookupEnv = os.LookupEnv
 	}
 
-	// Explicit BLKHOLE_SECRET overrides any persisted key file.
+	// Explicit BLKHOLE_SECRET takes precedence over any persisted key file.
 	if raw, ok := lookupEnv("BLKHOLE_SECRET"); ok && strings.TrimSpace(raw) != "" {
 		return decodeSecretHex(strings.TrimSpace(raw), "BLKHOLE_SECRET")
 	}
 
-	// Read existing persisted key if present.
+	// Reuse an existing persisted key file if present; fail fast on I/O errors other than ENOENT.
 	if data, err := os.ReadFile(path); err == nil {
 		return decodeSecretHex(strings.TrimSpace(string(data)), path)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("read session key %q: %w", path, err)
 	}
 
-	// First startup: generate a cryptographically random 32-byte key and persist atomically.
+	// First startup: generate a random 32-byte key and persist it atomically with 0600 perms.
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
 		return nil, fmt.Errorf("generate session key: %w", err)
@@ -139,6 +143,7 @@ func LoadOrCreateSessionKey(path string, lookupEnv func(string) (string, bool)) 
 	return key, nil
 }
 
+// decodeSecretHex validates that raw is a hex-encoded secret decoding to 32-64 bytes.
 func decodeSecretHex(raw, source string) ([]byte, error) {
 	key, err := hex.DecodeString(raw)
 	if err != nil {

@@ -231,11 +231,15 @@ func (w *Watcher) loop(ctx context.Context) {
 	}
 }
 
+// checkAndUpdateGlobalHash hashes cfgPath on disk and reports whether its
+// contents changed since the last observed hash, updating globalHash when changed.
 func (w *Watcher) checkAndUpdateGlobalHash(cfgPath string) bool {
 	h, ok := hashFile(cfgPath)
 	if !ok {
 		return false
 	}
+
+	// Skip reload when a sibling temp-file event left config.yml unchanged.
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if h == w.globalHash {
@@ -245,6 +249,8 @@ func (w *Watcher) checkAndUpdateGlobalHash(cfgPath string) bool {
 	return true
 }
 
+// hasLocalListInDir reports whether any local blocklist file referenced by
+// config.yml resides directly inside dir.
 func (w *Watcher) hasLocalListInDir(dir string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -256,7 +262,10 @@ func (w *Watcher) hasLocalListInDir(dir string) bool {
 	return false
 }
 
+// checkLocalListChangesInDir hashes every tracked local blocklist file inside
+// dir and reports whether at least one file's content changed since last check.
 func (w *Watcher) checkLocalListChangesInDir(dir string) bool {
+	// Snapshot target file paths under lock so disk reads happen without holding w.mu.
 	w.mu.Lock()
 	var targets []string
 	for f := range w.localFiles {
@@ -266,6 +275,7 @@ func (w *Watcher) checkLocalListChangesInDir(dir string) bool {
 	}
 	w.mu.Unlock()
 
+	// Compare each file's current SHA-256 against its last recorded hash.
 	changed := false
 	for _, f := range targets {
 		h, ok := hashFile(f)
@@ -282,6 +292,8 @@ func (w *Watcher) checkLocalListChangesInDir(dir string) bool {
 	return changed
 }
 
+// reportErr logs a reload failure while leaving the last valid state active,
+// and forwards the error to the optional test hook when configured.
 func (w *Watcher) reportErr(path string, err error) {
 	log.Printf("watcher: reload failed for %q (keeping previous valid state): %v", path, err)
 	w.mu.Lock()
@@ -363,6 +375,7 @@ func (w *Watcher) syncWatchDirs() error {
 	return nil
 }
 
+// hashFile returns the SHA-256 digest of path, or ok=false if the file cannot be read.
 func hashFile(path string) ([sha256.Size]byte, bool) {
 	data, err := os.ReadFile(path)
 	if err != nil {
