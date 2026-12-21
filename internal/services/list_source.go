@@ -8,10 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"strings"
 	"time"
-
-	"github.com/blkhole-sh/blkhole/internal/repos"
 )
 
 const MaxListSourceBytes = 16 << 20
@@ -19,6 +16,8 @@ const MaxListSourceBytes = 16 << 20
 var ErrListTooLarge = errors.New("blocklist exceeds import limit")
 var ErrListSource = errors.New("invalid or unavailable blocklist source")
 
+// newListHTTPClient returns an HTTP client hardened against SSRF: no env proxy,
+// public-IP-only DNS dialer, and redirect validation on every hop.
 func newListHTTPClient() *http.Client {
 	return &http.Client{
 		Timeout: 30 * time.Second,
@@ -33,6 +32,7 @@ func newListHTTPClient() *http.Client {
 	}
 }
 
+// validateListURL requires HTTPS without embedded credentials and rejects literal non-public IPs.
 func validateListURL(u *url.URL) error {
 	if u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
 		return errors.New("blocklist URL must use HTTPS without credentials")
@@ -53,6 +53,7 @@ var reservedListNetworks = []netip.Prefix{
 }
 var globalIPv6 = netip.MustParsePrefix("2000::/3")
 
+// publicListIP reports whether ip is a publicly routable unicast address.
 func publicListIP(ip netip.Addr) bool {
 	ip = ip.Unmap()
 	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.Zone() != "" || (ip.Is6() && !globalIPv6.Contains(ip)) {
@@ -106,53 +107,4 @@ func dialListHostWith(ctx context.Context, network, address string,
 		}
 	}
 	return nil, fmt.Errorf("could not connect to blocklist host: %v", err)
-}
-
-func (ls *listService) readSource(ctx context.Context, source string) ([]repos.ListEntry, error) {
-	if len(source) > MaxListSourceBytes {
-		return nil, ErrListTooLarge
-	}
-	if source == "" {
-		return nil, nil
-	}
-	text := strings.TrimSpace(source)
-	if strings.ContainsAny(text, "\r\n") {
-		return parseList(strings.NewReader(source))
-	}
-	if strings.HasPrefix(text, "/") || strings.HasPrefix(text, "./") || strings.HasPrefix(text, "../") {
-		return nil, errors.New("local blocklist paths are not allowed")
-	}
-	if !strings.Contains(text, "://") {
-		return parseList(strings.NewReader(source))
-	}
-	if len(text) > 8192 {
-		return nil, errors.New("blocklist URL too long")
-	}
-	u, err := url.Parse(text)
-	if err != nil {
-		return nil, errors.New("invalid blocklist URL")
-	}
-	if err := validateListURL(u); err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := ls.client.Do(req)
-	if err != nil {
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			return nil, ue.Err
-		}
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("blocklist server returned HTTP %d", resp.StatusCode)
-	}
-	if resp.ContentLength > MaxListSourceBytes {
-		return nil, ErrListTooLarge
-	}
-	return parseList(resp.Body)
 }

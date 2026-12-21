@@ -2,13 +2,72 @@ package services
 
 import (
 	"bytes"
-	"errors"
+	"context"
 	"net"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 )
+
+type staticSnapshotBlocker struct {
+	snap *RuntimeSnapshot
+}
+
+func (b staticSnapshotBlocker) Init(context.Context) error   { return nil }
+func (b staticSnapshotBlocker) Reload(context.Context) error { return nil }
+func (b staticSnapshotBlocker) Snapshot() *RuntimeSnapshot   { return b.snap }
+func (b staticSnapshotBlocker) IsBlocked(domain, hash string) (bool, error) {
+	dec, _, ok := b.snap.Evaluate(domain, hash, time.Now())
+	return ok && dec.Blocked, nil
+}
+func (b staticSnapshotBlocker) CheckDomain(user, domain, device string) ([]DomainCheckResult, error) {
+	return b.snap.CheckDomain(user, domain, device, time.Now())
+}
+
+type loggedEvent struct {
+	username string
+	device   string
+	domain   string
+	blocked  bool
+}
+
+type recordingLogSink struct {
+	mu     sync.Mutex
+	events []loggedEvent
+}
+
+func (s *recordingLogSink) Enqueue(username, device, domain string, blocked bool) {
+	s.mu.Lock()
+	s.events = append(s.events, loggedEvent{username: username, device: device, domain: domain, blocked: blocked})
+	s.mu.Unlock()
+}
+
+func newTestDNSMsg(domain string) *dns.Msg {
+	return new(dns.Msg).SetQuestion(dns.Fqdn(domain), dns.TypeA)
+}
+
+func testSnapshotWithDevice(upstream, hash string, logging bool, rules ...ListRule) *RuntimeSnapshot {
+	var baseline []*CompiledList
+	if len(rules) > 0 {
+		baseline = []*CompiledList{CompileList("test", rules)}
+	}
+	dev := &CompiledDevice{
+		Username:   "ari",
+		DeviceName: "macbook",
+		DeviceHash: hash,
+		Timezone:   time.UTC,
+		Logging:    logging,
+		Baseline:   baseline,
+	}
+	return &RuntimeSnapshot{
+		Upstream:     upstream,
+		ByDeviceHash: map[string]*CompiledDevice{hash: dev},
+		ByUser:       map[string]*CompiledUser{"ari": {Username: "ari", Devices: map[string]*CompiledDevice{"macbook": dev}}},
+	}
+}
 
 func startUpstream(t *testing.T, server *dns.Server) {
 	t.Helper()
@@ -84,7 +143,7 @@ func TestResolver_UpstreamReply(t *testing.T) {
 					t.Error(err)
 				}
 			})
-			r := NewResolver(&mockContentBlocker{}, &mockStatsCache{}, newTestDeviceCache("dev"), upstream, nil, BlockIPs{})
+			r := NewResolver(staticSnapshotBlocker{snap: testSnapshotWithDevice(upstream, "dev", true)}, nil, BlockIPs{})
 			res, err := r.Resolve(msg, "dev")
 			if err != nil {
 				t.Fatal(err)
@@ -138,7 +197,7 @@ func TestResolver_TCPFallback(t *testing.T) {
 		res.Truncated = true
 		w.WriteMsg(res)
 	})
-	r := NewResolver(&mockContentBlocker{}, &mockStatsCache{}, newTestDeviceCache("dev"), upstream, nil, BlockIPs{})
+	r := NewResolver(staticSnapshotBlocker{snap: testSnapshotWithDevice(upstream, "dev", true)}, nil, BlockIPs{})
 	msg := newTestDNSMsg("test.example")
 	res, err := r.Resolve(msg, "dev")
 	if err != nil || res.Id != msg.Id || res.Truncated || len(res.Answer) != 1 {
@@ -146,7 +205,7 @@ func TestResolver_TCPFallback(t *testing.T) {
 	}
 }
 
-func TestResolver_LogAttribution(t *testing.T) {
+func TestResolver_LogAttributionAndOptOut(t *testing.T) {
 	for _, tc := range []struct {
 		questions []string
 		domain    string
@@ -157,31 +216,36 @@ func TestResolver_LogAttribution(t *testing.T) {
 		{[]string{"invalid"}, "", false},
 	} {
 		t.Run(strings.Join(tc.questions, "/"), func(t *testing.T) {
-			buf := NewQueryLogBuffer(nil)
-			blocker := &mockContentBlocker{isBlockedFunc: func(domain, hash string) (bool, error) {
-				if domain == "invalid" {
-					return false, errors.New("invalid domain")
-				}
-				return strings.EqualFold(domain, "blocked.example"), nil
-			}}
-			r := NewResolver(blocker, &mockStatsCache{}, newTestDeviceCache("dev"), "missing-port", buf, BlockIPs{})
+			sink := &recordingLogSink{}
+			snap := testSnapshotWithDevice("missing-port", "dev", true, ListRule{Domain: "blocked.example"})
+			r := NewResolver(staticSnapshotBlocker{snap: snap}, sink, BlockIPs{})
 			msg := new(dns.Msg)
 			for _, name := range tc.questions {
 				msg.Question = append(msg.Question, dns.Question{Name: dns.Fqdn(name), Qtype: dns.TypeA, Qclass: dns.ClassINET})
 			}
-			r.Resolve(msg, "dev")
+			_, _ = r.Resolve(msg, "dev")
 			if tc.domain == "" {
-				if len(buf.ch) != 0 {
-					t.Fatal("logged a question rejected by the blocker")
+				if len(sink.events) != 0 {
+					t.Fatalf("logged invalid question: %+v", sink.events)
 				}
 				return
 			}
-			if len(buf.ch) != 1 {
-				t.Fatalf("logged %d entries, want 1", len(buf.ch))
+			if len(sink.events) != 1 {
+				t.Fatalf("logged %d entries, want 1", len(sink.events))
 			}
-			if e := <-buf.ch; e.DeviceHash != "dev" || e.Domain != tc.domain || e.Blocked != tc.blocked {
+			e := sink.events[0]
+			if e.username != "ari" || e.device != "macbook" || e.domain != tc.domain || e.blocked != tc.blocked {
 				t.Fatalf("wrong log entry: %+v", e)
 			}
 		})
+	}
+
+	// Verify logging: false suppresses query logs completely.
+	sink := &recordingLogSink{}
+	snap := testSnapshotWithDevice("missing-port", "dev", false, ListRule{Domain: "blocked.example"})
+	r := NewResolver(staticSnapshotBlocker{snap: snap}, sink, BlockIPs{})
+	_, _ = r.Resolve(newTestDNSMsg("blocked.example"), "dev")
+	if len(sink.events) != 0 {
+		t.Fatalf("expected 0 logged events when logging=false, got %+v", sink.events)
 	}
 }

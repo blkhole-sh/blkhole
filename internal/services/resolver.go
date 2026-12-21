@@ -2,15 +2,13 @@ package services
 
 import (
 	"fmt"
-	"log"
 	"net"
 	"net/netip"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/blkhole-sh/blkhole/internal/cache"
+	"github.com/blkhole-sh/blkhole/internal/config"
 	"github.com/miekg/dns"
 )
 
@@ -18,38 +16,31 @@ import (
 // redirecting shortly after a blocking window ends.
 const blockedRecordTTL uint32 = 10
 
-// Resolver contains the core dns resolving logic used in DoH and DoT
+// QueryLogSink receives non-blocking DNS query log events (implemented by
+// internal/querylog; nil disables logging cleanly).
+type QueryLogSink interface {
+	Enqueue(username, device, domain string, blocked bool)
+}
+
+// Resolver processes DNS queries across DoH, DoT, and DoQ transports.
 type Resolver interface {
 	Resolve(*dns.Msg, string) (*dns.Msg, error)
 }
 
-// MutableResolver supports changing the upstream DNS server without restarting.
-type MutableResolver interface {
-	Resolver
-	SetUpstreamDNS(string)
-	UpstreamDNS() string
-}
-
-// resolver implements the Resolver interface
 type resolver struct {
 	contentBlocker ContentBlocker
-	statsCache     cache.StatsCache
-	deviceCache    cache.DeviceCache
-	upstreamDNS    string
-	upstreamMu     sync.RWMutex
-	queryLog       *QueryLogBuffer
+	queryLog       QueryLogSink
 	blockIPs       BlockIPs
+	now            func() time.Time
 }
 
-// NewResolver creates a new Resolver instance
-func NewResolver(contentBlocker ContentBlocker, statsCache cache.StatsCache, deviceCache cache.DeviceCache, upstreamDNS string, queryLog *QueryLogBuffer, blockIPs BlockIPs) MutableResolver {
+// NewResolver creates a lock-free DNS Resolver backed by ContentBlocker snapshots.
+func NewResolver(contentBlocker ContentBlocker, queryLog QueryLogSink, blockIPs BlockIPs) Resolver {
 	return &resolver{
 		contentBlocker: contentBlocker,
-		statsCache:     statsCache,
-		deviceCache:    deviceCache,
-		upstreamDNS:    upstreamDNS,
 		queryLog:       queryLog,
 		blockIPs:       blockIPs,
+		now:            time.Now,
 	}
 }
 
@@ -62,49 +53,42 @@ func ValidateUpstreamDNS(addr string) (string, error) {
 	return addr, nil
 }
 
-func (r *resolver) SetUpstreamDNS(value string) {
-	r.upstreamMu.Lock()
-	r.upstreamDNS = value
-	r.upstreamMu.Unlock()
-}
-
-func (r *resolver) UpstreamDNS() string {
-	r.upstreamMu.RLock()
-	defer r.upstreamMu.RUnlock()
-	return r.upstreamDNS
-}
-
 // Resolve processes a query for a registered device on any DNS transport.
+// The entire lookup path is lock-free via a single atomic RuntimeSnapshot load.
 func (r *resolver) Resolve(msg *dns.Msg, deviceHash string) (*dns.Msg, error) {
-	if _, ok := r.deviceCache.GetDeviceID(deviceHash); !ok || deviceHash == "" {
+	// 1. Load immutable snapshot once; refuse queries for unknown or deleted device hashes.
+	snap := r.contentBlocker.Snapshot()
+	if snap == nil || deviceHash == "" {
 		return new(dns.Msg).SetRcode(msg, dns.RcodeRefused), nil
 	}
-	r.statsCache.Increment(deviceHash)
+	dev, ok := snap.ByDeviceHash[deviceHash]
+	if !ok {
+		return new(dns.Msg).SetRcode(msg, dns.RcodeRefused), nil
+	}
 
+	// 2. Evaluate each question against the device's baseline and active schedules.
+	now := r.now()
 	var logDomain string
 	for _, question := range msg.Question {
 		domain := strings.ToLower(strings.TrimSuffix(question.Name, "."))
-		blocked, err := r.contentBlocker.IsBlocked(domain, deviceHash)
-		if err != nil {
-			// A failed check (e.g. unusual domain format) must not block the query.
-			log.Printf("content blocker check failed for %q: %v", domain, err)
-			continue
-		}
-		if blocked {
-			r.statsCache.IncrementBlocked(deviceHash)
-			if r.queryLog != nil {
-				r.queryLog.Enqueue(deviceHash, domain, true)
+		dec := dev.evaluate(domain, now)
+		if dec.Blocked {
+			if r.queryLog != nil && dev.Logging {
+				r.queryLog.Enqueue(dev.Username, dev.DeviceName, domain, true)
 			}
 			return r.blockedResponse(msg, question), nil
 		}
-		if logDomain == "" {
+		if logDomain == "" && config.ValidDNSName(domain, true) {
 			logDomain = domain
 		}
 	}
-	if r.queryLog != nil && logDomain != "" {
-		r.queryLog.Enqueue(deviceHash, logDomain, false)
+
+	// 3. Record allowed query only when logging is enabled for this user.
+	if r.queryLog != nil && dev.Logging && logDomain != "" {
+		r.queryLog.Enqueue(dev.Username, dev.DeviceName, logDomain, false)
 	}
 
+	// 4. Forward allowed query to the snapshot's upstream resolver (UDP with TCP fallback on TC).
 	query := msg.Copy()
 	for query.Id == msg.Id {
 		query.Id = dns.Id()
@@ -114,7 +98,8 @@ func (r *resolver) Resolve(msg *dns.Msg, deviceHash string) (*dns.Msg, error) {
 	if upstreamOnlyOPT {
 		query.SetEdns0(udpSize, false)
 	}
-	upstream := r.UpstreamDNS()
+
+	upstream := snap.Upstream
 	client := dns.Client{UDPSize: udpSize, Timeout: time.Second}
 	res, _, err := client.Exchange(query, upstream)
 	if err == nil && res.Truncated {
@@ -124,6 +109,8 @@ func (r *resolver) Resolve(msg *dns.Msg, deviceHash string) (*dns.Msg, error) {
 	if err != nil {
 		return new(dns.Msg).SetRcode(msg, dns.RcodeServerFailure), fmt.Errorf("failed to forward dns query to upstream server: %w", err)
 	}
+
+	// Strip synthetic OPT record when the caller did not send EDNS0.
 	if upstreamOnlyOPT {
 		res.Extra = slices.DeleteFunc(res.Extra, func(rr dns.RR) bool { return rr.Header().Rrtype == dns.TypeOPT })
 		if res.Rcode > 0xf {

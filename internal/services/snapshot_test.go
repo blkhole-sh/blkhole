@@ -1,0 +1,244 @@
+package services
+
+import (
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/blkhole-sh/blkhole/internal/config"
+	"github.com/blkhole-sh/blkhole/internal/store"
+	"github.com/miekg/dns"
+)
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func httpTextResp(status int, body string) *http.Response {
+	return &http.Response{
+		StatusCode:    status,
+		Header:        http.Header{},
+		Body:          io.NopCloser(strings.NewReader(body)),
+		ContentLength: int64(len(body)),
+	}
+}
+
+func TestSnapshotPrecedenceSchedulesAndDiagnostics(t *testing.T) {
+	berlin, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Global baseline blocks ads.example and youtube.com, but a deeper list allows music.youtube.com.
+	adsList := CompileList("ads", []ListRule{
+		{Domain: "ads.example.com", Allowed: false},
+		{Domain: "tie.example.com", Allowed: false},
+	})
+	deepWork := CompileList("deep-work", []ListRule{
+		{Domain: "youtube.com", Allowed: false},
+		{Domain: "music.youtube.com", Allowed: true},
+		{Domain: "tie.example.com", Allowed: true},
+	})
+	sleepList := CompileList("sleep", []ListRule{
+		{Domain: "netflix.com", Allowed: false},
+	})
+
+	workWhen, err := config.ParseWhen(map[string]string{"mon": "09:00-17:00"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sleepWhen, err := config.ParseWhen(map[string]string{"sun": "22:00-07:00"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mac := &CompiledDevice{
+		Username:   "ari",
+		DeviceName: "macbook",
+		DeviceHash: "hash-mac",
+		Timezone:   berlin,
+		Logging:    true,
+		Baseline:   []*CompiledList{adsList},
+		Schedules: []CompiledSchedule{
+			{Name: "work", When: workWhen, Lists: []*CompiledList{deepWork}},
+			{Name: "sleep", When: sleepWhen, Lists: []*CompiledList{sleepList}},
+		},
+	}
+	snap := &RuntimeSnapshot{
+		Upstream:     "1.1.1.1:53",
+		ByDeviceHash: map[string]*CompiledDevice{"hash-mac": mac},
+		ByUser:       map[string]*CompiledUser{"ari": {Username: "ari", Devices: map[string]*CompiledDevice{"macbook": mac}}},
+	}
+
+	// Monday 2026-12-21 10:00 CET (09:00 UTC) -> work active, sleep inactive.
+	monWork := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+
+	// Subdomain of baseline block is blocked with baseline attribution.
+	dec, _, ok := snap.Evaluate("sub.ads.example.com", "hash-mac", monWork)
+	if !ok || !dec.Blocked || dec.ListName != "ads" || dec.Source != "baseline" || dec.MatchedDomain != "ads.example.com" {
+		t.Fatalf("unexpected baseline subdomain decision: %+v ok=%v", dec, ok)
+	}
+
+	// Subdomain of schedule block is blocked; more specific allow wins.
+	dec, _, _ = snap.Evaluate("www.youtube.com", "hash-mac", monWork)
+	if !dec.Blocked || dec.Source != "schedule:work" || dec.ListName != "deep-work" {
+		t.Fatalf("expected youtube.com blocked by schedule:work, got %+v", dec)
+	}
+	dec, _, _ = snap.Evaluate("api.music.youtube.com", "hash-mac", monWork)
+	if dec.Blocked || dec.MatchedDomain != "music.youtube.com" || dec.ListName != "deep-work" {
+		t.Fatalf("expected music.youtube.com allowed by more specific rule, got %+v", dec)
+	}
+
+	// Exact domain tie: allow beats block.
+	dec, _, _ = snap.Evaluate("tie.example.com", "hash-mac", monWork)
+	if dec.Blocked || dec.ListName != "deep-work" {
+		t.Fatalf("expected allow to win exact tie, got %+v", dec)
+	}
+
+	// Overnight Sunday 22:00-07:00 CET is still active Monday 06:30 CET (05:30 UTC).
+	monEarly := time.Date(2026, 12, 21, 5, 30, 0, 0, time.UTC)
+	dec, _, _ = snap.Evaluate("netflix.com", "hash-mac", monEarly)
+	if !dec.Blocked || dec.Source != "schedule:sleep" || dec.ListName != "sleep" {
+		t.Fatalf("expected overnight sleep schedule active at 06:30 CET, got %+v", dec)
+	}
+
+	// At Monday 10:00 CET, sleep is inactive.
+	dec, _, _ = snap.Evaluate("netflix.com", "hash-mac", monWork)
+	if dec.Blocked {
+		t.Fatalf("expected sleep schedule inactive at 10:00 CET, got %+v", dec)
+	}
+
+	// CheckDomain reports diagnostics cleanly.
+	results, err := snap.CheckDomain("ari", "youtube.com", "macbook", monWork)
+	if err != nil || len(results) != 1 || !results[0].Blocked || results[0].Source != "schedule:work" {
+		t.Fatalf("CheckDomain unexpected result: %+v err=%v", results, err)
+	}
+}
+
+func TestContentBlockerStoreIntegrationAndRemoteFallback(t *testing.T) {
+	dir := t.TempDir()
+	listsDir := filepath.Join(dir, "lists")
+	if err := os.MkdirAll(listsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(listsDir, "local.yml"), []byte("block:\n  - local-blocked.example.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	globalYAML := `
+settings:
+  upstream: 1.1.1.1:53
+lists:
+  remote-ads: https://lists.example.com/ads.hosts
+  local-extra: ./lists/local.yml
+baseline: [remote-ads, local-extra]
+`
+	paths, err := store.ResolvePaths(dir, "", "", func(string) (string, bool) { return "", false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteFileAtomic(paths.ConfigPath, []byte(globalYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(paths, store.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Register two users sharing the global lists; bob disables baseline ([]).
+	invA, _ := st.CreateInvite(store.InviteNew, "ari", time.Hour)
+	_, _, err = st.CompleteInviteRegistration(invA.Hash, "", "", config.PasskeyRecord{ID: "p1", Name: "Mac", PublicKey: "pk"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ariHash, err := st.AddDevice("ari", "macbook", config.OSMacOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	invB, _ := st.CreateInvite(store.InviteNew, "bob", time.Hour)
+	_, _, err = st.CompleteInviteRegistration(invB.Hash, "", "", config.PasskeyRecord{ID: "p2", Name: "Linux", PublicKey: "pk"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobHash, err := st.AddDevice("bob", "desktop", config.OSLinux)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateUserConfig("bob", func(c *config.UserConfig) error {
+		empty := []string{}
+		c.Baseline = &empty
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Stub remote HTTP fetch: first succeeds, second fails transiently, third updates list.
+	var callNum atomic.Int32
+	loader := NewListLoader()
+	loader.client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		switch callNum.Add(1) {
+		case 1:
+			return httpTextResp(200, "0.0.0.0 remote-v1.example.com\n"), nil
+		case 2:
+			return httpTextResp(503, "unavailable"), nil
+		default:
+			return httpTextResp(200, "0.0.0.0 remote-v2.example.com\n"), nil
+		}
+	})
+
+	blocker := NewContentBlocker(st, loader)
+	if err := blocker.Init(t.Context()); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	defer blocker.Stop()
+
+	// Ari inherits both remote-ads and local-extra; bob disabled baseline.
+	if blocked, err := blocker.IsBlocked("remote-v1.example.com", ariHash); err != nil || !blocked {
+		t.Fatalf("ari remote-v1 blocked=%v err=%v, want true", blocked, err)
+	}
+	if blocked, err := blocker.IsBlocked("local-blocked.example.com", ariHash); err != nil || !blocked {
+		t.Fatalf("ari local-blocked=%v err=%v, want true", blocked, err)
+	}
+	if blocked, err := blocker.IsBlocked("remote-v1.example.com", bobHash); err != nil || blocked {
+		t.Fatalf("bob remote-v1 blocked=%v err=%v, want false (baseline: [])", blocked, err)
+	}
+
+	// Transient refresh failure must preserve previously cached remote-v1 rule.
+	if err := blocker.RefreshRemoteLists(t.Context()); err != nil {
+		t.Fatalf("RefreshRemoteLists(transient fail): %v", err)
+	}
+	if blocked, _ := blocker.IsBlocked("remote-v1.example.com", ariHash); !blocked {
+		t.Fatal("transient remote fetch error wiped previously cached rules")
+	}
+
+	// Subsequent healthy refresh swaps to remote-v2.
+	if err := blocker.RefreshRemoteLists(t.Context()); err != nil {
+		t.Fatalf("RefreshRemoteLists(v2): %v", err)
+	}
+	if blocked, _ := blocker.IsBlocked("remote-v2.example.com", ariHash); !blocked {
+		t.Fatal("expected remote-v2 blocked after successful refresh")
+	}
+	if blocked, _ := blocker.IsBlocked("remote-v1.example.com", ariHash); blocked {
+		t.Fatal("expected stale remote-v1 unblocked after v2 refresh")
+	}
+
+	// Deleting ari's device and reloading makes DNS immediately return REFUSED.
+	if err := st.RemoveDevice("ari", "macbook"); err != nil {
+		t.Fatal(err)
+	}
+	if err := blocker.Reload(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	res := NewResolver(blocker, nil, BlockIPs{})
+	reply, err := res.Resolve(newTestDNSMsg("remote-v2.example.com"), ariHash)
+	if err != nil || reply.Rcode != dns.RcodeRefused {
+		t.Fatalf("deleted device hash reply: rcode=%v err=%v, want REFUSED", reply.Rcode, err)
+	}
+}

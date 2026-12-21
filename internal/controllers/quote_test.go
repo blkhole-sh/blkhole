@@ -5,8 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-
-	"github.com/blkhole-sh/blkhole/internal/model"
 )
 
 func TestQuoteController_Random_ReturnsValidQuote(t *testing.T) {
@@ -21,7 +19,7 @@ func TestQuoteController_Random_ReturnsValidQuote(t *testing.T) {
 		t.Errorf("expected 200, got %d", rr.Code)
 	}
 
-	var q model.Quote
+	var q Quote
 	if err := json.NewDecoder(rr.Body).Decode(&q); err != nil {
 		t.Fatalf("failed to decode response: %v", err)
 	}
@@ -42,7 +40,7 @@ func TestQuoteController_Random_ReturnsKnownQuote(t *testing.T) {
 		rr := httptest.NewRecorder()
 		controller.Random(rr, req)
 
-		var q model.Quote
+		var q Quote
 		json.NewDecoder(rr.Body).Decode(&q)
 		seen[q.Author] = true
 	}

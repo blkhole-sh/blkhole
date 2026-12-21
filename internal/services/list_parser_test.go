@@ -135,3 +135,17 @@ func TestListLoaderLocalAndRemotePolicy(t *testing.T) {
 		t.Fatal("expected error when allowLocal=false for local list path")
 	}
 }
+
+func TestParseListHostsAliasesAndLimits(t *testing.T) {
+	const text = "0.0.0.0\tWWW.First.Example. bad!\tsecond.example# ignore.example\n" +
+		"127.0.0.1 bad! localhost.localdomain Third.Example # fourth.example\n" +
+		"0.0.0.0 single.example\n"
+	got, err := ParseListRules(strings.NewReader(text))
+	want := []ListRule{{Domain: "first.example"}, {Domain: "second.example"}, {Domain: "third.example"}, {Domain: "single.example"}}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("ParseListRules = %v, %v; want %v, nil", got, err, want)
+	}
+	if _, err := ParseListRules(strings.NewReader("0.0.0.0 extra! localhost.localdomain # ignored.example")); err == nil {
+		t.Fatal("accepted a list without a valid hostname")
+	}
+}
