@@ -32,6 +32,24 @@ func newListHTTPClient() *http.Client {
 	}
 }
 
+// ValidateRemoteListURL validates a user-supplied remote blocklist URL before
+// persisting it: requires HTTPS without credentials and rejects local paths,
+// localhost names, and literal non-public IP addresses.
+func ValidateRemoteListURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("invalid blocklist URL: %w", err)
+	}
+	if err := validateListURL(u); err != nil {
+		return err
+	}
+	host := u.Hostname()
+	if host == "localhost" || host == "localhost." || len(host) > 6 && host[len(host)-6:] == ".local" || len(host) > 10 && host[len(host)-10:] == ".localhost" {
+		return errors.New("blocklist destination is not public")
+	}
+	return nil
+}
+
 // validateListURL requires HTTPS without embedded credentials and rejects literal non-public IPs.
 func validateListURL(u *url.URL) error {
 	if u.Scheme != "https" || u.Hostname() == "" || u.User != nil {

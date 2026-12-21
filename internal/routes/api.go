@@ -10,8 +10,8 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-// InitAPI registers the v0.2 public utility, temporary device download, Passkey
-// authentication, invite/recovery, authenticated setup, and Parquet export endpoints.
+// InitAPI registers the v0.2 public utility, temporary device download, remote
+// MCP endpoint (/mcp), Passkey auth, invite/recovery, setup, and Parquet export endpoints.
 func InitAPI(
 	r *chi.Mux,
 	st *store.Store,
@@ -21,11 +21,18 @@ func InitAPI(
 	setupController controllers.SetupController,
 	deviceDownloadController controllers.DeviceDownloadController,
 	logsExportController controllers.LogsExportController,
+	mcpHandler http.Handler,
 ) {
 	// Lightweight liveness probe for Docker and monitoring.
 	r.Get("/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
+
+	// Remote Streamable-HTTP MCP endpoint (mounted outside /api so JSONMiddleware
+	// does not interfere with MCP content negotiation).
+	if mcpHandler != nil {
+		r.Handle("/mcp", mcpHandler)
+	}
 
 	// Temporary 5-minute RAM-backed Apple .mobileconfig download and SVG QR page.
 	if deviceDownloadController != nil {
