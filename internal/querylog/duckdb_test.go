@@ -83,6 +83,7 @@ func TestBuildSandboxedSQLScript(t *testing.T) {
 		"SET memory_limit = '128MB';",
 		"SET threads = 2;",
 		"SET allowed_directories = ['/data/logs/ari''s'];",
+		"SET enable_external_access = false;",
 		"SET autoload_known_extensions = false;",
 		"SET autoinstall_known_extensions = false;",
 		"SET lock_configuration = true;",

@@ -127,6 +127,7 @@ func buildSandboxedSQLScript(absUserDir, cleanedUserSQL string) string {
 		"SET memory_limit = '128MB';\n"+
 			"SET threads = 2;\n"+
 			"SET allowed_directories = ['%s'];\n"+
+			"SET enable_external_access = false;\n"+
 			"SET autoload_known_extensions = false;\n"+
 			"SET autoinstall_known_extensions = false;\n"+
 			"SET lock_configuration = true;\n"+
