@@ -626,3 +626,242 @@ func waitUntil(t *testing.T, timeout time.Duration, cond func() bool, msg string
 	}
 	t.Fatal(msg)
 }
+
+func TestRecoveryInviteBoundToAccountGeneration(t *testing.T) {
+	paths := testPaths(t)
+	s, err := Open(paths, Options{AutoSeedConfig: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Register original ari and issue a recovery invite.
+	inv1, err := s.CreateInvite(InviteNew, "ari", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.CompleteInviteRegistration(inv1.Hash, "", "", samplePasskey("pk-old", "Old")); err != nil {
+		t.Fatal(err)
+	}
+	recInv, err := s.ResetUserAuth("ari", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Delete original ari: open recovery invite must be invalidated immediately.
+	if err := s.DeleteUser("ari"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.PeekInvite(recInv.Hash); ok {
+		t.Fatal("DeleteUser should invalidate open recovery invites for the deleted user")
+	}
+
+	// Register a brand-new successor account under the same username "ari".
+	inv2, err := s.CreateInvite(InviteNew, "ari", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, successorTok, err := s.CompleteInviteRegistration(inv2.Hash, "", "", samplePasskey("pk-new", "Successor"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Even if a stale recovery invite referencing the old generation remained in RAM,
+	// redemption must be rejected without modifying the successor account's credentials.
+	s.invitesMu.Lock()
+	s.invites[recInv.Hash] = recInv
+	s.invitesMu.Unlock()
+
+	if _, _, err := s.CompleteInviteRegistration(recInv.Hash, "", "", samplePasskey("pk-attacker", "Attacker")); !errors.Is(err, ErrInviteInvalid) {
+		t.Fatalf("stale recovery invite error = %v, want ErrInviteInvalid", err)
+	}
+	if u, ok := s.AuthenticateMCPToken(successorTok); !ok || u != "ari" {
+		t.Fatalf("successor MCP token was affected: (%q, %v)", u, ok)
+	}
+	_, auth, err := s.GetUser("ari")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(auth.WebAuthn.Passkeys) != 1 || auth.WebAuthn.Passkeys[0].ID != "pk-new" {
+		t.Fatalf("successor passkeys were modified: %+v", auth.WebAuthn.Passkeys)
+	}
+}
+
+func TestReloadConfigRejectsMissingFileAndInvalidatedUsers(t *testing.T) {
+	paths := testPaths(t)
+	initialCfg := `settings:
+  upstream: 1.1.1.1:53
+lists:
+  used:
+    block: [a.example.com]
+  unused:
+    block: [b.example.com]
+baseline: [used]
+`
+	if err := WriteFileAtomic(paths.ConfigPath, []byte(initialCfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := Open(paths, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, _ := s.CreateInvite(InviteNew, "ari", time.Hour)
+	if _, _, err := s.CompleteInviteRegistration(inv.Hash, "", "", samplePasskey("pk1", "Mac")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateUserConfig("ari", func(c *config.UserConfig) error {
+		b := []string{"used"}
+		c.Baseline = &b
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Removing the list "used" referenced by ari must fail ReloadConfig and keep previous config.
+	badCfg := `settings:
+  upstream: 8.8.8.8:53
+lists:
+  unused:
+    block: [b.example.com]
+baseline: []
+`
+	if err := WriteFileAtomic(paths.ConfigPath, []byte(badCfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReloadConfig(); err == nil {
+		t.Fatal("expected ReloadConfig to reject removing a list still referenced by ari")
+	}
+	if got := s.GlobalConfig().Settings.EffectiveUpstream(); got != "1.1.1.1:53" {
+		t.Fatalf("active upstream changed after rejected reload: %q", got)
+	}
+
+	// 2. Removing only "unused" succeeds cleanly.
+	goodCfg := `settings:
+  upstream: 8.8.8.8:53
+lists:
+  used:
+    block: [a.example.com]
+baseline: [used]
+`
+	if err := WriteFileAtomic(paths.ConfigPath, []byte(goodCfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReloadConfig(); err != nil {
+		t.Fatalf("ReloadConfig removing unused list failed: %v", err)
+	}
+	if got := s.GlobalConfig().Settings.EffectiveUpstream(); got != "8.8.8.8:53" {
+		t.Fatalf("upstream = %q, want 8.8.8.8:53", got)
+	}
+
+	// 3. Missing config.yml during ReloadConfig returns an error and preserves active config + LastReload.
+	lastBefore := s.LastReload()
+	if err := os.Remove(paths.ConfigPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReloadConfig(); err == nil {
+		t.Fatal("expected ReloadConfig on missing config.yml to fail instead of falling back to defaults")
+	}
+	if got := s.GlobalConfig().Settings.EffectiveUpstream(); got != "8.8.8.8:53" {
+		t.Fatalf("missing config.yml overwrote active upstream with %q", got)
+	}
+	if !s.LastReload().Equal(lastBefore) {
+		t.Fatal("LastReload should not advance when ReloadConfig fails")
+	}
+}
+
+func TestUpdateUserConfigRejectsDeviceMutationAndResetAllCreateInvite(t *testing.T) {
+	paths := testPaths(t)
+	s, err := Open(paths, Options{AutoSeedConfig: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, _ := s.CreateInvite(InviteNew, "ari", time.Hour)
+	if _, _, err := s.CompleteInviteRegistration(inv.Hash, "", "", samplePasskey("pk1", "Mac")); err != nil {
+		t.Fatal(err)
+	}
+
+	// UpdateUserConfig must refuse direct Devices changes.
+	if err := s.UpdateUserConfig("ari", func(c *config.UserConfig) error {
+		c.Devices = map[string]config.OS{"sneaky": config.OSLinux}
+		return nil
+	}); err == nil {
+		t.Fatal("expected UpdateUserConfig to reject direct device mutation")
+	}
+
+	// CreateInvite must refuse InviteResetAll directly (ResetUserAll issues InviteNew).
+	if _, err := s.CreateInvite(InviteResetAll, "ari", time.Hour); err == nil {
+		t.Fatal("expected CreateInvite(InviteResetAll) to be rejected")
+	}
+}
+
+func TestWatcherDeferredLocalListDirAndRecreatedDir(t *testing.T) {
+	paths := testPaths(t)
+
+	// Reference ./lists/custom.hosts BEFORE ./lists exists on disk.
+	cfgText := "settings:\n  upstream: 9.9.9.9:53\nlists:\n  custom: ./lists/custom.hosts\nbaseline: [custom]\n"
+	if err := WriteFileAtomic(paths.ConfigPath, []byte(cfgText), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var onChangeCount atomic.Int32
+	s, err := Open(paths, Options{
+		OnChange: func() { onChangeCount.Add(1) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w, err := NewWatcher(s, 40*time.Millisecond)
+	if err != nil {
+		t.Fatalf("NewWatcher with missing lists dir: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	w.Start(ctx)
+	defer func() { _ = w.Close() }()
+
+	time.Sleep(50 * time.Millisecond)
+
+	// 1. Creating ./lists and custom.hosts after startup must register the watch and notify.
+	listsDir := filepath.Join(paths.DataDir, "lists")
+	localListPath := filepath.Join(listsDir, "custom.hosts")
+	beforeCreate := onChangeCount.Load()
+	if err := os.MkdirAll(listsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFileAtomic(localListPath, []byte("0.0.0.0 first.example.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		return onChangeCount.Load() > beforeCreate
+	}, "creating deferred local-list directory and file did not trigger OnChange")
+
+	// 2. Invalid config edit + valid local list edit in the same debounce batch must still notify.
+	beforeBatch := onChangeCount.Load()
+	if err := WriteFileAtomic(paths.ConfigPath, []byte("unknown_bad_key: true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFileAtomic(localListPath, []byte("0.0.0.0 second.example.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		return onChangeCount.Load() > beforeBatch
+	}, "rejected config.yml edit suppressed valid local-list update in same batch")
+
+	// 3. Removing and recreating ./lists invalidates the stale watch and observes new edits.
+	if err := os.RemoveAll(listsDir); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(150 * time.Millisecond)
+
+	beforeRecreate := onChangeCount.Load()
+	if err := os.MkdirAll(listsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFileAtomic(localListPath, []byte("0.0.0.0 third.example.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		return onChangeCount.Load() > beforeRecreate
+	}, "edits in recreated local-list directory were not observed")
+}

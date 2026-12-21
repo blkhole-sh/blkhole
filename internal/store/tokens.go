@@ -24,11 +24,12 @@ const (
 
 // Invite represents a single-use RAM-only invite or account-recovery link.
 type Invite struct {
-	Hash      string     `json:"hash"`
-	Mode      InviteMode `json:"mode"`
-	Username  string     `json:"username,omitempty"`
-	CreatedAt time.Time  `json:"created_at"`
-	ExpiresAt time.Time  `json:"expires_at"`
+	Hash       string     `json:"hash"`
+	Mode       InviteMode `json:"mode"`
+	Username   string     `json:"username,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
+	ExpiresAt  time.Time  `json:"expires_at"`
+	accountGen uint64
 }
 
 // DownloadToken represents a 5-minute RAM-only Apple .mobileconfig download token.

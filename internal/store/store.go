@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/blkhole-sh/blkhole/internal/config"
@@ -56,10 +58,12 @@ type UserSnapshot struct {
 
 type userEntry struct {
 	mu             sync.Mutex
+	gen            uint64
 	username       string
 	cfg            *config.UserConfig
 	auth           *config.UserAuth
 	lastConfigHash [sha256.Size]byte
+	deleting       atomic.Bool
 	deleted        bool
 }
 
@@ -84,8 +88,9 @@ type Store struct {
 	invites   map[string]Invite
 	dlTokens  map[string]DownloadToken
 
-	usersMu sync.RWMutex
-	users   map[string]*userEntry
+	usersMu     sync.RWMutex
+	users       map[string]*userEntry
+	nextUserGen atomic.Uint64
 
 	rebuildMu sync.Mutex
 }
@@ -119,7 +124,7 @@ func Open(paths Paths, opts Options) (*Store, error) {
 	}
 
 	// Load global config.yml (or seed default starter config on first run).
-	global, err := s.loadGlobalFromDisk(opts.AutoSeedConfig)
+	global, err := s.loadGlobalFromDisk(true, opts.AutoSeedConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -165,12 +170,21 @@ func (s *Store) LastReload() time.Time {
 	return s.lastReload
 }
 
-// ReloadConfig re-reads and validates config.yml from disk. On any parse or
-// validation error, the previous valid GlobalConfig remains active.
+// ReloadConfig re-reads and validates config.yml from disk. On any parse,
+// read, or user-compatibility validation error, the previous valid GlobalConfig
+// remains active without advancing LastReload.
 func (s *Store) ReloadConfig() error {
-	global, err := s.loadGlobalFromDisk(false)
+	global, err := s.loadGlobalFromDisk(false, false)
 	if err != nil {
 		return err
+	}
+
+	// Verify that every active user config remains valid against the candidate
+	// global config so ReloadConfig cannot accept a config that would fail on restart.
+	for _, u := range s.SnapshotUsers() {
+		if err := config.ValidateUserConfig(u.Config, global); err != nil {
+			return fmt.Errorf("reload config invalidates user %q: %w", u.Username, err)
+		}
 	}
 
 	// Swap global config atomically before publishing a new snapshot.
@@ -191,18 +205,20 @@ func (s *Store) ReloadUserFromDisk(username string) (bool, error) {
 		return false, ErrUserNotFound
 	}
 
-	// Read raw file bytes first so we can short-circuit self-writes cheaply.
-	data, err := os.ReadFile(s.paths.UserConfigPath(username))
-	if err != nil {
-		return false, err
-	}
-	sum := sha256.Sum256(data)
-
 	entry.mu.Lock()
-	if entry.deleted {
+	if entry.deleted || entry.deleting.Load() {
 		entry.mu.Unlock()
 		return false, ErrUserNotFound
 	}
+
+	// Read and hash under entry.mu so bytes always match the committed lastConfigHash
+	// and cannot race with an in-process AddDevice/RemoveDevice write.
+	data, err := os.ReadFile(s.paths.UserConfigPath(username))
+	if err != nil {
+		entry.mu.Unlock()
+		return false, err
+	}
+	sum := sha256.Sum256(data)
 	if sum == entry.lastConfigHash {
 		entry.mu.Unlock()
 		return false, nil
@@ -323,6 +339,11 @@ func (s *Store) UpdateUserConfig(username string, mutate func(*config.UserConfig
 		entry.mu.Unlock()
 		return err
 	}
+	// Device hashes live in auth.yml; only AddDevice and RemoveDevice keep them in sync.
+	if !maps.Equal(candidate.Devices, entry.cfg.Devices) {
+		entry.mu.Unlock()
+		return fmt.Errorf("devices must be modified via AddDevice or RemoveDevice")
+	}
 	global := s.GlobalConfig()
 	if err := config.ValidateUserConfig(candidate, global); err != nil {
 		entry.mu.Unlock()
@@ -397,8 +418,10 @@ func (s *Store) AddDevice(username, deviceName string, osVal config.OS) (string,
 	}
 	cfgHash, err := s.writeUserConfigLocked(username, nextCfg)
 	if err != nil {
-		// Roll back auth.yml on partial failure so files stay consistent.
-		_ = s.writeUserAuthLocked(username, entry.auth)
+		// Roll back auth.yml on partial failure so files stay consistent, surfacing any rollback error.
+		if rbErr := s.writeUserAuthLocked(username, entry.auth); rbErr != nil {
+			err = errors.Join(err, fmt.Errorf("rollback users/%s.auth.yml: %w", username, rbErr))
+		}
 		entry.mu.Unlock()
 		return "", err
 	}
@@ -452,18 +475,22 @@ func (s *Store) RemoveDevice(username, deviceName string) error {
 	nextAuth := cloneUserAuth(entry.auth)
 	delete(nextAuth.Devices, deviceName)
 
-	// Persist config and auth atomically before updating RAM.
+	// Persist config before auth: if interrupted between renames, startup's
+	// syncAuthDevices cleans up the orphaned auth hash instead of regenerating
+	// a brand-new DNS endpoint hash for a still-configured device.
 	if err := config.ValidateUserConfig(nextCfg, s.GlobalConfig()); err != nil {
-		entry.mu.Unlock()
-		return err
-	}
-	if err := s.writeUserAuthLocked(username, nextAuth); err != nil {
 		entry.mu.Unlock()
 		return err
 	}
 	cfgHash, err := s.writeUserConfigLocked(username, nextCfg)
 	if err != nil {
-		_ = s.writeUserAuthLocked(username, entry.auth)
+		entry.mu.Unlock()
+		return err
+	}
+	if err := s.writeUserAuthLocked(username, nextAuth); err != nil {
+		if _, rbErr := s.writeUserConfigLocked(username, entry.cfg); rbErr != nil {
+			err = errors.Join(err, fmt.Errorf("rollback users/%s.yml: %w", username, rbErr))
+		}
 		entry.mu.Unlock()
 		return err
 	}
@@ -592,24 +619,30 @@ func (s *Store) CreateInvite(mode InviteMode, username string, ttl time.Duration
 		ttl = s.GlobalConfig().Settings.EffectiveInviteTTL()
 	}
 
-	// Validate username semantics according to invite mode.
+	// Validate username semantics according to invite mode and capture account
+	// generation for recovery invites so a link can never target a replacement account.
+	var accountGen uint64
 	switch mode {
 	case InviteNew:
 		if username != "" {
 			if err := config.ValidateUsername(username); err != nil {
 				return Invite{}, err
 			}
-			if s.UserExists(username) {
+			if s.isUsernameReserved(username) {
 				return Invite{}, ErrUserExists
 			}
 		}
-	case InviteResetAuth, InviteResetAll:
+	case InviteResetAuth:
 		if username == "" {
 			return Invite{}, fmt.Errorf("username is required for %s", mode)
 		}
-		if !s.UserExists(username) {
+		entry, ok := s.lookupEntry(username)
+		if !ok {
 			return Invite{}, ErrUserNotFound
 		}
+		accountGen = entry.gen
+	case InviteResetAll:
+		return Invite{}, fmt.Errorf("cannot create %s invite directly; use ResetUserAll", mode)
 	default:
 		return Invite{}, fmt.Errorf("unsupported invite mode %q", mode)
 	}
@@ -621,11 +654,12 @@ func (s *Store) CreateInvite(mode InviteMode, username string, ttl time.Duration
 
 	now := s.now()
 	inv := Invite{
-		Hash:      hash,
-		Mode:      mode,
-		Username:  username,
-		CreatedAt: now,
-		ExpiresAt: now.Add(ttl),
+		Hash:       hash,
+		Mode:       mode,
+		Username:   username,
+		CreatedAt:  now,
+		ExpiresAt:  now.Add(ttl),
+		accountGen: accountGen,
 	}
 
 	s.invitesMu.Lock()
@@ -719,18 +753,20 @@ func (s *Store) CompleteInviteRegistration(hash, chosenUsername, webauthnUserID 
 		}
 	}
 
-	// 4a. Recovery flow (reset --auth): preserve existing devices, WebAuthn user_id, and users/<name>.yml.
+	// 4a. Recovery flow (reset --auth): preserve existing devices, WebAuthn user_id,
+	// and users/<name>.yml, strictly verifying the account generation matches the
+	// account instance the recovery link was issued for.
 	if inv.Mode == InviteResetAuth {
 		entry, exists := s.lookupEntry(targetUser)
 		if !exists {
-			restoreInvite()
-			return "", "", ErrUserNotFound
+			// Original account is gone; do not restore the stale recovery link.
+			return "", "", ErrInviteInvalid
 		}
 		entry.mu.Lock()
-		if entry.deleted {
+		if entry.deleted || entry.deleting.Load() || entry.gen != inv.accountGen {
 			entry.mu.Unlock()
-			restoreInvite()
-			return "", "", ErrUserNotFound
+			// Username now belongs to a different account instance; invalidate link permanently.
+			return "", "", ErrInviteInvalid
 		}
 		nextAuth := cloneUserAuth(entry.auth)
 		nextAuth.MCPToken = HashMCPToken(mcpToken)
@@ -765,6 +801,7 @@ func (s *Store) CompleteInviteRegistration(hash, chosenUsername, webauthnUserID 
 	}
 
 	newEntry := &userEntry{
+		gen:      s.nextUserGen.Add(1),
 		username: targetUser,
 		cfg:      newCfg,
 		auth:     newAuth,
@@ -850,29 +887,36 @@ func (s *Store) ResetUserAll(username string, ttl time.Duration) (Invite, error)
 	return s.CreateInvite(InviteNew, username, ttl)
 }
 
-// DeleteUser removes a user from memory, updates the DNS snapshot (so device
-// hashes immediately return REFUSED), notifies the log-deletion hook, and removes
-// users/<name>.yml, users/<name>.auth.yml, and logs/<name>/.
+// DeleteUser marks a user as deleting (immediately excluding them from DNS
+// snapshots, lookups, and auth while keeping the username reserved in s.users
+// until disk cleanup succeeds), invalidates open recovery invites, notifies the
+// log-deletion hook, and removes users/<name>.yml, users/<name>.auth.yml, and
+// logs/<name>/. If filesystem cleanup fails, the reserved deletion record stays
+// in s.users so DeleteUser can be safely retried without a replacement account
+// colliding on the same paths.
 func (s *Store) DeleteUser(username string) error {
-	// 1. Detach from users map first so no new lookups find this user.
-	s.usersMu.Lock()
+	// 1. Locate user entry (including an in-progress/failed deletion for retry).
+	s.usersMu.RLock()
 	entry, ok := s.users[username]
+	s.usersMu.RUnlock()
 	if !ok {
-		s.usersMu.Unlock()
 		return ErrUserNotFound
 	}
-	delete(s.users, username)
-	s.usersMu.Unlock()
 
-	// 2. Mark deleted under entry.mu so any in-flight mutation aborts safely without re-creating files.
+	// 2. Mark deleting + deleted under entry.mu so concurrent mutations abort
+	//    and all read/lookup paths immediately stop seeing this account.
 	entry.mu.Lock()
+	entry.deleting.Store(true)
 	entry.deleted = true
 	entry.mu.Unlock()
 
-	// 3. Publish updated DNS snapshot immediately (all device hashes now return REFUSED).
+	// 3. Invalidate any open recovery invites bound to this user.
+	s.invalidateUserInvites(username)
+
+	// 4. Publish updated DNS snapshot immediately (all device hashes now return REFUSED).
 	s.notifyChange()
 
-	// 4. Notify log engine to drop buffered entries before removing files from disk.
+	// 5. Notify log engine to drop buffered entries before removing files from disk.
 	s.rebuildMu.Lock()
 	delHook := s.onUserDeleted
 	s.rebuildMu.Unlock()
@@ -880,7 +924,7 @@ func (s *Store) DeleteUser(username string) error {
 		delHook(username)
 	}
 
-	// 5. Remove config, auth, and log directory from disk.
+	// 6. Remove config, auth, and log directory from disk while the username remains reserved.
 	var errs []error
 	for _, p := range []string{s.paths.UserConfigPath(username), s.paths.UserAuthPath(username)} {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -890,7 +934,18 @@ func (s *Store) DeleteUser(username string) error {
 	if err := os.RemoveAll(s.paths.UserLogsDir(username)); err != nil {
 		errs = append(errs, err)
 	}
-	return errors.Join(errs...)
+	if len(errs) > 0 {
+		// Retain the deleting entry so DeleteUser can be retried and registration cannot collide.
+		return errors.Join(errs...)
+	}
+
+	// 7. Release the username only after all on-disk state has been removed cleanly.
+	s.usersMu.Lock()
+	if s.users[username] == entry {
+		delete(s.users, username)
+	}
+	s.usersMu.Unlock()
+	return nil
 }
 
 // CreateDownloadToken creates a 5-minute RAM-only token for /d/<token> downloads.
@@ -938,11 +993,36 @@ func (s *Store) LookupDownloadToken(token string) (DownloadToken, bool) {
 	return dl, ok
 }
 
+// lookupEntry returns the active userEntry for username, excluding entries
+// currently being deleted.
 func (s *Store) lookupEntry(username string) (*userEntry, bool) {
 	s.usersMu.RLock()
-	defer s.usersMu.RUnlock()
 	e, ok := s.users[username]
-	return e, ok
+	s.usersMu.RUnlock()
+	if !ok || e.deleting.Load() {
+		return nil, false
+	}
+	return e, true
+}
+
+// isUsernameReserved reports whether username is currently occupied by an
+// active user or a deletion whose filesystem cleanup has not finished yet.
+func (s *Store) isUsernameReserved(username string) bool {
+	s.usersMu.RLock()
+	_, exists := s.users[username]
+	s.usersMu.RUnlock()
+	return exists
+}
+
+// invalidateUserInvites removes any pending invites bound to username.
+func (s *Store) invalidateUserInvites(username string) {
+	s.invitesMu.Lock()
+	for h, inv := range s.invites {
+		if inv.Username == username {
+			delete(s.invites, h)
+		}
+	}
+	s.invitesMu.Unlock()
 }
 
 func (s *Store) notifyChange() {
@@ -988,10 +1068,10 @@ func (s *Store) writeUserAuthLocked(username string, auth *config.UserAuth) erro
 	return WriteFileAtomic(s.paths.UserAuthPath(username), data, 0o600)
 }
 
-func (s *Store) loadGlobalFromDisk(autoSeed bool) (*config.GlobalConfig, error) {
+func (s *Store) loadGlobalFromDisk(allowMissingDefault, autoSeed bool) (*config.GlobalConfig, error) {
 	data, err := os.ReadFile(s.paths.ConfigPath)
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
+		if !errors.Is(err, os.ErrNotExist) || !allowMissingDefault {
 			return nil, fmt.Errorf("read %q: %w", s.paths.ConfigPath, err)
 		}
 		// Start cleanly with the curated seed config when config.yml does not exist yet.
@@ -1084,6 +1164,7 @@ func (s *Store) loadAllUsersFromDisk(global *config.GlobalConfig) error {
 		}
 
 		s.users[username] = &userEntry{
+			gen:            s.nextUserGen.Add(1),
 			username:       username,
 			cfg:            userCfg,
 			auth:           userAuth,
