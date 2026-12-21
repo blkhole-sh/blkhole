@@ -2,7 +2,9 @@ package config
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -339,25 +341,46 @@ baseline: [ads]
 `)
 }
 
-// ParseGlobalConfig decodes config.yml strictly (rejecting unknown and duplicate keys).
+// decodeSingleYAML strictly decodes exactly one YAML document into dst,
+// rejecting unknown fields, duplicate map keys, and trailing "---" documents.
+func decodeSingleYAML(data []byte, dst any) error {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil
+	}
+
+	// Decode the first document strictly; comment-only files yield io.EOF.
+	dec := yaml.NewDecoder(bytes.NewReader(data), yaml.DisallowUnknownField())
+	if err := dec.Decode(dst); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return err
+	}
+
+	// Require EOF after the first document so trailing "---" documents cannot be silently ignored.
+	var extra any
+	if err := dec.Decode(&extra); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return fmt.Errorf("multiple YAML documents are not allowed: %w", err)
+	}
+	return fmt.Errorf("multiple YAML documents are not allowed")
+}
+
+// ParseGlobalConfig decodes config.yml strictly (rejecting unknown keys, duplicate keys, and multi-document YAML).
 func ParseGlobalConfig(data []byte) (*GlobalConfig, error) {
 	cfg := &GlobalConfig{}
-	if len(bytes.TrimSpace(data)) == 0 {
-		return cfg, nil
-	}
-	if err := yaml.UnmarshalWithOptions(data, cfg, yaml.DisallowUnknownField()); err != nil {
+	if err := decodeSingleYAML(data, cfg); err != nil {
 		return nil, err
 	}
 	return cfg, nil
 }
 
-// ParseUserConfig decodes users/<name>.yml strictly (rejecting unknown and duplicate keys).
+// ParseUserConfig decodes users/<name>.yml strictly (rejecting unknown keys, duplicate keys, and multi-document YAML).
 func ParseUserConfig(data []byte) (*UserConfig, error) {
 	cfg := &UserConfig{}
-	if len(bytes.TrimSpace(data)) == 0 {
-		return cfg, nil
-	}
-	if err := yaml.UnmarshalWithOptions(data, cfg, yaml.DisallowUnknownField()); err != nil {
+	if err := decodeSingleYAML(data, cfg); err != nil {
 		return nil, err
 	}
 	return cfg, nil
@@ -366,10 +389,7 @@ func ParseUserConfig(data []byte) (*UserConfig, error) {
 // ParseUserAuth decodes users/<name>.auth.yml strictly.
 func ParseUserAuth(data []byte) (*UserAuth, error) {
 	auth := &UserAuth{}
-	if len(bytes.TrimSpace(data)) == 0 {
-		return auth, nil
-	}
-	if err := yaml.UnmarshalWithOptions(data, auth, yaml.DisallowUnknownField()); err != nil {
+	if err := decodeSingleYAML(data, auth); err != nil {
 		return nil, err
 	}
 	return auth, nil
@@ -378,10 +398,7 @@ func ParseUserAuth(data []byte) (*UserAuth, error) {
 // ParseListFile decodes a standalone local .yml/.yaml blocklist file strictly.
 func ParseListFile(data []byte) (*ListFile, error) {
 	lf := &ListFile{}
-	if len(bytes.TrimSpace(data)) == 0 {
-		return lf, nil
-	}
-	if err := yaml.UnmarshalWithOptions(data, lf, yaml.DisallowUnknownField()); err != nil {
+	if err := decodeSingleYAML(data, lf); err != nil {
 		return nil, err
 	}
 	return lf, nil
@@ -409,15 +426,31 @@ func (s *GlobalSettings) ApplyEnvOverrides(lookupEnv func(string) (string, bool)
 	}
 
 	// Transport & listener mode overrides (domain vs. port).
-	if v, ok := lookupEnv("BLKHOLE_DOMAIN"); ok && strings.TrimSpace(v) != "" {
-		s.Domain = strings.TrimSpace(v)
+	// When only one listener env var is provided, clear the opposite mode inherited from config.yml;
+	// when both env vars are supplied simultaneously, retain both so validation flags the conflict.
+	envDomain, hasDomain := lookupEnv("BLKHOLE_DOMAIN")
+	envDomain = strings.TrimSpace(envDomain)
+	hasDomain = hasDomain && envDomain != ""
+
+	envPort, hasPort := lookupEnv("BLKHOLE_PORT")
+	envPort = strings.TrimSpace(envPort)
+	hasPort = hasPort && envPort != ""
+
+	if hasDomain {
+		s.Domain = envDomain
+		if !hasPort {
+			s.Port = 0
+		}
 	}
-	if v, ok := lookupEnv("BLKHOLE_PORT"); ok && strings.TrimSpace(v) != "" {
-		p, err := strconv.Atoi(strings.TrimSpace(v))
+	if hasPort {
+		p, err := strconv.Atoi(envPort)
 		if err != nil {
-			return fmt.Errorf("BLKHOLE_PORT: invalid port %q", v)
+			return fmt.Errorf("BLKHOLE_PORT: invalid port %q", envPort)
 		}
 		s.Port = p
+		if !hasDomain {
+			s.Domain = ""
+		}
 	}
 
 	// DNS upstream and synthetic block-page target IPs (keep legacy BLKHOLE_UPSTREAM_DNS fallback).

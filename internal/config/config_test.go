@@ -207,6 +207,26 @@ func TestStrictDecodingRejectsUnknownAndDuplicateKeys(t *testing.T) {
 			parse: func(b []byte) error { _, err := ParseUserAuth(b); return err },
 			yaml:  "extra_secret: foo\n",
 		},
+		{
+			name:  "multi-document global config",
+			parse: func(b []byte) error { _, err := ParseGlobalConfig(b); return err },
+			yaml:  "baseline: [ads]\n---\nbaseline: []\n",
+		},
+		{
+			name:  "multi-document user config",
+			parse: func(b []byte) error { _, err := ParseUserConfig(b); return err },
+			yaml:  "baseline: []\n---\nunknown_in_second_doc: true\n",
+		},
+		{
+			name:  "multi-document user auth",
+			parse: func(b []byte) error { _, err := ParseUserAuth(b); return err },
+			yaml:  "mcp_token: sha256:abc\n---\nmcp_token: sha256:def\n",
+		},
+		{
+			name:  "multi-document list file",
+			parse: func(b []byte) error { _, err := ParseListFile(b); return err },
+			yaml:  "block: [a.com]\n---\nblock: [b.com]\n",
+		},
 	}
 
 	for _, tc := range cases {
@@ -422,11 +442,14 @@ func TestParseWhenOvernightAndAliases(t *testing.T) {
 		}
 	}
 
-	// Invalid when specs.
+	// Invalid when specs (including signed clock fields like "+9:00").
 	for _, bad := range []map[string]string{
 		{},
 		{"mon": "12:00-12:00"},
 		{"mon": "25:00-01:00"},
+		{"mon": "+9:00-10:00"},
+		{"mon": "09:+0-10:00"},
+		{"mon": "09:00--1:00"},
 		{"funday": "09:00-17:00"},
 		{"mon": "09:00"},
 	} {
@@ -497,5 +520,38 @@ func TestApplyEnvOverrides(t *testing.T) {
 		cfg.Settings.EffectiveListRefresh() != 12*time.Hour ||
 		cfg.Settings.EffectiveInviteTTL() != 48*time.Hour {
 		t.Fatalf("unexpected settings after env overrides: %+v", cfg.Settings)
+	}
+
+	// Switching listener mode via BLKHOLE_PORT clears Domain from config.yml.
+	if err := cfg.Settings.ApplyEnvOverrides(func(k string) (string, bool) {
+		if k == "BLKHOLE_PORT" {
+			return "8080", true
+		}
+		return "", false
+	}); err != nil {
+		t.Fatalf("ApplyEnvOverrides(port): %v", err)
+	}
+	if cfg.Settings.Port != 8080 || cfg.Settings.Domain != "" {
+		t.Fatalf("expected BLKHOLE_PORT to clear Domain, got port=%d domain=%q", cfg.Settings.Port, cfg.Settings.Domain)
+	}
+	if err := ValidateGlobalConfig(cfg); err != nil {
+		t.Fatalf("ValidateGlobalConfig after BLKHOLE_PORT override: %v", err)
+	}
+
+	// Supplying both BLKHOLE_DOMAIN and BLKHOLE_PORT simultaneously keeps both for mutual-exclusion validation.
+	if err := cfg.Settings.ApplyEnvOverrides(func(k string) (string, bool) {
+		switch k {
+		case "BLKHOLE_DOMAIN":
+			return "blkhole.sh", true
+		case "BLKHOLE_PORT":
+			return "8080", true
+		default:
+			return "", false
+		}
+	}); err != nil {
+		t.Fatalf("ApplyEnvOverrides(both): %v", err)
+	}
+	if err := ValidateGlobalConfig(cfg); err == nil {
+		t.Fatal("expected mutual-exclusion error when both BLKHOLE_DOMAIN and BLKHOLE_PORT are set")
 	}
 }

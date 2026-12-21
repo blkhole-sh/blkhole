@@ -171,8 +171,9 @@ func parseTimeSpec(spec string) ([]MinuteRange, error) {
 }
 
 func parseClockMinutes(s string, allow24 bool) (int, error) {
-	// Require strict five-character HH:MM format.
-	if len(s) != 5 || s[2] != ':' {
+	// Require strict five-character HH:MM format with ASCII digits in all four
+	// numeric positions so strconv.Atoi cannot accept signed values like "+9:00".
+	if len(s) != 5 || s[2] != ':' || !isASCIIDigit(s[0]) || !isASCIIDigit(s[1]) || !isASCIIDigit(s[3]) || !isASCIIDigit(s[4]) {
 		return 0, fmt.Errorf("expected HH:MM")
 	}
 	hour, err := strconv.Atoi(s[:2])
@@ -192,4 +193,9 @@ func parseClockMinutes(s string, allow24 bool) (int, error) {
 		return 0, fmt.Errorf("clock time out of range")
 	}
 	return hour*60 + min, nil
+}
+
+// isASCIIDigit reports whether b is an ASCII decimal digit ('0'-'9').
+func isASCIIDigit(b byte) bool {
+	return b >= '0' && b <= '9'
 }

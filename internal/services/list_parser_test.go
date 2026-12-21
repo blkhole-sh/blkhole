@@ -28,7 +28,11 @@ WWW.Inline.Example.com. # strip www and trailing dot
 # Adblock / AdGuard DNS rules
 ||adblock.example.com^
 @@||allow.example.com^
+@@||*.wildcard-allow-ignored.example.com^
 example.com##.cosmetic-ignored
+spaced-cosmetic.example.com ##.cosmetic-ignored
+spaced-except.example.com #@#div.ad
+spaced-ext.example.com #?#div.ad
 `
 	got, err := ParseListRules(strings.NewReader(input))
 	if err != nil {
@@ -72,11 +76,12 @@ allow:
 		t.Fatalf("got %v, want %v", got, want)
 	}
 
-	if _, err := ParseYAMLListRules(strings.NewReader("unknown_field: [a.com]\n")); err == nil {
-		t.Fatal("expected error for unknown YAML field in list file")
+	// Include valid entries alongside invalid ones so empty-list errors cannot mask validation failures.
+	if _, err := ParseYAMLListRules(strings.NewReader("block:\n  - valid.example.com\nunknown_field: [a.com]\n")); err == nil || strings.Contains(err.Error(), "no recognizable") {
+		t.Fatalf("expected unknown-field error, got %v", err)
 	}
-	if _, err := ParseYAMLListRules(strings.NewReader("block:\n  - not a domain\n")); err == nil {
-		t.Fatal("expected error for invalid domain in YAML list file")
+	if _, err := ParseYAMLListRules(strings.NewReader("block:\n  - valid.example.com\n  - not a domain\n")); err == nil || !strings.Contains(err.Error(), "invalid block domain") {
+		t.Fatalf("expected invalid block domain error, got %v", err)
 	}
 }
 

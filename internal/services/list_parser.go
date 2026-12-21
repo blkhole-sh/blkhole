@@ -71,8 +71,9 @@ func ParseListRules(r io.Reader) ([]ListRule, error) {
 		}
 
 		// Normalize and validate each extracted domain candidate.
+		// Wildcard prefixes ("*.") are stripped only in the plain-domain branch above
+		// so wildcard-bearing Adblock rules like "@@||*.example.com^" are rejected cleanly.
 		for _, candidate := range candidates {
-			candidate = strings.TrimPrefix(candidate, "*.")
 			domain, ok := config.NormalizeDomain(candidate)
 			if !ok || (hosts && domain == "localhost.localdomain") {
 				continue
@@ -97,14 +98,18 @@ func ParseListRules(r io.Reader) ([]ListRule, error) {
 }
 
 // stripInlineComment removes a trailing "# ..." comment only when preceded by
-// whitespace, so Adblock cosmetic rules like "example.com##.ad" are not truncated
-// into bare domains.
+// whitespace and NOT starting an Adblock cosmetic selector ("##", "#@#", "#?#"),
+// so cosmetic rules like "example.com##.ad" or "example.com ##.ad" are never
+// truncated into bare DNS block rules.
 func stripInlineComment(line string) string {
 	idx := strings.IndexAny(line, " \t")
 	if idx < 0 {
 		return line
 	}
 	rest := strings.TrimSpace(line[idx:])
+	if strings.HasPrefix(rest, "##") || strings.HasPrefix(rest, "#@#") || strings.HasPrefix(rest, "#?#") {
+		return line
+	}
 	if strings.HasPrefix(rest, "#") {
 		return strings.TrimSpace(line[:idx])
 	}
