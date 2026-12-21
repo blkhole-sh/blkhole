@@ -36,6 +36,22 @@ func testStore(t *testing.T) *store.Store {
 	return st
 }
 
+func testSessionKey() []byte {
+	return bytes.Repeat([]byte{0x42}, 32)
+}
+
+func mustNewApp(t *testing.T, cfg *Config, st *store.Store, webSubFS fstest.MapFS, devMode string) *App {
+	t.Helper()
+	if len(cfg.SessionKey) == 0 {
+		cfg.SessionKey = testSessionKey()
+	}
+	a, err := newApp(cfg, st, webSubFS, devMode)
+	if err != nil {
+		t.Fatalf("newApp: %v", err)
+	}
+	return a
+}
+
 func TestPublicBlockedPageAndHealth(t *testing.T) {
 	st := testStore(t)
 	ca, err := services.NewRootCAService(filepath.Join(t.TempDir(), "ca"))
@@ -43,7 +59,7 @@ func TestPublicBlockedPageAndHealth(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &Config{Domain: "instance.example", RootCA: ca}
-	router := newApp(cfg, st, testWebFS(), "false").router()
+	router := mustNewApp(t, cfg, st, testWebFS(), "false").router()
 	request := func(method, path string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, httptest.NewRequest(method, "https://instance.example"+path, nil))
@@ -83,7 +99,7 @@ func TestPublicBlockedPageAndHealth(t *testing.T) {
 	}
 
 	noCACfg := &Config{Domain: "localhost", Port: "8080"}
-	noCARouter := newApp(noCACfg, st, testWebFS(), "false").router()
+	noCARouter := mustNewApp(t, noCACfg, st, testWebFS(), "false").router()
 	for _, method := range []string{http.MethodGet, http.MethodHead} {
 		rec := httptest.NewRecorder()
 		noCARouter.ServeHTTP(rec, httptest.NewRequest(method, "http://localhost:8080/api/ca.cer", nil))
@@ -105,7 +121,7 @@ func TestRouterForeignHostNotLogged(t *testing.T) {
 	t.Cleanup(func() { chimw.DefaultLogger = prevLogger })
 
 	cfg := &Config{Domain: "instance.example"}
-	router := newApp(cfg, st, testWebFS(), "false").router()
+	router := mustNewApp(t, cfg, st, testWebFS(), "false").router()
 
 	// Foreign top-level navigation returns 302 and writes nothing to the request log.
 	navReq := httptest.NewRequest(http.MethodGet, "https://www.instagram.com/reels/private?token=secret123", nil)

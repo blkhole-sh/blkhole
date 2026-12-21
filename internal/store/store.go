@@ -19,12 +19,13 @@ import (
 )
 
 var (
-	ErrUserNotFound   = errors.New("user not found")
-	ErrUserExists     = errors.New("user already exists")
-	ErrDeviceNotFound = errors.New("device not found")
-	ErrDeviceExists   = errors.New("device already exists")
-	ErrInviteInvalid  = errors.New("invite is invalid or expired")
-	ErrLastPasskey    = errors.New("cannot remove the last remaining passkey")
+	ErrUserNotFound    = errors.New("user not found")
+	ErrUserExists      = errors.New("user already exists")
+	ErrDeviceNotFound  = errors.New("device not found")
+	ErrDeviceExists    = errors.New("device already exists")
+	ErrInviteInvalid   = errors.New("invite is invalid or expired")
+	ErrPasskeyNotFound = errors.New("passkey not found")
+	ErrLastPasskey     = errors.New("cannot remove the last remaining passkey")
 )
 
 // Options controls Store initialization and lifecycle callbacks.
@@ -535,7 +536,7 @@ func (s *Store) RemovePasskey(username, credentialID string) error {
 			return pk.ID == credentialID
 		})
 		if idx < 0 {
-			return fmt.Errorf("passkey %q not found", credentialID)
+			return ErrPasskeyNotFound
 		}
 		if len(wa.Passkeys) <= 1 {
 			return ErrLastPasskey
