@@ -4,6 +4,7 @@ go 1.26.10
 
 require (
 	github.com/armon/go-radix v1.0.0
+	github.com/fsnotify/fsnotify v1.10.1
 	github.com/georgysavva/scany/v2 v2.1.4
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/go-chi/cors v1.2.2

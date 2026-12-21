@@ -1,0 +1,867 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/blkhole-sh/blkhole/internal/config"
+)
+
+func testPaths(t *testing.T) Paths {
+	t.Helper()
+	dir := t.TempDir()
+	p, err := ResolvePaths(dir, "", "", func(string) (string, bool) { return "", false })
+	if err != nil {
+		t.Fatalf("ResolvePaths: %v", err)
+	}
+	return p
+}
+
+func samplePasskey(id, name string) config.PasskeyRecord {
+	return config.PasskeyRecord{
+		ID:             id,
+		Name:           name,
+		PublicKey:      "pk-" + id,
+		SignCount:      1,
+		BackupEligible: true,
+		BackupState:    true,
+		Transports:     []string{"internal"},
+	}
+}
+
+func TestPathsAndSessionKey(t *testing.T) {
+	dir := t.TempDir()
+	env := map[string]string{
+		"BLKHOLE_DATA_DIR": dir,
+		"BLKHOLE_CONFIG":   filepath.Join(dir, "custom", "config.yml"),
+		"BLKHOLE_SOCKET":   filepath.Join(dir, "run", "admin.sock"),
+	}
+	lookup := func(k string) (string, bool) { v, ok := env[k]; return v, ok }
+
+	p, err := ResolvePaths("", "", "", lookup)
+	if err != nil {
+		t.Fatalf("ResolvePaths: %v", err)
+	}
+	if p.ConfigPath != filepath.Join(dir, "custom", "config.yml") || p.SocketPath != filepath.Join(dir, "run", "admin.sock") {
+		t.Fatalf("unexpected resolved paths: %+v", p)
+	}
+
+	// First run generates session.key with 0600 permissions.
+	key1, err := LoadOrCreateSessionKey(p.SessionKeyPath, func(string) (string, bool) { return "", false })
+	if err != nil {
+		t.Fatalf("LoadOrCreateSessionKey(create): %v", err)
+	}
+	if len(key1) != 32 {
+		t.Fatalf("key length = %d, want 32", len(key1))
+	}
+	info, err := os.Stat(p.SessionKeyPath)
+	if err != nil {
+		t.Fatalf("stat session.key: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("session.key perms = %o, want 0600", info.Mode().Perm())
+	}
+
+	// Second run loads the exact same persisted key.
+	key2, err := LoadOrCreateSessionKey(p.SessionKeyPath, func(string) (string, bool) { return "", false })
+	if err != nil {
+		t.Fatalf("LoadOrCreateSessionKey(reload): %v", err)
+	}
+	if !slices.Equal(key1, key2) {
+		t.Fatal("reloaded session key differs from generated key")
+	}
+
+	// Explicit BLKHOLE_SECRET overrides persisted file.
+	overrideHex := strings.Repeat("ab", 32)
+	key3, err := LoadOrCreateSessionKey(p.SessionKeyPath, func(k string) (string, bool) {
+		if k == "BLKHOLE_SECRET" {
+			return overrideHex, true
+		}
+		return "", false
+	})
+	if err != nil || len(key3) != 32 || key3[0] != 0xab {
+		t.Fatalf("BLKHOLE_SECRET override failed: len=%d err=%v", len(key3), err)
+	}
+}
+
+func TestProcessLockContention(t *testing.T) {
+	lockPath := filepath.Join(t.TempDir(), "blkhole.lock")
+
+	first, err := AcquireProcessLock(lockPath)
+	if err != nil {
+		t.Fatalf("first AcquireProcessLock: %v", err)
+	}
+
+	// Second concurrent acquisition must fail immediately with ErrProcessLocked.
+	if _, err := AcquireProcessLock(lockPath); !errors.Is(err, ErrProcessLocked) {
+		t.Fatalf("second AcquireProcessLock = %v, want ErrProcessLocked", err)
+	}
+
+	if err := first.Release(); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	// After release, re-acquiring succeeds.
+	second, err := AcquireProcessLock(lockPath)
+	if err != nil {
+		t.Fatalf("third AcquireProcessLock after release: %v", err)
+	}
+	_ = second.Release()
+}
+
+func TestBootstrapAutoSeedAndRestart(t *testing.T) {
+	paths := testPaths(t)
+
+	s, err := Open(paths, Options{AutoSeedConfig: true})
+	if err != nil {
+		t.Fatalf("Open(autoSeed): %v", err)
+	}
+	if _, err := os.Stat(paths.ConfigPath); err != nil {
+		t.Fatalf("starter config.yml not created: %v", err)
+	}
+	if len(s.GlobalConfig().Lists) != 5 {
+		t.Fatalf("expected 5 seed lists, got %d", len(s.GlobalConfig().Lists))
+	}
+
+	// Register a user and add a device, then reopen from disk.
+	inv, err := s.CreateInvite(InviteNew, "ari", time.Hour)
+	if err != nil {
+		t.Fatalf("CreateInvite: %v", err)
+	}
+	username, token, err := s.CompleteInviteRegistration(inv.Hash, "", "", samplePasskey("pk1", "MacBook"))
+	if err != nil || username != "ari" || !strings.HasPrefix(token, "blk_") {
+		t.Fatalf("CompleteInviteRegistration: user=%q token=%q err=%v", username, token, err)
+	}
+	devHash, err := s.AddDevice("ari", "macbook", config.OSMacOS)
+	if err != nil || len(devHash) != 8 {
+		t.Fatalf("AddDevice: hash=%q err=%v", devHash, err)
+	}
+
+	// Verify auth.yml header and 0600 perms.
+	authBytes, err := os.ReadFile(paths.UserAuthPath("ari"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(authBytes), config.AuthFileHeader) {
+		t.Fatalf("missing AuthFileHeader in ari.auth.yml")
+	}
+	if info, err := os.Stat(paths.UserAuthPath("ari")); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("ari.auth.yml perms = %v, err = %v", info.Mode().Perm(), err)
+	}
+
+	// Reopen a fresh Store against the same directory and confirm state persisted cleanly.
+	s2, err := Open(paths, Options{})
+	if err != nil {
+		t.Fatalf("reopen Store: %v", err)
+	}
+	cfg, auth, err := s2.GetUser("ari")
+	if err != nil {
+		t.Fatalf("GetUser after reopen: %v", err)
+	}
+	if cfg.Devices["macbook"] != config.OSMacOS || auth.Devices["macbook"] != devHash {
+		t.Fatalf("reopened device mismatch: cfg=%+v auth=%+v", cfg.Devices, auth.Devices)
+	}
+	if gotUser, ok := s2.AuthenticateMCPToken(token); !ok || gotUser != "ari" {
+		t.Fatalf("MCP token auth failed after reopen: user=%q ok=%v", gotUser, ok)
+	}
+}
+
+func TestInviteDoubleRedemptionAndUsernameRace(t *testing.T) {
+	paths := testPaths(t)
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	var clockMu sync.Mutex
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+
+	s, err := Open(paths, Options{Now: nowFn})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 16 goroutines race to redeem the exact same invite -> exactly 1 winner.
+	inv, err := s.CreateInvite(InviteNew, "ari", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const workers = 16
+	var winners atomic.Int32
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			_, _, err := s.CompleteInviteRegistration(inv.Hash, "", "", samplePasskey(fmt.Sprintf("pk-%d", idx), "Touch ID"))
+			if err == nil {
+				winners.Add(1)
+			} else if !errors.Is(err, ErrInviteInvalid) {
+				t.Errorf("unexpected error on losing invite race: %v", err)
+			}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	if winners.Load() != 1 {
+		t.Fatalf("double-redemption winners = %d, want 1", winners.Load())
+	}
+
+	// 2. 16 different open invites race to claim the same username "bob" -> exactly 1 winner; losing invites restored.
+	openInvites := make([]Invite, workers)
+	for i := range workers {
+		openInvites[i], err = s.CreateInvite(InviteNew, "", time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	winners.Store(0)
+	var existsErrs atomic.Int32
+	start2 := make(chan struct{})
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start2
+			_, _, err := s.CompleteInviteRegistration(openInvites[idx].Hash, "bob", "", samplePasskey(fmt.Sprintf("bob-%d", idx), "Key"))
+			if err == nil {
+				winners.Add(1)
+			} else if errors.Is(err, ErrUserExists) {
+				existsErrs.Add(1)
+			} else {
+				t.Errorf("unexpected error on username race: %v", err)
+			}
+		}(i)
+	}
+	close(start2)
+	wg.Wait()
+	if winners.Load() != 1 || existsErrs.Load() != workers-1 {
+		t.Fatalf("username race: winners=%d existsErrs=%d, want 1 and %d", winners.Load(), existsErrs.Load(), workers-1)
+	}
+	if remaining := len(s.ListInvites()); remaining != workers-1 {
+		t.Fatalf("expected %d restored invites after username collision, got %d", workers-1, remaining)
+	}
+
+	// 3. Expired invite is rejected cleanly.
+	expInv, err := s.CreateInvite(InviteNew, "charlie", 10*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clockMu.Lock()
+	now = now.Add(11 * time.Minute)
+	clockMu.Unlock()
+	if _, ok := s.PeekInvite(expInv.Hash); ok {
+		t.Fatal("expired invite should not be peekable")
+	}
+	if _, _, err := s.CompleteInviteRegistration(expInv.Hash, "", "", samplePasskey("c1", "Key")); !errors.Is(err, ErrInviteInvalid) {
+		t.Fatalf("expired invite error = %v, want ErrInviteInvalid", err)
+	}
+}
+
+func TestResetAuthAndResetAll(t *testing.T) {
+	paths := testPaths(t)
+	s, err := Open(paths, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	inv, _ := s.CreateInvite(InviteNew, "ari", time.Hour)
+	_, oldToken, err := s.CompleteInviteRegistration(inv.Hash, "", "", samplePasskey("old-pk", "Old Mac"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	origHash, err := s.AddDevice("ari", "iphone", config.OSIOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, origAuth, _ := s.GetUser("ari")
+
+	// Reset auth: clears MCP token & passkeys, preserves device hash, user_id, and ari.yml.
+	recInv, err := s.ResetUserAuth("ari", time.Hour)
+	if err != nil {
+		t.Fatalf("ResetUserAuth: %v", err)
+	}
+	if recInv.Mode != InviteResetAuth || recInv.Username != "ari" {
+		t.Fatalf("unexpected recovery invite: %+v", recInv)
+	}
+	if _, ok := s.AuthenticateMCPToken(oldToken); ok {
+		t.Fatal("old MCP token should be invalid immediately after ResetUserAuth")
+	}
+
+	// Complete recovery: new passkey + new MCP token, device hash & WebAuthn user_id intact.
+	_, newToken, err := s.CompleteInviteRegistration(recInv.Hash, "", "", samplePasskey("new-pk", "New iPhone"))
+	if err != nil {
+		t.Fatalf("CompleteInviteRegistration(recovery): %v", err)
+	}
+	cfg, auth, err := s.GetUser("ari")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if auth.Devices["iphone"] != origHash || cfg.Devices["iphone"] != config.OSIOS {
+		t.Fatalf("device hash/config lost during reset --auth: hash=%q want=%q", auth.Devices["iphone"], origHash)
+	}
+	if auth.WebAuthn.UserID != origAuth.WebAuthn.UserID {
+		t.Fatalf("webauthn user_id changed during reset --auth")
+	}
+	if len(auth.WebAuthn.Passkeys) != 1 || auth.WebAuthn.Passkeys[0].ID != "new-pk" {
+		t.Fatalf("unexpected passkeys after recovery: %+v", auth.WebAuthn.Passkeys)
+	}
+	if u, ok := s.AuthenticateMCPToken(newToken); !ok || u != "ari" {
+		t.Fatal("new MCP token did not authenticate")
+	}
+
+	// Seed a dummy log file and verify ResetUserAll wipes config, auth, and logs.
+	if err := os.MkdirAll(paths.UserLogsDir("ari"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(paths.UserLogsDir("ari"), "2026-12-21.parquet"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var deletedHookUser string
+	s.SetOnUserDeleted(func(u string) { deletedHookUser = u })
+
+	freshInv, err := s.ResetUserAll("ari", time.Hour)
+	if err != nil {
+		t.Fatalf("ResetUserAll: %v", err)
+	}
+	if freshInv.Mode != InviteNew || freshInv.Username != "ari" {
+		t.Fatalf("unexpected reset --all invite: %+v", freshInv)
+	}
+	if deletedHookUser != "ari" || s.UserExists("ari") {
+		t.Fatalf("expected user ari deleted and hook called (hook=%q)", deletedHookUser)
+	}
+	if _, err := os.Stat(paths.UserLogsDir("ari")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected user logs dir removed, err=%v", err)
+	}
+}
+
+func TestDeviceRemovalCleansSchedulesAndLastPasskeyGuard(t *testing.T) {
+	paths := testPaths(t)
+	s, err := Open(paths, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	inv, _ := s.CreateInvite(InviteNew, "ari", time.Hour)
+	_, _, err = s.CompleteInviteRegistration(inv.Hash, "", "", samplePasskey("pk-1", "MacBook"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddDevice("ari", "macbook", config.OSMacOS); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddDevice("ari", "iphone", config.OSIOS); err != nil {
+		t.Fatal(err)
+	}
+
+	// Add two schedules: one referencing both devices, one referencing only iphone.
+	err = s.UpdateUserConfig("ari", func(c *config.UserConfig) error {
+		c.Schedules = map[string]config.ScheduleDef{
+			"work": {
+				Devices: config.DeviceTargets{Names: []string{"macbook", "iphone"}},
+				Lists:   []string{"ads"},
+				When:    map[string]string{"mon": "09:00-17:00"},
+			},
+			"detox": {
+				Devices: config.DeviceTargets{Names: []string{"iphone"}},
+				Lists:   []string{"social"},
+				When:    map[string]string{"sat": "24h"},
+			},
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("UpdateUserConfig: %v", err)
+	}
+
+	// Invalid mutation must fail without altering disk or memory.
+	beforeDisk, _ := os.ReadFile(paths.UserConfigPath("ari"))
+	err = s.UpdateUserConfig("ari", func(c *config.UserConfig) error {
+		c.Baseline = &[]string{"does-not-exist"}
+		return nil
+	})
+	if err == nil {
+		t.Fatal("expected validation failure for unknown baseline list")
+	}
+	afterDisk, _ := os.ReadFile(paths.UserConfigPath("ari"))
+	if string(beforeDisk) != string(afterDisk) {
+		t.Fatal("failed UpdateUserConfig modified file on disk")
+	}
+
+	// Remove iphone: work keeps [macbook], detox is cleaned up, auth.yml drops iphone hash.
+	if err := s.RemoveDevice("ari", "iphone"); err != nil {
+		t.Fatalf("RemoveDevice: %v", err)
+	}
+	cfg, auth, _ := s.GetUser("ari")
+	if _, ok := auth.Devices["iphone"]; ok {
+		t.Fatal("iphone hash still present in auth.yml")
+	}
+	if _, ok := cfg.Schedules["detox"]; ok {
+		t.Fatal("empty schedule detox should have been removed")
+	}
+	if !slices.Equal(cfg.Schedules["work"].Devices.Names, []string{"macbook"}) {
+		t.Fatalf("work devices = %v, want [macbook]", cfg.Schedules["work"].Devices.Names)
+	}
+
+	// Last passkey cannot be removed until a second passkey is added.
+	if err := s.RemovePasskey("ari", "pk-1"); !errors.Is(err, ErrLastPasskey) {
+		t.Fatalf("RemovePasskey(last) = %v, want ErrLastPasskey", err)
+	}
+	if err := s.UpdatePasskeys("ari", func(wa *config.WebAuthnAuth) error {
+		wa.Passkeys = append(wa.Passkeys, samplePasskey("pk-2", "iPhone"))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemovePasskey("ari", "pk-1"); err != nil {
+		t.Fatalf("RemovePasskey(with 2 keys): %v", err)
+	}
+
+	// Temporary download token is reusable within TTL.
+	dl, err := s.CreateDownloadToken("ari", "macbook", time.Minute)
+	if err != nil {
+		t.Fatalf("CreateDownloadToken: %v", err)
+	}
+	for range 3 {
+		got, ok := s.LookupDownloadToken(dl.Token)
+		if !ok || got.Username != "ari" || got.DeviceName != "macbook" {
+			t.Fatalf("LookupDownloadToken failed: %+v ok=%v", got, ok)
+		}
+	}
+}
+
+func TestConcurrentReadsWritesAndDeletesRace(t *testing.T) {
+	paths := testPaths(t)
+	var changes atomic.Int32
+	s, err := Open(paths, Options{
+		AutoSeedConfig: true,
+		OnChange:       func() { changes.Add(1) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed 4 users.
+	for i := range 4 {
+		u := fmt.Sprintf("user%d", i)
+		inv, err := s.CreateInvite(InviteNew, u, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := s.CompleteInviteRegistration(inv.Hash, "", "", samplePasskey("pk-"+u, "Key")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var wg sync.WaitGroup
+	// Concurrent readers, config writers, token rotators, and one deleter.
+	for i := range 4 {
+		u := fmt.Sprintf("user%d", i)
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			for range 15 {
+				_ = s.SnapshotUsers()
+				_ = s.GlobalConfig()
+				_, _ = s.AuthenticateMCPToken("blk_invalid")
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for j := range 5 {
+				_ = s.UpdateUserConfig(u, func(c *config.UserConfig) error {
+					c.Settings.Timezone = "UTC"
+					if j%2 == 0 {
+						c.Settings.Timezone = "Europe/Berlin"
+					}
+					return nil
+				})
+				_, _ = s.RegenerateMCPToken(u)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for j := range 3 {
+				_, _ = s.AddDevice(u, fmt.Sprintf("dev-%d", j), config.OSLinux)
+			}
+			_ = s.ReloadConfig()
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		time.Sleep(5 * time.Millisecond)
+		_ = s.DeleteUser("user3")
+	}()
+	wg.Wait()
+
+	if s.UserExists("user3") {
+		t.Fatal("user3 should remain deleted after concurrent mutations")
+	}
+	if _, err := os.Stat(paths.UserConfigPath("user3")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("user3.yml should not have been resurrected on disk, err=%v", err)
+	}
+}
+
+func TestWatcherAtomicRenameReloadAndSelfWriteDedup(t *testing.T) {
+	paths := testPaths(t)
+
+	// Prepare a local list directory referenced from config.yml.
+	listsDir := filepath.Join(paths.DataDir, "lists")
+	if err := os.MkdirAll(listsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	localListPath := filepath.Join(listsDir, "custom.hosts")
+	if err := os.WriteFile(localListPath, []byte("0.0.0.0 a.example.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	initialCfg := "settings:\n  upstream: 9.9.9.9:53\nlists:\n  custom: ./lists/custom.hosts\nbaseline: [custom]\n"
+	if err := WriteFileAtomic(paths.ConfigPath, []byte(initialCfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var onChangeCount atomic.Int32
+	s, err := Open(paths, Options{
+		OnChange: func() { onChangeCount.Add(1) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Register user ari.
+	inv, _ := s.CreateInvite(InviteNew, "ari", time.Hour)
+	if _, _, err := s.CompleteInviteRegistration(inv.Hash, "", "", samplePasskey("pk1", "Mac")); err != nil {
+		t.Fatal(err)
+	}
+
+	w, err := NewWatcher(s, 40*time.Millisecond)
+	if err != nil {
+		t.Fatalf("NewWatcher: %v", err)
+	}
+	errCh := make(chan error, 8)
+	w.onReloadErr = func(_ string, err error) { errCh <- err }
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	w.Start(ctx)
+	defer func() { _ = w.Close() }()
+
+	// Wait briefly for OS watch registration to settle.
+	time.Sleep(50 * time.Millisecond)
+
+	// 1. Atomic rename edit of config.yml triggers debounced reload.
+	updatedCfg := "settings:\n  upstream: 1.1.1.1:53\nlists:\n  custom: ./lists/custom.hosts\nbaseline: [custom]\n"
+	if err := WriteFileAtomic(paths.ConfigPath, []byte(updatedCfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		return s.GlobalConfig().Settings.EffectiveUpstream() == "1.1.1.1:53"
+	}, "config.yml atomic rename did not reload upstream")
+
+	// 2. Invalid config.yml edit reports error and preserves previous valid config (1.1.1.1:53).
+	if err := WriteFileAtomic(paths.ConfigPath, []byte("bogus_unknown_key: true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-errCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected reload error callback on invalid config.yml")
+	}
+	if s.GlobalConfig().Settings.EffectiveUpstream() != "1.1.1.1:53" {
+		t.Fatalf("invalid config overwrote valid upstream: %s", s.GlobalConfig().Settings.EffectiveUpstream())
+	}
+
+	// 3. Local list file edit triggers OnChange without changing config.yml.
+	beforeListChange := onChangeCount.Load()
+	if err := WriteFileAtomic(localListPath, []byte("0.0.0.0 b.example.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		return onChangeCount.Load() > beforeListChange
+	}, "local list file change did not trigger OnChange")
+
+	// 4. External edit to users/ari.yml reloads and generates a hash for a newly added device.
+	extUserYAML := "settings:\n  timezone: America/New_York\n  logging: true\ndevices:\n  laptop: linux\n"
+	if err := WriteFileAtomic(paths.UserConfigPath("ari"), []byte(extUserYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		cfg, auth, err := s.GetUser("ari")
+		return err == nil && cfg.Settings.EffectiveTimezone() == "America/New_York" && auth.Devices["laptop"] != ""
+	}, "external edit to users/ari.yml did not reload")
+
+	// 5. Server self-write via UpdateUserConfig triggers exactly 1 OnChange (no fsnotify loop!).
+	beforeSelf := onChangeCount.Load()
+	if err := s.UpdateUserConfig("ari", func(c *config.UserConfig) error {
+		c.Settings.Timezone = "Europe/Berlin"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if got := onChangeCount.Load() - beforeSelf; got != 1 {
+		t.Fatalf("self-write triggered %d OnChange calls, want exactly 1 (no reload loop)", got)
+	}
+}
+
+func waitUntil(t *testing.T, timeout time.Duration, cond func() bool, msg string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal(msg)
+}
+
+func TestRecoveryInviteBoundToAccountGeneration(t *testing.T) {
+	paths := testPaths(t)
+	s, err := Open(paths, Options{AutoSeedConfig: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Register original ari and issue a recovery invite.
+	inv1, err := s.CreateInvite(InviteNew, "ari", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.CompleteInviteRegistration(inv1.Hash, "", "", samplePasskey("pk-old", "Old")); err != nil {
+		t.Fatal(err)
+	}
+	recInv, err := s.ResetUserAuth("ari", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Delete original ari: open recovery invite must be invalidated immediately.
+	if err := s.DeleteUser("ari"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.PeekInvite(recInv.Hash); ok {
+		t.Fatal("DeleteUser should invalidate open recovery invites for the deleted user")
+	}
+
+	// Register a brand-new successor account under the same username "ari".
+	inv2, err := s.CreateInvite(InviteNew, "ari", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, successorTok, err := s.CompleteInviteRegistration(inv2.Hash, "", "", samplePasskey("pk-new", "Successor"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Even if a stale recovery invite referencing the old generation remained in RAM,
+	// redemption must be rejected without modifying the successor account's credentials.
+	s.invitesMu.Lock()
+	s.invites[recInv.Hash] = recInv
+	s.invitesMu.Unlock()
+
+	if _, _, err := s.CompleteInviteRegistration(recInv.Hash, "", "", samplePasskey("pk-attacker", "Attacker")); !errors.Is(err, ErrInviteInvalid) {
+		t.Fatalf("stale recovery invite error = %v, want ErrInviteInvalid", err)
+	}
+	if u, ok := s.AuthenticateMCPToken(successorTok); !ok || u != "ari" {
+		t.Fatalf("successor MCP token was affected: (%q, %v)", u, ok)
+	}
+	_, auth, err := s.GetUser("ari")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(auth.WebAuthn.Passkeys) != 1 || auth.WebAuthn.Passkeys[0].ID != "pk-new" {
+		t.Fatalf("successor passkeys were modified: %+v", auth.WebAuthn.Passkeys)
+	}
+}
+
+func TestReloadConfigRejectsMissingFileAndInvalidatedUsers(t *testing.T) {
+	paths := testPaths(t)
+	initialCfg := `settings:
+  upstream: 1.1.1.1:53
+lists:
+  used:
+    block: [a.example.com]
+  unused:
+    block: [b.example.com]
+baseline: [used]
+`
+	if err := WriteFileAtomic(paths.ConfigPath, []byte(initialCfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := Open(paths, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, _ := s.CreateInvite(InviteNew, "ari", time.Hour)
+	if _, _, err := s.CompleteInviteRegistration(inv.Hash, "", "", samplePasskey("pk1", "Mac")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateUserConfig("ari", func(c *config.UserConfig) error {
+		b := []string{"used"}
+		c.Baseline = &b
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Removing the list "used" referenced by ari must fail ReloadConfig and keep previous config.
+	badCfg := `settings:
+  upstream: 8.8.8.8:53
+lists:
+  unused:
+    block: [b.example.com]
+baseline: []
+`
+	if err := WriteFileAtomic(paths.ConfigPath, []byte(badCfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReloadConfig(); err == nil {
+		t.Fatal("expected ReloadConfig to reject removing a list still referenced by ari")
+	}
+	if got := s.GlobalConfig().Settings.EffectiveUpstream(); got != "1.1.1.1:53" {
+		t.Fatalf("active upstream changed after rejected reload: %q", got)
+	}
+
+	// 2. Removing only "unused" succeeds cleanly.
+	goodCfg := `settings:
+  upstream: 8.8.8.8:53
+lists:
+  used:
+    block: [a.example.com]
+baseline: [used]
+`
+	if err := WriteFileAtomic(paths.ConfigPath, []byte(goodCfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReloadConfig(); err != nil {
+		t.Fatalf("ReloadConfig removing unused list failed: %v", err)
+	}
+	if got := s.GlobalConfig().Settings.EffectiveUpstream(); got != "8.8.8.8:53" {
+		t.Fatalf("upstream = %q, want 8.8.8.8:53", got)
+	}
+
+	// 3. Missing config.yml during ReloadConfig returns an error and preserves active config + LastReload.
+	lastBefore := s.LastReload()
+	if err := os.Remove(paths.ConfigPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReloadConfig(); err == nil {
+		t.Fatal("expected ReloadConfig on missing config.yml to fail instead of falling back to defaults")
+	}
+	if got := s.GlobalConfig().Settings.EffectiveUpstream(); got != "8.8.8.8:53" {
+		t.Fatalf("missing config.yml overwrote active upstream with %q", got)
+	}
+	if !s.LastReload().Equal(lastBefore) {
+		t.Fatal("LastReload should not advance when ReloadConfig fails")
+	}
+}
+
+func TestUpdateUserConfigRejectsDeviceMutationAndResetAllCreateInvite(t *testing.T) {
+	paths := testPaths(t)
+	s, err := Open(paths, Options{AutoSeedConfig: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, _ := s.CreateInvite(InviteNew, "ari", time.Hour)
+	if _, _, err := s.CompleteInviteRegistration(inv.Hash, "", "", samplePasskey("pk1", "Mac")); err != nil {
+		t.Fatal(err)
+	}
+
+	// UpdateUserConfig must refuse direct Devices changes.
+	if err := s.UpdateUserConfig("ari", func(c *config.UserConfig) error {
+		c.Devices = map[string]config.OS{"sneaky": config.OSLinux}
+		return nil
+	}); err == nil {
+		t.Fatal("expected UpdateUserConfig to reject direct device mutation")
+	}
+
+	// CreateInvite must refuse InviteResetAll directly (ResetUserAll issues InviteNew).
+	if _, err := s.CreateInvite(InviteResetAll, "ari", time.Hour); err == nil {
+		t.Fatal("expected CreateInvite(InviteResetAll) to be rejected")
+	}
+}
+
+func TestWatcherDeferredLocalListDirAndRecreatedDir(t *testing.T) {
+	paths := testPaths(t)
+
+	// Reference ./lists/custom.hosts BEFORE ./lists exists on disk.
+	cfgText := "settings:\n  upstream: 9.9.9.9:53\nlists:\n  custom: ./lists/custom.hosts\nbaseline: [custom]\n"
+	if err := WriteFileAtomic(paths.ConfigPath, []byte(cfgText), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var onChangeCount atomic.Int32
+	s, err := Open(paths, Options{
+		OnChange: func() { onChangeCount.Add(1) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w, err := NewWatcher(s, 40*time.Millisecond)
+	if err != nil {
+		t.Fatalf("NewWatcher with missing lists dir: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	w.Start(ctx)
+	defer func() { _ = w.Close() }()
+
+	time.Sleep(50 * time.Millisecond)
+
+	// 1. Creating ./lists and custom.hosts after startup must register the watch and notify.
+	listsDir := filepath.Join(paths.DataDir, "lists")
+	localListPath := filepath.Join(listsDir, "custom.hosts")
+	beforeCreate := onChangeCount.Load()
+	if err := os.MkdirAll(listsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFileAtomic(localListPath, []byte("0.0.0.0 first.example.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		return onChangeCount.Load() > beforeCreate
+	}, "creating deferred local-list directory and file did not trigger OnChange")
+
+	// 2. Invalid config edit + valid local list edit in the same debounce batch must still notify.
+	beforeBatch := onChangeCount.Load()
+	if err := WriteFileAtomic(paths.ConfigPath, []byte("unknown_bad_key: true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFileAtomic(localListPath, []byte("0.0.0.0 second.example.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		return onChangeCount.Load() > beforeBatch
+	}, "rejected config.yml edit suppressed valid local-list update in same batch")
+
+	// 3. Removing and recreating ./lists invalidates the stale watch and observes new edits.
+	if err := os.RemoveAll(listsDir); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(150 * time.Millisecond)
+
+	beforeRecreate := onChangeCount.Load()
+	if err := os.MkdirAll(listsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFileAtomic(localListPath, []byte("0.0.0.0 third.example.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		return onChangeCount.Load() > beforeRecreate
+	}, "edits in recreated local-list directory were not observed")
+}
