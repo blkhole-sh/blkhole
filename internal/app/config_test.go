@@ -107,3 +107,48 @@ func TestRevisionFromModuleVersion(t *testing.T) {
 		})
 	}
 }
+
+func TestConfigBaseURLAndMode(t *testing.T) {
+	tests := []struct {
+		name     string
+		cfg      Config
+		wantURL  string
+		wantMode string
+	}{
+		{
+			name:     "standalone production domain",
+			cfg:      Config{Domain: "blkhole.sh"},
+			wantURL:  "https://blkhole.sh",
+			wantMode: "standalone",
+		},
+		{
+			name:     "plain http explicit port",
+			cfg:      Config{Domain: "localhost", Port: "8080"},
+			wantURL:  "http://localhost:8080",
+			wantMode: "http",
+		},
+		{
+			name:     "localhost domain without tls matches plain http port 80",
+			cfg:      Config{Domain: "localhost"},
+			wantURL:  "http://localhost",
+			wantMode: "http",
+		},
+		{
+			name:     "localhost domain case and trailing dot normalized",
+			cfg:      Config{Domain: "LOCALHOST."},
+			wantURL:  "http://localhost",
+			wantMode: "http",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.cfg.BaseURL(); got != tt.wantURL {
+				t.Errorf("BaseURL() = %q; want %q", got, tt.wantURL)
+			}
+			if got := tt.cfg.Mode(); got != tt.wantMode {
+				t.Errorf("Mode() = %q; want %q", got, tt.wantMode)
+			}
+		})
+	}
+}

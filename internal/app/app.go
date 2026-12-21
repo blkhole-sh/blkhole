@@ -112,20 +112,27 @@ func (a *App) router() *chi.Mux {
 	return r
 }
 
-// RunServe initializes the YAML store, process lock, admin Unix socket,
+// RunServe initializes the process lock, YAML store, admin Unix socket,
 // lock-free DNS engine, and serves HTTP/HTTPS, DoH, DoT, and DoQ until signaled.
 func RunServe(flags ServeFlags, webSubFS fs.FS, devMode string) error {
-	cfg, st, err := initRuntimeConfig(flags)
+	// Resolve paths and acquire blkhole.lock BEFORE loading the store so an
+	// offline CLI mutation (e.g. `user remove`) cannot race between store load
+	// and lock acquisition and leave stale in-memory state.
+	paths, err := store.ResolvePaths(flags.DataDir, flags.ConfigPath, flags.SocketPath, nil)
 	if err != nil {
 		return err
 	}
 
-	// Acquire exclusive process lock so two serve processes cannot run against the same data dir.
-	procLock, err := store.AcquireProcessLock(cfg.Paths.LockPath)
+	procLock, err := store.AcquireProcessLock(paths.LockPath)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = procLock.Release() }()
+
+	cfg, st, err := initRuntimeConfig(paths, flags)
+	if err != nil {
+		return err
+	}
 
 	log.Println("initializing blkhole ...")
 

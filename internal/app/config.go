@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"runtime/debug"
 	"strconv"
+	"strings"
 
 	"github.com/blkhole-sh/blkhole/internal/config"
 	"github.com/blkhole-sh/blkhole/internal/services"
@@ -38,30 +39,35 @@ type ServeFlags struct {
 	BlockIPv6  string
 }
 
+// isLocalhostDomain reports whether domain targets localhost (case-insensitive,
+// ignoring a trailing DNS root dot) matching servers.InitTLS behavior.
+func isLocalhostDomain(domain string) bool {
+	return strings.EqualFold(strings.TrimSuffix(strings.TrimSpace(domain), "."), "localhost")
+}
+
 // BaseURL returns the external scheme + host URL for this server instance.
 func (c *Config) BaseURL() string {
 	if c.Port != "" {
 		return "http://localhost:" + c.Port
+	}
+	if isLocalhostDomain(c.Domain) {
+		return "http://localhost"
 	}
 	return "https://" + c.Domain
 }
 
 // Mode reports whether the instance runs in "standalone" (HTTPS/DoT/DoQ) or "http" mode.
 func (c *Config) Mode() string {
-	if c.Port != "" {
+	if c.Port != "" || isLocalhostDomain(c.Domain) {
 		return "http"
 	}
 	return "standalone"
 }
 
-// initRuntimeConfig resolves paths, opens the YAML store, applies CLI flag
-// overrides on top of config.yml + BLKHOLE_* env vars, and prepares runtime fields.
-func initRuntimeConfig(f ServeFlags) (*Config, *store.Store, error) {
-	paths, err := store.ResolvePaths(f.DataDir, f.ConfigPath, f.SocketPath, nil)
-	if err != nil {
-		return nil, nil, err
-	}
-
+// initRuntimeConfig opens the YAML store at paths, applies CLI flag overrides
+// on top of config.yml + BLKHOLE_* env vars, and prepares runtime fields.
+// Callers must hold blkhole.lock before calling initRuntimeConfig.
+func initRuntimeConfig(paths store.Paths, f ServeFlags) (*Config, *store.Store, error) {
 	// Open store (seeds default config.yml on first startup and applies BLKHOLE_* env vars).
 	st, err := store.Open(paths, store.Options{AutoSeedConfig: true})
 	if err != nil {

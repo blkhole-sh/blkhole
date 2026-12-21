@@ -82,10 +82,11 @@ type Server struct {
 	store     *store.Store
 	startedAt time.Time
 
-	mu       sync.Mutex
-	listener net.Listener
-	httpSrv  *http.Server
-	done     chan struct{}
+	mu         sync.Mutex
+	listener   net.Listener
+	httpSrv    *http.Server
+	socketInfo os.FileInfo
+	done       chan struct{}
 }
 
 // NewServer constructs an admin IPC server backed by st.
@@ -98,27 +99,31 @@ func NewServer(cfg ServerConfig, st *store.Store) *Server {
 }
 
 // Start binds the Unix socket with 0600 permissions and serves admin requests in the background.
-// Callers must already hold blkhole.lock before calling Start so removing any stale socket is safe.
+// It refuses startup if another live instance is already listening at SocketPath or if a non-socket
+// file occupies the path, removing only verified stale sockets before binding.
 func (s *Server) Start() error {
-	if err := os.MkdirAll(filepath.Dir(s.cfg.SocketPath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(s.cfg.SocketPath), 0o700); err != nil {
 		return fmt.Errorf("create socket directory: %w", err)
 	}
 
-	// Remove any leftover socket file from a previous crashed run.
-	if err := os.Remove(s.cfg.SocketPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove stale socket %q: %w", s.cfg.SocketPath, err)
+	// Verify any existing path at SocketPath before removing it so we never
+	// unlink a regular file or hijack a live socket from another instance.
+	if err := removeStaleSocket(s.cfg.SocketPath); err != nil {
+		return err
 	}
 
-	ln, err := net.Listen("unix", s.cfg.SocketPath)
+	// Create the socket with owner-only permissions from bind(2) onward.
+	ln, err := listenUnixOwnerOnly(s.cfg.SocketPath)
 	if err != nil {
-		return fmt.Errorf("listen unix %q: %w", s.cfg.SocketPath, err)
+		return err
 	}
 
-	// Restrict socket access strictly to the owner user.
-	if err := os.Chmod(s.cfg.SocketPath, 0o600); err != nil {
+	// Record the created socket's file identity so Close only unlinks our own socket.
+	sockInfo, statErr := os.Lstat(s.cfg.SocketPath)
+	if statErr != nil {
 		_ = ln.Close()
 		_ = os.Remove(s.cfg.SocketPath)
-		return fmt.Errorf("chmod socket %q: %w", s.cfg.SocketPath, err)
+		return fmt.Errorf("stat socket %q: %w", s.cfg.SocketPath, statErr)
 	}
 
 	srv := &http.Server{
@@ -133,6 +138,7 @@ func (s *Server) Start() error {
 	s.mu.Lock()
 	s.listener = ln
 	s.httpSrv = srv
+	s.socketInfo = sockInfo
 	s.done = done
 	s.mu.Unlock()
 
@@ -147,13 +153,50 @@ func (s *Server) Start() error {
 	return nil
 }
 
-// Close gracefully shuts down the IPC HTTP server and removes the socket file.
+// removeStaleSocket inspects an existing path at socketPath and removes it only
+// when it is a Unix domain socket whose listener is confirmed unreachable (ECONNREFUSED/ENOENT).
+func removeStaleSocket(socketPath string) error {
+	fi, err := os.Lstat(socketPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("stat socket %q: %w", socketPath, err)
+	}
+
+	// Never remove regular files, symlinks, or directories at the configured socket path.
+	if fi.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("socket path %q exists and is not a Unix socket", socketPath)
+	}
+
+	// Probe whether an active server is accepting connections on this socket.
+	conn, dialErr := net.DialTimeout("unix", socketPath, 500*time.Millisecond)
+	if dialErr == nil {
+		_ = conn.Close()
+		return fmt.Errorf("admin socket %q is already in use by a running blkhole instance", socketPath)
+	}
+
+	// Only unlink sockets proven stale (no listening peer); refuse on permission or timeout errors.
+	if !errors.Is(dialErr, syscall.ECONNREFUSED) && !errors.Is(dialErr, syscall.ENOENT) {
+		return fmt.Errorf("cannot verify existing socket %q is stale: %w", socketPath, dialErr)
+	}
+
+	if err := os.Remove(socketPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove stale socket %q: %w", socketPath, err)
+	}
+	return nil
+}
+
+// Close gracefully shuts down the IPC HTTP server and removes the socket file
+// if it still refers to the socket created by this Server instance.
 func (s *Server) Close(ctx context.Context) error {
 	s.mu.Lock()
 	srv := s.httpSrv
+	sockInfo := s.socketInfo
 	done := s.done
 	s.httpSrv = nil
 	s.listener = nil
+	s.socketInfo = nil
 	s.done = nil
 	s.mu.Unlock()
 
@@ -165,9 +208,15 @@ func (s *Server) Close(ctx context.Context) error {
 		<-done
 	}
 
-	removeErr := os.Remove(s.cfg.SocketPath)
-	if errors.Is(removeErr, os.ErrNotExist) {
-		removeErr = nil
+	var removeErr error
+	if sockInfo != nil {
+		cur, err := os.Lstat(s.cfg.SocketPath)
+		if err == nil && os.SameFile(sockInfo, cur) {
+			removeErr = os.Remove(s.cfg.SocketPath)
+			if errors.Is(removeErr, os.ErrNotExist) {
+				removeErr = nil
+			}
+		}
 	}
 	return errors.Join(shutdownErr, removeErr)
 }

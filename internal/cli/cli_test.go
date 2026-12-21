@@ -56,6 +56,17 @@ func TestCLIServeFlagDispatchAndHelp(t *testing.T) {
 	if err != nil || !strings.Contains(out, "blkhole") || !strings.Contains(out, "user (alias: u)") {
 		t.Fatalf("root help failed: out=%q err=%v", out, err)
 	}
+
+	// Trailing --help after another flag must exit cleanly (nil error), not return flag.ErrHelp.
+	for _, helpArgs := range [][]string{
+		{"serve", "-p", "8080", "--help"},
+		{"u", "new", "--qr", "--help"},
+		{"u", "reset", "ari", "--auth", "--help"},
+	} {
+		if _, _, err := runCLI(t, func(app.ServeFlags) error { return nil }, helpArgs...); err != nil {
+			t.Fatalf("trailing help %v returned error: %v", helpArgs, err)
+		}
+	}
 }
 
 func TestCLIConfigValidateOffline(t *testing.T) {
@@ -123,8 +134,44 @@ func TestCLILiveIPCCommandsAndQR(t *testing.T) {
 	if err != nil {
 		t.Fatalf("u new ari --qr: %v", err)
 	}
-	if !strings.Contains(out, "https://blkhole.sh/i/") || !strings.ContainsAny(out, "█▀▄") {
-		t.Fatalf("expected URL and half-block QR code in output:\n%s", out)
+
+	// Extract invite URL and assert the rendered QR grid matches RenderTerminalQR exactly.
+	var inviteURL string
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "Link:") {
+			inviteURL = strings.TrimSpace(strings.TrimPrefix(line, "Link:"))
+			break
+		}
+	}
+	if !strings.HasPrefix(inviteURL, "https://blkhole.sh/i/") {
+		t.Fatalf("expected invite URL in output:\n%s", out)
+	}
+	wantQR, err := RenderTerminalQR(inviteURL)
+	if err != nil {
+		t.Fatalf("RenderTerminalQR: %v", err)
+	}
+	qrLines := strings.Split(strings.TrimSuffix(wantQR, "\n"), "\n")
+	if len(qrLines) < 10 {
+		t.Fatalf("expected multi-row QR grid, got %d rows", len(qrLines))
+	}
+	rowWidth := len([]rune(qrLines[0]))
+	for i, row := range qrLines {
+		if len([]rune(row)) != rowWidth {
+			t.Fatalf("QR row %d width = %d, want uniform %d", i, len([]rune(row)), rowWidth)
+		}
+	}
+	if !strings.Contains(out, wantQR) {
+		t.Fatalf("expected exact rendered QR grid in CLI output:\n%s", out)
+	}
+
+	// Sub-second positive --ttl values must be rejected rather than truncated to 0 (default 24h).
+	if _, _, err := runCLI(t, nil, "--data-dir", dir, "--socket", sock, "u", "new", "bob", "--ttl", "500ms"); err == nil || !strings.Contains(err.Error(), "at least 1s") {
+		t.Fatalf("u new --ttl 500ms = %v, want sub-second error", err)
+	}
+
+	// `--` terminator must keep dash-prefixed tokens strictly positional.
+	if _, _, err := runCLI(t, nil, "--data-dir", dir, "--socket", sock, "u", "new", "--", "--ttl", "1h"); err == nil || !strings.Contains(err.Error(), "at most one username") {
+		t.Fatalf("u new -- --ttl 1h = %v, want too-many-args error", err)
 	}
 
 	// Extract invite hash and finish registration in store so we can test list, reset, reload, remove.
@@ -138,6 +185,21 @@ func TestCLILiveIPCCommandsAndQR(t *testing.T) {
 	origHash, err := st.AddDevice("ari", "macbook", config.OSMacOS)
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	// `u reset -- --all ari` must treat `--all` as a positional arg and NOT delete ari.
+	if _, _, err := runCLI(t, nil, "--data-dir", dir, "--socket", sock, "u", "reset", "--", "--all", "ari"); err == nil || !strings.Contains(err.Error(), "expected exactly one username") {
+		t.Fatalf("u reset -- --all ari = %v, want single-username error", err)
+	}
+	if !st.UserExists("ari") {
+		t.Fatal("ari must not be deleted when --all follows --")
+	}
+
+	// Sub-second --ttl must also be rejected for both reset modes.
+	for _, flagMode := range []string{"--auth", "--all"} {
+		if _, _, err := runCLI(t, nil, "--data-dir", dir, "--socket", sock, "u", "reset", "ari", flagMode, "--ttl", "500ms"); err == nil || !strings.Contains(err.Error(), "at least 1s") {
+			t.Fatalf("u reset %s --ttl 500ms = %v, want sub-second error", flagMode, err)
+		}
 	}
 
 	// `blkhole u ls`

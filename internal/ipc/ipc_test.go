@@ -3,9 +3,11 @@ package ipc
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -140,5 +142,110 @@ func TestIPCServerLifecycleAndEndpoints(t *testing.T) {
 	}
 	if _, err := os.Stat(sock); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected socket removed on Close, err=%v", err)
+	}
+}
+
+func TestIPCServerSocketSafetyAndOwnership(t *testing.T) {
+	// 1. Live socket from another instance (different data dir, same socket path) must NOT be unlinked.
+	sock := shortTempSocket(t)
+	paths1, err := store.ResolvePaths(t.TempDir(), "", sock, func(string) (string, bool) { return "", false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	st1, err := store.Open(paths1, store.Options{AutoSeedConfig: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv1 := NewServer(ServerConfig{
+		SocketPath: sock,
+		BaseURL:    "https://first.example",
+		Mode:       "standalone",
+		Domain:     "first.example",
+	}, st1)
+	if err := srv1.Start(); err != nil {
+		t.Fatalf("srv1.Start: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv1.Close(ctx)
+	})
+
+	paths2, err := store.ResolvePaths(t.TempDir(), "", sock, func(string) (string, bool) { return "", false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	st2, err := store.Open(paths2, store.Options{AutoSeedConfig: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv2 := NewServer(ServerConfig{
+		SocketPath: sock,
+		BaseURL:    "https://second.example",
+		Mode:       "standalone",
+		Domain:     "second.example",
+	}, st2)
+	if err := srv2.Start(); err == nil || !strings.Contains(err.Error(), "already in use") {
+		t.Fatalf("srv2.Start on live socket = %v, want already-in-use error", err)
+	}
+
+	// Verify srv1 is still intact and serving requests on the original socket.
+	status, err := NewClient(sock).Status(t.Context())
+	if err != nil || status.Domain != "first.example" {
+		t.Fatalf("srv1 status after blocked srv2 start: %+v err=%v", status, err)
+	}
+
+	// 2. Non-socket regular file at SocketPath must be refused and never unlinked.
+	regularPath := filepath.Join(t.TempDir(), "not-a-socket.yml")
+	if err := os.WriteFile(regularPath, []byte("keep-me\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srvRegular := NewServer(ServerConfig{SocketPath: regularPath}, st1)
+	if err := srvRegular.Start(); err == nil || !strings.Contains(err.Error(), "not a Unix socket") {
+		t.Fatalf("Start on regular file = %v, want not-a-socket error", err)
+	}
+	if data, err := os.ReadFile(regularPath); err != nil || string(data) != "keep-me\n" {
+		t.Fatalf("regular file was modified or removed: data=%q err=%v", data, err)
+	}
+
+	// 3. Stale socket (leftover socket inode with no listener) IS safely cleaned up and replaced.
+	staleSock := shortTempSocket(t)
+	rawLn, err := net.Listen("unix", staleSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Prevent net.UnixListener.Close from unlinking the socket so it mimics a crashed process.
+	rawLn.(*net.UnixListener).SetUnlinkOnClose(false)
+	_ = rawLn.Close()
+
+	// Also verify permissive process umask (0002) still produces a 0600 socket and restores umask.
+	prevMask := syscall.Umask(0o002)
+	t.Cleanup(func() { syscall.Umask(prevMask) })
+
+	srvStale := NewServer(ServerConfig{
+		SocketPath: staleSock,
+		BaseURL:    "https://recovered.example",
+		Mode:       "standalone",
+		Domain:     "recovered.example",
+	}, st1)
+	if err := srvStale.Start(); err != nil {
+		t.Fatalf("Start over stale socket: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srvStale.Close(ctx)
+	})
+
+	info, err := os.Stat(staleSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("stale-replaced socket perms = %o, want 0600", info.Mode().Perm())
+	}
+	// Confirm umask was restored to 0002 rather than left at 0077.
+	if got := syscall.Umask(prevMask); got != 0o002 {
+		t.Fatalf("umask after Start = %04o, want 0002", got)
 	}
 }

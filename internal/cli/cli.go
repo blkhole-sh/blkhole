@@ -110,6 +110,9 @@ func (r *Runner) runServe(g globalFlags, args []string) error {
 	fs.StringVar(&f.BlockIPv6, "block-ipv6", "", "IPv6 returned for blocked AAAA queries")
 
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
 		return err
 	}
 	if fs.NArg() > 0 {
@@ -287,6 +290,9 @@ func (r *Runner) runUserNew(ctx context.Context, g globalFlags, args []string) e
 	fs.StringVar(&ttlStr, "ttl", "", "Invite lifetime (e.g. 24h)")
 	fs.BoolVar(&showQR, "qr", false, "Render invite URL as a terminal QR code")
 	if err := fs.Parse(reordered); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
 		return err
 	}
 	if fs.NArg() > 1 {
@@ -297,13 +303,9 @@ func (r *Runner) runUserNew(ctx context.Context, g globalFlags, args []string) e
 	if fs.NArg() == 1 {
 		username = fs.Arg(0)
 	}
-	var ttlSec int64
-	if ttlStr != "" {
-		d, err := time.ParseDuration(ttlStr)
-		if err != nil || d <= 0 {
-			return fmt.Errorf("invalid --ttl %q", ttlStr)
-		}
-		ttlSec = int64(d.Seconds())
+	ttlSec, err := parseInviteTTLSeconds(ttlStr)
+	if err != nil {
+		return err
 	}
 
 	paths, err := store.ResolvePaths(g.dataDir, g.configPath, g.socketPath, r.LookupEnv)
@@ -437,6 +439,9 @@ func (r *Runner) runUserReset(ctx context.Context, g globalFlags, args []string)
 	fs.StringVar(&ttlStr, "ttl", "", "Recovery/invite link lifetime (e.g. 24h)")
 	fs.BoolVar(&showQR, "qr", false, "Render link as a terminal QR code")
 	if err := fs.Parse(reordered); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
 		return err
 	}
 	if fs.NArg() != 1 {
@@ -450,13 +455,9 @@ func (r *Runner) runUserReset(ctx context.Context, g globalFlags, args []string)
 	if resetAll {
 		mode = store.InviteResetAll
 	}
-	var ttlSec int64
-	if ttlStr != "" {
-		d, err := time.ParseDuration(ttlStr)
-		if err != nil || d <= 0 {
-			return fmt.Errorf("invalid --ttl %q", ttlStr)
-		}
-		ttlSec = int64(d.Seconds())
+	ttlSec, err := parseInviteTTLSeconds(ttlStr)
+	if err != nil {
+		return err
 	}
 
 	paths, err := store.ResolvePaths(g.dataDir, g.configPath, g.socketPath, r.LookupEnv)
@@ -554,6 +555,23 @@ func isGlobalFlag(name string) bool {
 	return name == "data-dir" || name == "config" || name == "socket"
 }
 
+// parseInviteTTLSeconds validates an optional --ttl flag and converts it to
+// whole seconds. Positive durations below 1s are rejected rather than truncated
+// to 0 (which the server interprets as "use default invite TTL").
+func parseInviteTTLSeconds(raw string) (int64, error) {
+	if raw == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("invalid --ttl %q", raw)
+	}
+	if d < time.Second {
+		return 0, fmt.Errorf("invalid --ttl %q: must be at least 1s", raw)
+	}
+	return int64(d / time.Second), nil
+}
+
 // reorderFlagsFirst moves flag tokens ahead of positional arguments so Go's stdlib
 // flag.FlagSet accepts idiomatic forms like `blkhole u new ari --qr`.
 func reorderFlagsFirst(args []string, valueFlags map[string]bool) []string {
@@ -561,6 +579,9 @@ func reorderFlagsFirst(args []string, valueFlags map[string]bool) []string {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
+			// Preserve the "--" terminator so downstream flag.FlagSet treats all
+			// following dash-prefixed tokens strictly as positional arguments.
+			positionals = append(positionals, "--")
 			positionals = append(positionals, args[i+1:]...)
 			break
 		}
