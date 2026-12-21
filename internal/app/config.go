@@ -2,109 +2,135 @@ package app
 
 import (
 	"crypto/tls"
-	"encoding/hex"
 	"flag"
 	"fmt"
-	"log"
-	"os"
-	"path/filepath"
 	"regexp"
 	"runtime/debug"
+	"strconv"
 
+	"github.com/blkhole-sh/blkhole/internal/config"
 	"github.com/blkhole-sh/blkhole/internal/services"
+	"github.com/blkhole-sh/blkhole/internal/store"
 )
 
 var pseudoVersionHash = regexp.MustCompile(`^v\d+\.\d+\.\d+.*[-.]\d{8}(?:\d{6})?-([0-9a-fA-F]+)(?:\+incompatible)?$`)
 
-// Config defines the blkhole runtime configuration.
+// Config defines the runtime configuration for a blkhole server instance.
 type Config struct {
+	Paths         store.Paths
 	Domain        string
 	Port          string
-	UpstreamDNS   string
-	Secret        []byte
+	SessionKey    []byte
 	BlockIPs      services.BlockIPs
 	RootCA        services.RootCAService
 	HTTPTLSConfig *tls.Config
 	DNSTLSConfig  *tls.Config
 }
 
-func envOrDefault(key, def string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return def
+// ServeFlags holds CLI flag overrides passed to the server entrypoint.
+type ServeFlags struct {
+	DataDir    string
+	ConfigPath string
+	SocketPath string
+	Domain     string
+	Port       string
+	Upstream   string
+	BlockIPv4  string
+	BlockIPv6  string
 }
 
-func initConfig() (*Config, error) {
-	var cfg Config
-	var secretHex string
-	var blockIPv4 string
-	var blockIPv6 string
-
-	flag.StringVar(&cfg.Port, "p", envOrDefault("BLKHOLE_PORT", ""), "HTTP port (local mode only, mutually exclusive with -d)")
-	flag.StringVar(&cfg.Domain, "d", envOrDefault("BLKHOLE_DOMAIN", "localhost"), "Domain for HTTPS with autocert (production mode, mutually exclusive with -p)")
-	flag.StringVar(&cfg.UpstreamDNS, "u", envOrDefault("BLKHOLE_UPSTREAM_DNS", "9.9.9.9:53"), "Upstream DNS server")
-	flag.StringVar(&secretHex, "s", envOrDefault("BLKHOLE_SECRET", ""), "Instance secret for sessions and authenticator keys (32–64 hex-encoded bytes)")
-	flag.StringVar(&blockIPv4, "block-ipv4", envOrDefault("BLKHOLE_BLOCK_IPV4", ""), "IPv4 address returned for blocked DNS A queries")
-	flag.StringVar(&blockIPv6, "block-ipv6", envOrDefault("BLKHOLE_BLOCK_IPV6", ""), "Optional IPv6 address returned for blocked DNS AAAA queries")
-
+func parseServeFlags() ServeFlags {
+	var f ServeFlags
+	flag.StringVar(&f.DataDir, "data-dir", "", "Data directory (default ~/.config/blkhole or BLKHOLE_DATA_DIR)")
+	flag.StringVar(&f.ConfigPath, "config", "", "Explicit path to config.yml (default <data-dir>/config.yml or BLKHOLE_CONFIG)")
+	flag.StringVar(&f.SocketPath, "socket", "", "Admin Unix socket path (default <data-dir>/admin.sock or BLKHOLE_SOCKET)")
+	flag.StringVar(&f.Port, "p", "", "HTTP port (local mode only, mutually exclusive with -d)")
+	flag.StringVar(&f.Domain, "d", "", "Domain for HTTPS with autocert (production mode, mutually exclusive with -p)")
+	flag.StringVar(&f.Upstream, "u", "", "Upstream DNS server (host:port)")
+	flag.StringVar(&f.BlockIPv4, "block-ipv4", "", "IPv4 address returned for blocked DNS A queries")
+	flag.StringVar(&f.BlockIPv6, "block-ipv6", "", "Optional IPv6 address returned for blocked DNS AAAA queries")
 	flag.Parse()
-
-	// Validate mode flags
-	if cfg.Domain == "" && cfg.Port == "" {
-		return nil, fmt.Errorf("either -p (local mode) or -d (production mode) is required")
-	}
-	if cfg.Port != "" && cfg.Domain != "" && cfg.Domain != "localhost" {
-		return nil, fmt.Errorf("-p (local mode) and -d (production mode) are mutually exclusive")
-	}
-
-	// Validate common required flags
-	var missing []string
-	if cfg.UpstreamDNS == "" {
-		missing = append(missing, "-u / BLKHOLE_UPSTREAM_DNS")
-	}
-	if secretHex == "" {
-		missing = append(missing, "-s / BLKHOLE_SECRET")
-	}
-
-	if len(missing) > 0 {
-		return nil, fmt.Errorf("missing required flags: %v", missing)
-	}
-
-	secret, err := decodeSecret(secretHex)
-	if err != nil {
-		return nil, err
-	}
-	cfg.Secret = secret
-
-	blockIPs, err := services.ParseBlockIPs(blockIPv4, blockIPv6)
-	if err != nil {
-		return nil, err
-	}
-	cfg.BlockIPs = blockIPs
-	return &cfg, nil
+	return f
 }
 
-// configPath resolves a path inside the blkhole config directory. It exits
-// rather than falling back to a relative path, which would silently point at a
-// different database or certificate cache depending on the working directory.
-func configPath(elem ...string) string {
-	configDir, err := os.UserConfigDir()
+// initRuntimeConfig resolves paths, opens the YAML store, applies CLI flag
+// overrides on top of config.yml + BLKHOLE_* env vars, and prepares runtime fields.
+func initRuntimeConfig(f ServeFlags) (*Config, *store.Store, error) {
+	paths, err := store.ResolvePaths(f.DataDir, f.ConfigPath, f.SocketPath, nil)
 	if err != nil {
-		log.Fatalf("failed to locate config directory: %v (set HOME or XDG_CONFIG_HOME)", err)
+		return nil, nil, err
 	}
-	return filepath.Join(append([]string{configDir, "blkhole"}, elem...)...)
-}
 
-func decodeSecret(secretHex string) ([]byte, error) {
-	secret, err := hex.DecodeString(secretHex)
+	// Open store (seeds default config.yml on first startup and applies BLKHOLE_* env vars).
+	st, err := store.Open(paths, store.Options{AutoSeedConfig: true})
 	if err != nil {
-		return nil, fmt.Errorf("-s / BLKHOLE_SECRET must be hex-encoded: %w", err)
+		return nil, nil, err
 	}
-	if len(secret) < 32 || len(secret) > 64 {
-		return nil, fmt.Errorf("-s / BLKHOLE_SECRET must decode to 32–64 bytes (got %d)", len(secret))
+
+	// Apply explicit CLI flag overrides on top of config.yml + env settings.
+	settings := st.GlobalConfig().Settings
+	if f.Domain != "" {
+		settings.Domain = f.Domain
+		if f.Port == "" {
+			settings.Port = 0
+		}
 	}
-	return secret, nil
+	if f.Port != "" {
+		p, err := strconv.Atoi(f.Port)
+		if err != nil {
+			return nil, nil, fmt.Errorf("-p must be a valid port number: %w", err)
+		}
+		settings.Port = p
+		if f.Domain == "" {
+			settings.Domain = ""
+		}
+	}
+	if f.Upstream != "" {
+		settings.Upstream = f.Upstream
+	}
+	if f.BlockIPv4 != "" {
+		settings.BlockIPv4 = f.BlockIPv4
+	}
+	if f.BlockIPv6 != "" {
+		settings.BlockIPv6 = f.BlockIPv6
+	}
+
+	// Validate combined listener mode and settings.
+	checkCfg := &config.GlobalConfig{Settings: settings}
+	if err := config.ValidateGlobalConfig(checkCfg); err != nil {
+		return nil, nil, err
+	}
+	if settings.Domain == "" && settings.Port == 0 {
+		return nil, nil, fmt.Errorf("either domain (-d / BLKHOLE_DOMAIN / settings.domain) or port (-p / BLKHOLE_PORT / settings.port) is required")
+	}
+
+	sessionKey, err := store.LoadOrCreateSessionKey(paths.SessionKeyPath, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	blockIPs, err := services.ParseBlockIPs(settings.BlockIPv4, settings.BlockIPv6)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	portStr := ""
+	if settings.Port > 0 {
+		portStr = strconv.Itoa(settings.Port)
+	}
+	domain := settings.Domain
+	if domain == "" && portStr != "" {
+		domain = "localhost"
+	}
+
+	cfg := &Config{
+		Paths:      paths,
+		Domain:     domain,
+		Port:       portStr,
+		SessionKey: sessionKey,
+		BlockIPs:   blockIPs,
+	}
+	return cfg, st, nil
 }
 
 // buildRevision reports the short VCS revision of the running binary. Empty

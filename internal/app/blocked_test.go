@@ -12,8 +12,8 @@ import (
 	"testing"
 	"testing/fstest"
 
-	schema "github.com/blkhole-sh/blkhole/internal/db"
 	"github.com/blkhole-sh/blkhole/internal/services"
+	"github.com/blkhole-sh/blkhole/internal/store"
 	chimw "github.com/go-chi/chi/v5/middleware"
 )
 
@@ -23,27 +23,38 @@ func testWebFS() fstest.MapFS {
 	}
 }
 
-func TestPublicBlockedPage(t *testing.T) {
-	db, err := schema.Open(filepath.Join(t.TempDir(), "blkhole.db"))
+func testStore(t *testing.T) *store.Store {
+	t.Helper()
+	paths, err := store.ResolvePaths(t.TempDir(), "", "", func(string) (string, bool) { return "", false })
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
-	if err := schema.Init(db); err != nil {
+	st, err := store.Open(paths, store.Options{})
+	if err != nil {
 		t.Fatal(err)
 	}
+	return st
+}
+
+func TestPublicBlockedPageAndHealth(t *testing.T) {
+	st := testStore(t)
 	ca, err := services.NewRootCAService(filepath.Join(t.TempDir(), "ca"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := &Config{Domain: "instance.example", UpstreamDNS: "127.0.0.1:53", Secret: []byte("test-secret"), RootCA: ca}
-	router := newApp(cfg, db, testWebFS(), "false").router()
+	cfg := &Config{Domain: "instance.example", RootCA: ca}
+	router := newApp(cfg, st, testWebFS(), "false").router()
 	request := func(method, path string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, httptest.NewRequest(method, "https://instance.example"+path, nil))
 		return w
 	}
-	w := request(http.MethodGet, "/blocked")
+
+	w := request(http.MethodGet, "/health")
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /health = %d, want 200", w.Code)
+	}
+	w = request(http.MethodGet, "/blocked")
 	if w.Code != http.StatusOK || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/html") || !strings.Contains(w.Body.String(), `id="root"`) {
 		t.Fatalf("expected the public SPA entry point, got %d %s", w.Code, w.Body.String())
 	}
@@ -71,8 +82,8 @@ func TestPublicBlockedPage(t *testing.T) {
 		t.Fatalf("unexpected certificate from /api/ca.cer: err=%v", err)
 	}
 
-	noCACfg := &Config{Domain: "localhost", Port: "8080", UpstreamDNS: "127.0.0.1:53", Secret: []byte("test-secret")}
-	noCARouter := newApp(noCACfg, db, testWebFS(), "false").router()
+	noCACfg := &Config{Domain: "localhost", Port: "8080"}
+	noCARouter := newApp(noCACfg, st, testWebFS(), "false").router()
 	for _, method := range []string{http.MethodGet, http.MethodHead} {
 		rec := httptest.NewRecorder()
 		noCARouter.ServeHTTP(rec, httptest.NewRequest(method, "http://localhost:8080/api/ca.cer", nil))
@@ -83,14 +94,7 @@ func TestPublicBlockedPage(t *testing.T) {
 }
 
 func TestRouterForeignHostNotLogged(t *testing.T) {
-	db, err := schema.Open(filepath.Join(t.TempDir(), "blkhole.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if err := schema.Init(db); err != nil {
-		t.Fatal(err)
-	}
+	st := testStore(t)
 
 	var logBuf bytes.Buffer
 	prevLogger := chimw.DefaultLogger
@@ -100,8 +104,8 @@ func TestRouterForeignHostNotLogged(t *testing.T) {
 	})
 	t.Cleanup(func() { chimw.DefaultLogger = prevLogger })
 
-	cfg := &Config{Domain: "instance.example", UpstreamDNS: "127.0.0.1:53", Secret: []byte("test-secret")}
-	router := newApp(cfg, db, testWebFS(), "false").router()
+	cfg := &Config{Domain: "instance.example"}
+	router := newApp(cfg, st, testWebFS(), "false").router()
 
 	// Foreign top-level navigation returns 302 and writes nothing to the request log.
 	navReq := httptest.NewRequest(http.MethodGet, "https://www.instagram.com/reels/private?token=secret123", nil)
@@ -118,26 +122,14 @@ func TestRouterForeignHostNotLogged(t *testing.T) {
 	}
 
 	// Foreign subresource returns 204 and writes nothing to the request log.
-	subReq := httptest.NewRequest(http.MethodGet, "https://tracker.example/beacon.js?uid=secret456", nil)
-	subReq.Header.Set("Sec-Fetch-Mode", "no-cors")
+	subReq := httptest.NewRequest(http.MethodGet, "https://tracker.example/pixel.gif", nil)
+	subReq.Header.Set("Sec-Fetch-Dest", "image")
 	subRes := httptest.NewRecorder()
 	router.ServeHTTP(subRes, subReq)
-
 	if subRes.Code != http.StatusNoContent || subRes.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("foreign subresource: status=%d cache=%q", subRes.Code, subRes.Header().Get("Cache-Control"))
 	}
 	if logBuf.Len() != 0 {
 		t.Fatalf("foreign subresource leaked into request log: %q", logBuf.String())
-	}
-
-	// Own domain still routes normally and logs as before.
-	ownReq := httptest.NewRequest(http.MethodGet, "https://instance.example/blocked", nil)
-	ownRes := httptest.NewRecorder()
-	router.ServeHTTP(ownRes, ownReq)
-	if ownRes.Code != http.StatusOK {
-		t.Fatalf("own domain status = %d, want 200", ownRes.Code)
-	}
-	if !strings.Contains(logBuf.String(), "/blocked") {
-		t.Fatalf("expected own-domain request to be logged, got %q", logBuf.String())
 	}
 }

@@ -1,9 +1,8 @@
-// Package app wires blkhole's dependencies, HTTP router, and server lifecycle.
+// Package app wires blkhole's YAML store, lock-free DNS engine, HTTP router, and server lifecycle.
 package app
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"io/fs"
 	"log"
@@ -13,83 +12,32 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/blkhole-sh/blkhole/internal/cache"
 	"github.com/blkhole-sh/blkhole/internal/controllers"
-	schema "github.com/blkhole-sh/blkhole/internal/db"
 	"github.com/blkhole-sh/blkhole/internal/middleware"
-	"github.com/blkhole-sh/blkhole/internal/repos"
 	"github.com/blkhole-sh/blkhole/internal/routes"
 	"github.com/blkhole-sh/blkhole/internal/servers"
 	"github.com/blkhole-sh/blkhole/internal/services"
+	"github.com/blkhole-sh/blkhole/internal/store"
 	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
-	"github.com/go-chi/jwtauth/v5"
-	_ "github.com/mattn/go-sqlite3"
 	"golang.org/x/sync/errgroup"
 )
 
 // App holds the wired application dependencies for a blkhole server instance.
 type App struct {
 	cfg      *Config
+	store    *store.Store
 	webSubFS fs.FS
 	devMode  string
 
-	// Repos
-	factors   repos.TwoFactorRepo
-	users     repos.UserRepo
-	devices   repos.DeviceRepo
-	rules     repos.RuleRepo
-	lists     repos.ListRepo
-	schedules repos.ScheduleRepo
-	domains   repos.DomainRepo
-	queryLogs repos.QueryLogRepo
-	settings  repos.SettingsRepo
-
-	// Services
 	contentBlocker services.ManagedContentBlocker
-	resolver       services.MutableResolver
-	cryptoService  services.CryptoService
-	listService    services.ListService
-	authService    services.AuthService
-	queryLogBuffer *services.QueryLogBuffer
-	tokenAuth      *jwtauth.JWTAuth
+	resolver       services.Resolver
 
-	// Caches
-	statsCache  cache.StatsCache
-	deviceCache cache.DeviceCache
-
-	// Controllers
-	deviceController       controllers.DeviceController
-	userController         controllers.UserController
-	dohController          controllers.DoHController
-	listController         controllers.ListController
-	mobileConfigController controllers.MobileConfigController
-	caController           controllers.CAController
-	scheduleController     controllers.ScheduleController
-	quoteController        controllers.QuoteController
-	authController         controllers.AuthController
-	statsController        controllers.StatsController
-	settingsController     controllers.SettingsController
-	webController          controllers.WebController
-	queryLogController     controllers.QueryLogController
-}
-
-func initDatabase() *sql.DB {
-	dbPath := configPath("blkhole.db")
-	os.MkdirAll(filepath.Dir(dbPath), 0o755)
-
-	db, err := schema.Open(dbPath)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	err = schema.Init(db)
-	if err != nil {
-		log.Fatalf("failed to initialize schema: %v", err)
-	}
-
-	return db
+	dohController   controllers.DoHController
+	caController    controllers.CAController
+	quoteController controllers.QuoteController
+	webController   controllers.WebController
 }
 
 // initBlockIPs resolves block-page target IPs for production startup and falls
@@ -109,65 +57,22 @@ func initBlockIPs(cfg *Config) services.BlockIPs {
 	return ips
 }
 
-func newApp(cfg *Config, db *sql.DB, webSubFS fs.FS, devMode string) *App {
-	upstreamDNS, err := services.ValidateUpstreamDNS(cfg.UpstreamDNS)
-	if err != nil {
-		log.Fatalf("failed to initialize upstream dns server: %v", err)
+func newApp(cfg *Config, st *store.Store, webSubFS fs.FS, devMode string) *App {
+	blocker := services.NewContentBlocker(st, nil)
+	resolver := services.NewResolver(blocker, nil, cfg.BlockIPs)
+
+	return &App{
+		cfg:             cfg,
+		store:           st,
+		webSubFS:        webSubFS,
+		devMode:         devMode,
+		contentBlocker:  blocker,
+		resolver:        resolver,
+		dohController:   controllers.NewDoHController(resolver),
+		caController:    controllers.NewCAController(cfg.RootCA),
+		quoteController: controllers.NewQuoteController(),
+		webController:   controllers.NewWebController(webSubFS, buildRevision()),
 	}
-
-	a := &App{
-		cfg:       cfg,
-		webSubFS:  webSubFS,
-		devMode:   devMode,
-		devices:   repos.NewDeviceRepo(db),
-		rules:     repos.NewRuleRepo(db),
-		lists:     repos.NewListRepo(db),
-		schedules: repos.NewScheduleRepo(db),
-		users:     repos.NewUserRepo(db),
-		factors:   repos.NewTwoFactorRepo(db),
-		domains:   repos.NewDomainRepo(db),
-		queryLogs: repos.NewQueryLogRepo(db),
-		settings:  repos.NewSettingsRepo(db),
-	}
-
-	upstreamDNS, err = a.settings.GetUpstreamDNS(upstreamDNS)
-	if err != nil {
-		log.Fatalf("failed to load upstream dns setting: %v", err)
-	}
-	upstreamDNS, err = services.ValidateUpstreamDNS(upstreamDNS)
-	if err != nil {
-		log.Fatalf("invalid persisted upstream dns setting: %v", err)
-	}
-
-	a.deviceCache = cache.NewDeviceCache()
-	a.statsCache = cache.NewStatsCache(a.deviceCache)
-
-	a.contentBlocker = services.NewContentBlocker(a.devices, a.rules, a.schedules, a.domains, a.deviceCache)
-	a.queryLogBuffer = services.NewQueryLogBuffer(a.queryLogs)
-	a.resolver = services.NewResolver(a.contentBlocker, a.statsCache, a.deviceCache, upstreamDNS, a.queryLogBuffer, cfg.BlockIPs)
-	a.cryptoService = services.NewCryptoService(cfg.Secret)
-	a.listService = services.NewListService(a.lists, a.contentBlocker)
-	a.tokenAuth = jwtauth.New("HS256", cfg.Secret, nil)
-	a.authService = services.NewAuthService(a.users, a.schedules, a.cryptoService, a.tokenAuth, a.factors, cfg.Secret)
-
-	// Production mode serves over HTTPS, so auth cookies must be Secure
-	secureCookies := cfg.Domain != "" && cfg.Domain != "localhost"
-
-	a.deviceController = controllers.NewDeviceController(cfg.Domain, a.devices, a.contentBlocker, a.schedules, a.cryptoService, a.authService)
-	a.userController = controllers.NewUserController(a.users, a.contentBlocker, a.authService, a.cryptoService, secureCookies)
-	a.dohController = controllers.NewDoHController(a.resolver)
-	a.listController = controllers.NewListController(a.lists, a.listService, a.authService)
-	a.mobileConfigController = controllers.NewMobileConfigController(cfg.Domain, a.devices, a.authService, cfg.RootCA)
-	a.caController = controllers.NewCAController(cfg.RootCA)
-	a.scheduleController = controllers.NewScheduleController(a.schedules, a.devices, a.lists, a.contentBlocker, a.authService)
-	a.quoteController = controllers.NewQuoteController()
-	a.authController = controllers.NewAuthController(a.authService, a.listService, secureCookies)
-	a.statsController = controllers.NewStatsController(a.statsCache, a.devices, a.queryLogs, a.authService)
-	a.settingsController = controllers.NewSettingsController(a.settings, a.resolver, a.authService)
-	a.queryLogController = controllers.NewQueryLogController(a.queryLogs, a.authService)
-	a.webController = controllers.NewWebController(webSubFS, buildRevision())
-
-	return a
 }
 
 func (a *App) router() *chi.Mux {
@@ -180,16 +85,14 @@ func (a *App) router() *chi.Mux {
 	r.Use(chimw.Logger)
 	r.Use(chimw.Recoverer)
 
-	// Determine allowed origins based on mode
+	// Determine allowed CORS origins based on mode.
 	var allowedOrigins []string
 	if a.devMode == "true" {
 		allowedOrigins = []string{"http://localhost:5173"}
-	} else {
-		if a.cfg.Domain != "" && a.cfg.Domain != "localhost" {
-			allowedOrigins = []string{"https://" + a.cfg.Domain}
-		} else if a.cfg.Port != "" {
-			allowedOrigins = []string{"http://localhost:" + a.cfg.Port}
-		}
+	} else if a.cfg.Domain != "" && a.cfg.Domain != "localhost" {
+		allowedOrigins = []string{"https://" + a.cfg.Domain}
+	} else if a.cfg.Port != "" {
+		allowedOrigins = []string{"http://localhost:" + a.cfg.Port}
 	}
 
 	r.Use(cors.Handler(cors.Options{
@@ -198,81 +101,90 @@ func (a *App) router() *chi.Mux {
 		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-CSRF-Token"},
 		ExposedHeaders:   []string{"Link"},
 		AllowCredentials: true,
-		MaxAge:           300, // Max cache time for preflight requests
+		MaxAge:           300,
 	}))
 
-	routes.InitAPI(r, a.authController, a.userController, a.deviceController, a.listController, a.scheduleController, a.statsController, a.quoteController, a.caController, a.mobileConfigController, a.settingsController, a.webController, a.queryLogController, a.tokenAuth)
+	routes.InitAPI(r, a.quoteController, a.caController)
 	routes.InitWeb(r, a.webController, a.webSubFS, a.devMode)
 	routes.InitDoH(r, a.dohController, a.cfg.Domain)
 
 	return r
 }
 
-// Run parses configuration, initializes dependencies, and serves HTTP/HTTPS, DoT, and DoQ.
+// Run parses configuration, initializes the YAML store and lock-free DNS engine,
+// and serves HTTP/HTTPS, DoH, DoT, and DoQ.
 func Run(webSubFS fs.FS, devMode string) {
-	cfg, err := initConfig()
+	flags := parseServeFlags()
+	cfg, st, err := initRuntimeConfig(flags)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
 	}
 
-	log.Println("inizializing blkhole ...")
-
-	// Resolve block-page IPs before initializing the DNS resolver
-	cfg.BlockIPs = initBlockIPs(cfg)
-
-	db := initDatabase()
-	cfg.RootCA = servers.InitRootCA(cfg.Domain, configPath("ca"))
-	a := newApp(cfg, db, webSubFS, devMode)
-
-	// Initialize TLS configurations (for production mode with domain)
-	cfg.HTTPTLSConfig, cfg.DNSTLSConfig = servers.InitTLS(cfg.Domain, configPath("certs"), cfg.RootCA)
-
-	if err = a.contentBlocker.Init(); err != nil {
-		log.Fatalf("failed to initialize content blocker: %v", err)
+	// Acquire exclusive process lock so two serve processes cannot run against the same data dir.
+	procLock, err := store.AcquireProcessLock(cfg.Paths.LockPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
+		os.Exit(1)
 	}
+	defer func() { _ = procLock.Release() }()
 
-	// Seed default lists and schedules for existing users in the background
-	go func() {
-		ids, err := a.users.FindAllIDs()
-		if err != nil {
-			log.Printf("failed to load user IDs for default seeding: %v", err)
-			return
-		}
-		for _, id := range ids {
-			if err := a.listService.SeedDefaults(id); err != nil {
-				log.Printf("failed to seed default lists for user %d: %v", id, err)
-			}
-			if err := a.schedules.SeedDefaults(id); err != nil {
-				log.Printf("failed to seed default schedule for user %d: %v", id, err)
-			}
-		}
-		if len(ids) > 0 {
-			if err := a.contentBlocker.Reload(); err != nil {
-				log.Printf("failed to reload content blocker after default seeding: %v", err)
-			}
-		}
-	}()
+	log.Println("initializing blkhole ...")
 
-	a.statsCache.Start()
+	// Resolve block-page IPs, Root CA, and TLS configs before serving.
+	cfg.BlockIPs = initBlockIPs(cfg)
+	cfg.RootCA = servers.InitRootCA(cfg.Domain, filepath.Join(cfg.Paths.DataDir, "ca"))
+	cfg.HTTPTLSConfig, cfg.DNSTLSConfig = servers.InitTLS(cfg.Domain, cfg.Paths.CertsDir, cfg.RootCA)
 
-	// Prune query logs older than 90 days, repeating daily
-	go func() {
-		for {
-			if err := a.queryLogs.DeleteOlderThan(90); err != nil {
-				log.Printf("failed to prune old query logs: %v", err)
-			}
-			time.Sleep(24 * time.Hour)
-		}
-	}()
-
-	r := a.router()
+	a := newApp(cfg, st, webSubFS, devMode)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	a.queryLogBuffer.Start()
+	// Build initial immutable DNS snapshot from YAML configs and remote/local lists.
+	if err := a.contentBlocker.Init(ctx); err != nil {
+		log.Fatalf("failed to initialize content blocker: %v", err)
+	}
 
+	// Rebuild DNS snapshot whenever store mutations or fsnotify reloads occur.
+	st.SetOnChange(func() {
+		reloadCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		if err := a.contentBlocker.Reload(reloadCtx); err != nil {
+			log.Printf("DNS snapshot reload failed: %v", err)
+		}
+	})
+
+	// Start directory watcher for config.yml, local lists, and external user edits.
+	watcher, err := store.NewWatcher(st, store.DefaultWatchDebounce)
+	if err != nil {
+		log.Printf("watcher: disabled (%v)", err)
+	} else {
+		watcher.Start(ctx)
+		defer func() { _ = watcher.Close() }()
+	}
+
+	// Support manual reload via SIGHUP (fallback for Docker single-file mounts).
+	sighup := make(chan os.Signal, 1)
+	signal.Notify(sighup, syscall.SIGHUP)
+	defer signal.Stop(sighup)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-sighup:
+				if err := st.ReloadConfig(); err != nil {
+					log.Printf("SIGHUP reload failed: %v", err)
+				}
+			}
+		}
+	}()
+
+	// Start background periodic remote blocklist refresh loop.
+	a.contentBlocker.StartRefreshLoop(ctx)
+
+	r := a.router()
 	g, serverCtx := errgroup.WithContext(ctx)
 
 	log.Println("supernova detected, collapsing star in progress ...")
@@ -303,13 +215,8 @@ func Run(webSubFS fs.FS, devMode string) {
 		})
 	}
 
-	// Stop cache retries and flush the last log transaction before closing SQLite.
 	err = g.Wait()
 	a.contentBlocker.Stop()
-	a.queryLogBuffer.Stop()
-	if closeErr := db.Close(); closeErr != nil {
-		log.Printf("failed to close database: %v", closeErr)
-	}
 	if err != nil && ctx.Err() == nil {
 		log.Fatalf("server error: %v", err)
 	}

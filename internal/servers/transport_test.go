@@ -2,24 +2,37 @@ package servers
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
-	"github.com/blkhole-sh/blkhole/internal/cache"
 	"github.com/blkhole-sh/blkhole/internal/controllers"
-	"github.com/blkhole-sh/blkhole/internal/model"
 	"github.com/blkhole-sh/blkhole/internal/routes"
 	"github.com/blkhole-sh/blkhole/internal/services"
 	"github.com/go-chi/chi/v5"
 	"github.com/miekg/dns"
 )
 
-type testBlocker struct{ services.ContentBlocker }
+type staticBlocker struct {
+	snap *services.RuntimeSnapshot
+}
 
-func (testBlocker) IsBlocked(domain, _ string) (bool, error) { return domain == "blocked.test", nil }
+func (b staticBlocker) Init(context.Context) error   { return nil }
+func (b staticBlocker) Reload(context.Context) error { return nil }
+func (b staticBlocker) Snapshot() *services.RuntimeSnapshot {
+	return b.snap
+}
+func (b staticBlocker) IsBlocked(domain, hash string) (bool, error) {
+	dec, _, ok := b.snap.Evaluate(domain, hash, time.Now())
+	return ok && dec.Blocked, nil
+}
+func (b staticBlocker) CheckDomain(user, domain, device string) ([]services.DomainCheckResult, error) {
+	return b.snap.CheckDomain(user, domain, device, time.Now())
+}
 
 func startTestDNS(t *testing.T, server *dns.Server) {
 	t.Helper()
@@ -42,9 +55,21 @@ func TestTransportDeviceIdentity(t *testing.T) {
 	startTestDNS(t, &dns.Server{PacketConn: upstream, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, msg *dns.Msg) {
 		w.WriteMsg(new(dns.Msg).SetReply(msg))
 	})})
-	devices := cache.NewDeviceCache()
-	devices.Load([]*model.Device{{ID: 1, Hash: "registered"}}, nil)
-	r := services.NewResolver(testBlocker{}, cache.NewStatsCache(devices), devices, upstream.LocalAddr().String(), nil, services.BlockIPs{})
+
+	blockedList := services.CompileList("test", []services.ListRule{{Domain: "blocked.test"}})
+	dev := &services.CompiledDevice{
+		Username:   "ari",
+		DeviceName: "macbook",
+		DeviceHash: "registered",
+		Timezone:   time.UTC,
+		Baseline:   []*services.CompiledList{blockedList},
+	}
+	snap := &services.RuntimeSnapshot{
+		Upstream:     upstream.LocalAddr().String(),
+		ByDeviceHash: map[string]*services.CompiledDevice{"registered": dev},
+		ByUser:       map[string]*services.CompiledUser{"ari": {Username: "ari", Devices: map[string]*services.CompiledDevice{"macbook": dev}}},
+	}
+	r := services.NewResolver(staticBlocker{snap: snap}, nil, services.BlockIPs{})
 
 	doh := chi.NewRouter()
 	routes.InitDoH(doh, controllers.NewDoHController(r), "example.com")

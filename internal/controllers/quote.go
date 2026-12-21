@@ -2,10 +2,15 @@ package controllers
 
 import (
 	"encoding/json"
-	"github.com/blkhole-sh/blkhole/internal/model"
 	"math/rand"
 	"net/http"
 )
+
+// Quote represents a stoic quote displayed on the HTTPS block page.
+type Quote struct {
+	Quote  string `json:"quote"`
+	Author string `json:"author"`
+}
 
 // QuoteController defines the interface for quote operations
 type QuoteController interface {
@@ -21,7 +26,7 @@ func NewQuoteController() QuoteController {
 }
 
 // quotes contains a collection of stoic quotes
-var quotes = []model.Quote{
+var quotes = []Quote{
 	{
 		Quote:  "You become what you give your attention to.",
 		Author: "Epictetus",
