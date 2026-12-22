@@ -54,6 +54,8 @@ Start in standalone HTTPS/DoT/DoQ mode (or `-p 8080` for local HTTP development)
 blkhole serve -d blkhole.example.com
 ```
 
+To bind ports 80, 443, and 853 without root, allow privileged port binding via `setcap 'cap_net_bind_service=+ep' "$(which blkhole)"` (or systemd `AmbientCapabilities=CAP_NET_BIND_SERVICE`) on Linux, or `mac_portacl` on FreeBSD.
+
 Create an invite from another terminal:
 
 ```sh
