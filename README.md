@@ -1,21 +1,23 @@
 # blkhole
 
-Self-hosted, agent-first encrypted DNS blocker. One Pure-Go binary (`CGO_ENABLED=0`), plain YAML files, Passkey-only browser auth, Parquet query logs, and an embedded remote MCP server.
+Self-hosted encrypted DNS blocker with YAML config, Passkey login, Parquet query logs, and an embedded MCP server. Ships as a single Pure-Go binary with no C dependencies.
 
-> **v0.2 clean break:** v0.2 replaces SQLite, passwords/TOTP, and the legacy web dashboard with YAML files, Passkeys, Parquet logs, and MCP. There is no automated migration from v0.1.
+v0.2 replaces SQLite, passwords/TOTP, and the legacy dashboard with YAML files, Passkeys, Parquet logs, and MCP. There is no automated migration from v0.1.
 
-## Features
+## Overview
 
-- **Encrypted DNS core:** DNS-over-HTTPS (`/dns-query`), DNS-over-TLS, and DNS-over-QUIC (port 853 TCP/UDP) with per-device `{hash}.{domain}` endpoints, lock-free atomic snapshot evaluation, and automatic Let's Encrypt TLS.
-- **HTTPS block page:** Persistent private Root CA (`/api/ca.cer`, bundled in Apple `.mobileconfig` profiles) serving `/blocked` for top-level navigations and `204` for blocked subresources without logging foreign URLs.
-- **YAML-backed config with live reload:** Admin-owned `config.yml` (auto-seeded with curated blocklists on first start) + per-user `users/<name>.yml` and `users/<name>.auth.yml`, watched automatically via `fsnotify` or reloaded via `blkhole config reload` / `SIGHUP`.
-- **Passkey-only web auth:** WebAuthn Level 3 (Touch ID, Face ID, iCloud Keychain, Windows Hello, Android biometrics, security keys) with signed `HttpOnly` sessions. Irreversible and security actions live strictly in the minimal web setup UI — never in MCP.
-- **Embedded remote MCP server (`/mcp`):** Stateless Streamable HTTP with 13 surgical, non-destructive tools and a guided `/onboarding` prompt for Claude Code, Codex, Cursor, or any MCP client.
-- **Parquet logs + sandboxed DuckDB SQL:** Non-blocking per-user Parquet batches with daily compaction, configurable retention, Pure-Go `get_logs`/`get_stats`, Parquet export (`/api/logs/export`), and ad-hoc read-only SQL via a short-lived sandboxed `duckdb` CLI subprocess.
+- DNS-over-HTTPS, DNS-over-TLS, and DNS-over-QUIC (port 853 TCP/UDP) with per-device endpoints and automatic Let's Encrypt certificates.
+- Private Root CA (bundled in Apple `.mobileconfig` profiles) that serves a local `/blocked` page for top-level navigations and HTTP 204 for blocked subresources without logging foreign URLs.
+- Plain YAML config (`config.yml` and `users/<name>.yml`) with automatic live reload on file changes or SIGHUP.
+- Passkey-only web login (WebAuthn Level 3) for setup and security actions.
+- Stateless Streamable HTTP MCP server at `/mcp` with 13 non-destructive tools and an `/onboarding` prompt for any compatible MCP client.
+- Per-user Parquet query logs with daily compaction, built-in log/stats queries, Parquet export, and optional read-only SQL via a sandboxed DuckDB CLI.
 
 ## Quick Start
 
-### Docker (default `duckdb` target)
+### Docker
+
+The default image target includes DuckDB for SQL queries over logs.
 
 ```sh
 docker build -t blkhole .
@@ -26,39 +28,35 @@ docker run -d --name blkhole \
   blkhole
 ```
 
-Create your first invite link (prints URL + terminal QR code):
+Create an invite link (prints URL and a terminal QR code):
 
 ```sh
 docker exec -it blkhole /blkhole u new ari --qr
 ```
 
-Open the invite link in your browser, register a Passkey, copy the MCP snippet into your AI agent, and run `/onboarding`.
+Open the invite link in a browser, register a Passkey, connect your MCP client to `/mcp`, and run `/onboarding`.
 
-See [docs/docker.md](docs/docker.md) for all four Docker targets (`minimal`, `duckdb`, `unbound`, `full`), read-only GitOps config mounts, and Compose examples.
+See [docs/docker.md](docs/docker.md) for all four image targets (`minimal`, `duckdb`, `unbound`, `full`), read-only GitOps mounts, and Compose examples.
 
-### Bare Metal (`go install` / from source)
+### Bare Metal
 
-Requires Go 1.26+ (no C compiler needed):
+Requires Go 1.26+.
 
 ```sh
-CGO_ENABLED=0 go install github.com/blkhole-sh/blkhole@latest
+go install github.com/blkhole-sh/blkhole@latest
 ```
 
-When building from a local checkout, run `just build` so the frontend assets in `static/` are freshly compiled before `go build` embeds them. (Published releases on `main` ship with prebuilt `static/` assets automatically.)
+Published builds on main include prebuilt web assets. When building from a local checkout, run `just build` so the frontend assets in `static/` are compiled before embedding.
 
-Run in standalone HTTPS/DoT/DoQ mode:
+Start in standalone HTTPS/DoT/DoQ mode (or `-p 8080` for local HTTP development):
 
 ```sh
 blkhole serve -d blkhole.example.com
 ```
 
-Or local plain HTTP mode (local development and testing only):
+To bind ports 80, 443, and 853 without root, allow privileged port binding via `setcap 'cap_net_bind_service=+ep' "$(which blkhole)"` (or systemd `AmbientCapabilities=CAP_NET_BIND_SERVICE`) on Linux, or `mac_portacl` on FreeBSD.
 
-```sh
-blkhole serve -p 8080
-```
-
-Then issue an invite from another terminal:
+Create an invite from another terminal:
 
 ```sh
 blkhole u new ari --qr
@@ -66,20 +64,20 @@ blkhole u new ari --qr
 
 ## Documentation
 
-- [Configuration Reference](docs/config.md) — `config.yml`, `users/<name>.yml`, `users/<name>.auth.yml`, list formats, live inheritance, `when` syntax, and validation rules
-- [Admin CLI Reference](docs/cli.md) — `serve`, `status`, `config validate|reload`, `user|u new|list|remove|reset`, and Unix-socket / offline `flock` behavior
-- [MCP & Analytics Guide](docs/mcp.md) — connecting agents to `/mcp`, all 13 tools, `/onboarding`, and DuckDB `logs` SQL examples
-- [Docker Deployment Guide](docs/docker.md) — `minimal`, `duckdb`, `unbound`, and `full` targets, bind-mount vs. GitOps mounts, and Compose setups
+- [Configuration](docs/config.md) — config files, blocklist formats, inheritance, schedules, and validation
+- [Admin CLI](docs/cli.md) — server flags, config reload, user invites, and account resets
+- [MCP & Analytics](docs/mcp.md) — connecting any MCP client, tool reference, and DuckDB SQL queries
+- [Docker](docs/docker.md) — image targets, Compose setups, and GitOps mounts
 
 ## Development
 
 ```sh
-just dev     # SolidJS dev server (bun) + Go backend with hot reload (air)
-just build   # production web assets + Pure-Go binary (CGO_ENABLED=0)
-just test    # Go + frontend unit tests
+just dev     # frontend dev server + Go backend with hot reload
+just build   # production frontend assets + Go binary
+just test    # Go and frontend unit tests
 ```
 
-Frontend browser tests (inside `web/`):
+Browser tests (inside `web/`):
 
 ```sh
 bun run build
