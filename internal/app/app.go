@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/blkhole-sh/blkhole/internal/controllers"
+	"github.com/blkhole-sh/blkhole/internal/ipc"
 	"github.com/blkhole-sh/blkhole/internal/middleware"
 	"github.com/blkhole-sh/blkhole/internal/routes"
 	"github.com/blkhole-sh/blkhole/internal/servers"
@@ -111,23 +112,27 @@ func (a *App) router() *chi.Mux {
 	return r
 }
 
-// Run parses configuration, initializes the YAML store and lock-free DNS engine,
-// and serves HTTP/HTTPS, DoH, DoT, and DoQ.
-func Run(webSubFS fs.FS, devMode string) {
-	flags := parseServeFlags()
-	cfg, st, err := initRuntimeConfig(flags)
+// RunServe initializes the process lock, YAML store, admin Unix socket,
+// lock-free DNS engine, and serves HTTP/HTTPS, DoH, DoT, and DoQ until signaled.
+func RunServe(flags ServeFlags, webSubFS fs.FS, devMode string) error {
+	// Resolve paths and acquire blkhole.lock BEFORE loading the store so an
+	// offline CLI mutation (e.g. `user remove`) cannot race between store load
+	// and lock acquisition and leave stale in-memory state.
+	paths, err := store.ResolvePaths(flags.DataDir, flags.ConfigPath, flags.SocketPath, nil)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "%v\n", err)
-		os.Exit(1)
+		return err
 	}
 
-	// Acquire exclusive process lock so two serve processes cannot run against the same data dir.
-	procLock, err := store.AcquireProcessLock(cfg.Paths.LockPath)
+	procLock, err := store.AcquireProcessLock(paths.LockPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "%v\n", err)
-		os.Exit(1)
+		return err
 	}
 	defer func() { _ = procLock.Release() }()
+
+	cfg, st, err := initRuntimeConfig(paths, flags)
+	if err != nil {
+		return err
+	}
 
 	log.Println("initializing blkhole ...")
 
@@ -143,7 +148,7 @@ func Run(webSubFS fs.FS, devMode string) {
 
 	// Build initial immutable DNS snapshot from YAML configs and remote/local lists.
 	if err := a.contentBlocker.Init(ctx); err != nil {
-		log.Fatalf("failed to initialize content blocker: %v", err)
+		return fmt.Errorf("failed to initialize content blocker: %w", err)
 	}
 
 	// Rebuild DNS snapshot whenever store mutations or fsnotify reloads occur.
@@ -154,6 +159,25 @@ func Run(webSubFS fs.FS, devMode string) {
 			log.Printf("DNS snapshot reload failed: %v", err)
 		}
 	})
+
+	// Start local admin Unix-socket IPC server (0600) now that blkhole.lock is held.
+	ipcSrv := ipc.NewServer(ipc.ServerConfig{
+		SocketPath: cfg.Paths.SocketPath,
+		BaseURL:    cfg.BaseURL(),
+		Mode:       cfg.Mode(),
+		Domain:     cfg.Domain,
+		Port:       cfg.Port,
+	}, st)
+	if err := ipcSrv.Start(); err != nil {
+		return fmt.Errorf("failed to start admin socket: %w", err)
+	}
+	defer func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if closeErr := ipcSrv.Close(shutCtx); closeErr != nil {
+			log.Printf("admin socket close error: %v", closeErr)
+		}
+	}()
 
 	// Start directory watcher for config.yml, local lists, and external user edits.
 	watcher, err := store.NewWatcher(st, store.DefaultWatchDebounce)
@@ -218,6 +242,7 @@ func Run(webSubFS fs.FS, devMode string) {
 	err = g.Wait()
 	a.contentBlocker.Stop()
 	if err != nil && ctx.Err() == nil {
-		log.Fatalf("server error: %v", err)
+		return fmt.Errorf("server error: %w", err)
 	}
+	return nil
 }

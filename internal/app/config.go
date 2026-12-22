@@ -2,11 +2,11 @@ package app
 
 import (
 	"crypto/tls"
-	"flag"
 	"fmt"
 	"regexp"
 	"runtime/debug"
 	"strconv"
+	"strings"
 
 	"github.com/blkhole-sh/blkhole/internal/config"
 	"github.com/blkhole-sh/blkhole/internal/services"
@@ -39,28 +39,35 @@ type ServeFlags struct {
 	BlockIPv6  string
 }
 
-func parseServeFlags() ServeFlags {
-	var f ServeFlags
-	flag.StringVar(&f.DataDir, "data-dir", "", "Data directory (default ~/.config/blkhole or BLKHOLE_DATA_DIR)")
-	flag.StringVar(&f.ConfigPath, "config", "", "Explicit path to config.yml (default <data-dir>/config.yml or BLKHOLE_CONFIG)")
-	flag.StringVar(&f.SocketPath, "socket", "", "Admin Unix socket path (default <data-dir>/admin.sock or BLKHOLE_SOCKET)")
-	flag.StringVar(&f.Port, "p", "", "HTTP port (local mode only, mutually exclusive with -d)")
-	flag.StringVar(&f.Domain, "d", "", "Domain for HTTPS with autocert (production mode, mutually exclusive with -p)")
-	flag.StringVar(&f.Upstream, "u", "", "Upstream DNS server (host:port)")
-	flag.StringVar(&f.BlockIPv4, "block-ipv4", "", "IPv4 address returned for blocked DNS A queries")
-	flag.StringVar(&f.BlockIPv6, "block-ipv6", "", "Optional IPv6 address returned for blocked DNS AAAA queries")
-	flag.Parse()
-	return f
+// isLocalhostDomain reports whether domain targets localhost (case-insensitive,
+// ignoring a trailing DNS root dot) matching servers.InitTLS behavior.
+func isLocalhostDomain(domain string) bool {
+	return strings.EqualFold(strings.TrimSuffix(strings.TrimSpace(domain), "."), "localhost")
 }
 
-// initRuntimeConfig resolves paths, opens the YAML store, applies CLI flag
-// overrides on top of config.yml + BLKHOLE_* env vars, and prepares runtime fields.
-func initRuntimeConfig(f ServeFlags) (*Config, *store.Store, error) {
-	paths, err := store.ResolvePaths(f.DataDir, f.ConfigPath, f.SocketPath, nil)
-	if err != nil {
-		return nil, nil, err
+// BaseURL returns the external scheme + host URL for this server instance.
+func (c *Config) BaseURL() string {
+	if c.Port != "" {
+		return "http://localhost:" + c.Port
 	}
+	if isLocalhostDomain(c.Domain) {
+		return "http://localhost"
+	}
+	return "https://" + c.Domain
+}
 
+// Mode reports whether the instance runs in "standalone" (HTTPS/DoT/DoQ) or "http" mode.
+func (c *Config) Mode() string {
+	if c.Port != "" || isLocalhostDomain(c.Domain) {
+		return "http"
+	}
+	return "standalone"
+}
+
+// initRuntimeConfig opens the YAML store at paths, applies CLI flag overrides
+// on top of config.yml + BLKHOLE_* env vars, and prepares runtime fields.
+// Callers must hold blkhole.lock before calling initRuntimeConfig.
+func initRuntimeConfig(paths store.Paths, f ServeFlags) (*Config, *store.Store, error) {
 	// Open store (seeds default config.yml on first startup and applies BLKHOLE_* env vars).
 	st, err := store.Open(paths, store.Options{AutoSeedConfig: true})
 	if err != nil {
