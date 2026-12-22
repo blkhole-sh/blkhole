@@ -4,4 +4,8 @@ dev:
 
 build:
     cd web && bun run build
-    go build -ldflags='-s -w' -trimpath -o blkhole .
+    CGO_ENABLED=0 go build -ldflags='-s -w' -trimpath -o blkhole .
+
+test:
+    CGO_ENABLED=0 go test -count=1 ./...
+    cd web && bun test ./src

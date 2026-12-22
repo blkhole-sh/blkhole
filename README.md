@@ -1,113 +1,83 @@
 # blkhole
 
-Self-hosted encrypted DNS that blocks ads, trackers, and distractions. One Go binary. SQLite for storage, Let's Encrypt for certificates, and a web UI
-for everything else.
+Self-hosted, agent-first encrypted DNS blocker. One Pure-Go binary (`CGO_ENABLED=0`), plain YAML files, Passkey-only browser auth, Parquet query logs, and an embedded remote MCP server.
+
+> **v0.2 clean break:** v0.2 replaces SQLite, passwords/TOTP, and the legacy web dashboard with YAML files, Passkeys, Parquet logs, and MCP. There is no automated migration from v0.1.
 
 ## Features
 
-- DNS-over-HTTPS, DNS-over-TLS, and DNS-over-QUIC with per-device endpoints
-- Blocklists (URL import, manual rules, five default lists on signup) and 5-minute schedules
-- HTTPS block page via a persistent private Root CA, distributed through `/api/ca.cer`, Apple mobileconfig profiles, and the device setup UI
-- Dashboard stats, 90-day query log with CSV export, and TOTP two-factor authentication
-- Automatic HTTPS via Let's Encrypt, including device subdomains
+- **Encrypted DNS core:** DNS-over-HTTPS (`/dns-query`), DNS-over-TLS, and DNS-over-QUIC (port 853 TCP/UDP) with per-device `{hash}.{domain}` endpoints, lock-free atomic snapshot evaluation, and automatic Let's Encrypt TLS.
+- **HTTPS block page:** Persistent private Root CA (`/api/ca.cer`, bundled in Apple `.mobileconfig` profiles) serving `/blocked` for top-level navigations and `204` for blocked subresources without logging foreign URLs.
+- **YAML-backed config with live reload:** Admin-owned `config.yml` (auto-seeded with curated blocklists on first start) + per-user `users/<name>.yml` and `users/<name>.auth.yml`, watched automatically via `fsnotify` or reloaded via `blkhole config reload` / `SIGHUP`.
+- **Passkey-only web auth:** WebAuthn Level 3 (Touch ID, Face ID, iCloud Keychain, Windows Hello, Android biometrics, security keys) with signed `HttpOnly` sessions. Irreversible and security actions live strictly in the minimal web setup UI — never in MCP.
+- **Embedded remote MCP server (`/mcp`):** Stateless Streamable HTTP with 13 surgical, non-destructive tools and a guided `/onboarding` prompt for Claude Code, Codex, Cursor, or any MCP client.
+- **Parquet logs + sandboxed DuckDB SQL:** Non-blocking per-user Parquet batches with daily compaction, configurable retention, Pure-Go `get_logs`/`get_stats`, Parquet export (`/api/logs/export`), and ad-hoc read-only SQL via a short-lived sandboxed `duckdb` CLI subprocess.
 
-## How it works
+## Quick Start
 
-Each device gets a random hash and its own endpoint at
-`{deviceHash}.yourdomain.com` (`/dns-query` for DoH, port 853 for DoT/DoQ).
-Active schedules and blocklists determine what gets blocked; more specific rules
-and exceptions win. Unknown device hashes are refused.
-
-In standalone mode, blocked queries resolve to the instance (auto-detected from
-the domain's A/AAAA records or set via `--block-ipv4` and `--block-ipv6`).
-Top-level browser navigations redirect to `/blocked` over HTTPS using a private
-Root CA stored in the config directory; subresources receive 204 No Content
-without logging third-party paths. Install the Root CA from the device setup
-modal (bundled in the Apple mobileconfig or downloadable at `/api/ca.cer`) to
-avoid browser warnings. Without block IPs, blocked queries return NXDOMAIN.
-
-## Installation
-
-### go install
-
-Requires Go 1.26+ and a C compiler (gcc or clang) for SQLite:
-
-```sh
-CGO_ENABLED=1 go install github.com/blkhole-sh/blkhole@latest
-```
-
-### Docker
+### Docker (default `duckdb` target)
 
 ```sh
 docker build -t blkhole .
-docker run -d \
-  -v blkhole-data:/root/.config/blkhole \
+docker run -d --name blkhole \
+  -v ./blkhole:/data \
   -p 80:80 -p 443:443 -p 853:853 -p 853:853/udp \
-  blkhole -d yourdomain.com -s $(openssl rand -hex 32)
+  -e BLKHOLE_DOMAIN=blkhole.example.com \
+  blkhole
 ```
 
-For a self-contained recursive resolver with Unbound, build with
-`Dockerfile.unbound`.
-
-## Running
-
-### Standalone (recommended)
-
-Terminates TLS with Let's Encrypt and runs DoH, DoT, DoQ, and the private Root CA:
+Create your first invite link (prints URL + terminal QR code):
 
 ```sh
-blkhole -d yourdomain.com -s $(openssl rand -hex 32)
+docker exec -it blkhole /blkhole u new ari --qr
 ```
 
-Ports 80, 443, and 853 (TCP/UDP) must be reachable, and DNS for your domain and
-its wildcard subdomain must point to the server.
+Open the invite link in your browser, register a Passkey, copy the MCP snippet into your AI agent, and run `/onboarding`.
 
-### Plain HTTP (local testing or reverse proxy)
+See [docs/docker.md](docs/docker.md) for all four Docker targets (`minimal`, `duckdb`, `unbound`, `full`), read-only GitOps config mounts, and Compose examples.
+
+### Bare Metal (`go install`)
+
+Requires Go 1.26+ (no C compiler needed):
 
 ```sh
-blkhole -p 8080 -s $(openssl rand -hex 32)
+CGO_ENABLED=0 go install github.com/blkhole-sh/blkhole@latest
 ```
 
-The web UI and DoH work behind a TLS reverse proxy such as Caddy (forwarding
-both the root domain and wildcard subdomain). DoT, DoQ, and private Root CA
-block pages only run in standalone mode.
+Run in standalone HTTPS/DoT/DoQ mode:
 
-### Flags
+```sh
+blkhole serve -d blkhole.example.com
+```
 
-| Flag | Env var | Description | Default |
-|---|---|---|---|
-| `-d <domain>` | `BLKHOLE_DOMAIN` | Standalone mode: HTTPS (autocert), DoT/DoQ on 853, private Root CA | none |
-| `-p <port>` | `BLKHOLE_PORT` | Plain HTTP mode | none |
-| `-u <host:port>` | `BLKHOLE_UPSTREAM_DNS` | Upstream DNS server | `9.9.9.9:53` |
-| `-s <hex>` | `BLKHOLE_SECRET` | Session and 2FA secret (hex-encoded, 32-64 bytes) | required |
-| `--block-ipv4 <ip>` | `BLKHOLE_BLOCK_IPV4` | IPv4 returned for blocked A queries (auto-resolved from domain if omitted) | auto / none |
-| `--block-ipv6 <ip>` | `BLKHOLE_BLOCK_IPV6` | IPv6 returned for blocked AAAA queries (auto-resolved from domain if omitted) | auto / none |
+Or local plain HTTP mode (local development and testing only):
 
-`-d` and `-p` are mutually exclusive; one is required.
+```sh
+blkhole serve -p 8080
+```
 
-## First steps & operations
+Then issue an invite from another terminal:
 
-1. Open the web UI and create an account. The first account (database ID 1) is
-   the instance administrator and controls the upstream DNS setting.
-2. Add a device under **Devices** and follow its setup modal (on Apple devices,
-   install the mobileconfig profile and enable full trust for the Root CA).
-3. Add blocklists and schedules as needed.
+```sh
+blkhole u new ari --qr
+```
 
-- **Two-factor authentication:** Enable TOTP in Settings and save the eight
-  recovery codes separately. Keep `BLKHOLE_SECRET` stable and backed up, and
-  keep the server clock synced.
-- **Upgrades:** Back up your SQLite database before upgrading.
+## Documentation
+
+- [Configuration Reference](docs/config.md) — `config.yml`, `users/<name>.yml`, `users/<name>.auth.yml`, list formats, live inheritance, `when` syntax, and validation rules
+- [Admin CLI Reference](docs/cli.md) — `serve`, `status`, `config validate|reload`, `user|u new|list|remove|reset`, and Unix-socket / offline `flock` behavior
+- [MCP & Analytics Guide](docs/mcp.md) — connecting agents to `/mcp`, all 13 tools, `/onboarding`, and DuckDB `logs` SQL examples
+- [Docker Deployment Guide](docs/docker.md) — `minimal`, `duckdb`, `unbound`, and `full` targets, bind-mount vs. GitOps mounts, and Compose setups
 
 ## Development
 
 ```sh
-just dev     # frontend dev server (bun) + backend with hot reload (air)
-just build   # production build: web assets + Go binary
-go test ./...
+just dev     # SolidJS dev server (bun) + Go backend with hot reload (air)
+just build   # production web assets + Pure-Go binary (CGO_ENABLED=0)
+just test    # Go + frontend unit tests
 ```
 
-The frontend in `web/` uses SolidJS 2, UnoCSS, Biome, and Bun 1.5+. For browser
-tests, run inside `web/`:
+Frontend browser tests (inside `web/`):
 
 ```sh
 bun run build

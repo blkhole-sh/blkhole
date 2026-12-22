@@ -23,6 +23,15 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Install DuckDB CLI for sandbox tests
+        run: |
+          curl -fsSL https://github.com/duckdb/duckdb/releases/download/v2.0.1/duckdb-cli-linux-amd64.tar.gz -o /tmp/duckdb.tar.gz
+          echo "b676268be4d39e4e41a904442c9796c9914e645cc085c7505f048f2c992b5eca  /tmp/duckdb.tar.gz" | sha256sum -c -
+          sudo tar -xzf /tmp/duckdb.tar.gz -C /usr/local/bin duckdb
+          sudo chmod 0755 /usr/local/bin/duckdb
+          rm -f /tmp/duckdb.tar.gz
+          duckdb --version
+
       - name: Check gofmt
         run: |
           files="$(gofmt -l .)"
@@ -37,13 +46,16 @@ jobs:
           git diff --exit-code -- go.mod go.sum
 
       - name: Run go vet
-        run: go vet ./...
+        run: CGO_ENABLED=0 go vet ./...
 
       - name: Run Go tests
-        run: go test ./...
+        run: CGO_ENABLED=0 go test -count=1 ./...
 
-      - name: Build Go packages
-        run: go build ./...
+      - name: Run race tests
+        run: go test -race -count=1 ./internal/config/... ./internal/store/... ./internal/querylog/... ./internal/mcp/...
+
+      - name: Build Pure-Go binary
+        run: CGO_ENABLED=0 go build ./...
 
   frontend:
     name: Frontend
@@ -90,14 +102,22 @@ jobs:
   docker:
     name: Docker
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [minimal, duckdb, unbound, full]
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Build application image
-        run: docker build -t blkhole:test .
+      - name: Build target ${{ matrix.target }}
+        run: docker build --target ${{ matrix.target }} -t blkhole:${{ matrix.target }} .
 
-      - name: Build Unbound image
-        run: docker build -f Dockerfile.unbound -t blkhole-unbound:test .
+      - name: Smoke test target ${{ matrix.target }}
+        run: |
+          docker run --rm --entrypoint /blkhole blkhole:${{ matrix.target }} --help
+          if [ "${{ matrix.target }}" = "duckdb" ] || [ "${{ matrix.target }}" = "full" ]; then
+            docker run --rm --entrypoint /usr/local/bin/duckdb blkhole:${{ matrix.target }} --version
+          fi

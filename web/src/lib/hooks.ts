@@ -1,4 +1,3 @@
-import { useLocation } from "@solidjs/router";
 import { createEffect, createMemo, createSignal } from "solid-js";
 
 export interface QueryState<T> {
@@ -83,24 +82,4 @@ export function createQuery<S, T>(
 		},
 	});
 	return read;
-}
-
-export function useScrollToHash(ready: () => boolean) {
-	const location = useLocation();
-	let handledId: string | undefined;
-	createEffect(
-		() => ({ id: location.hash.slice(1), isReady: ready() }),
-		({ id, isReady }) => {
-			if (id === handledId) return;
-			handledId = undefined;
-			if (!id || !isReady) return;
-			const frame = requestAnimationFrame(() => {
-				const target = document.getElementById(id);
-				if (!target) return;
-				target.scrollIntoView({ behavior: "smooth", block: "center" });
-				handledId = id;
-			});
-			return () => cancelAnimationFrame(frame);
-		},
-	);
 }
