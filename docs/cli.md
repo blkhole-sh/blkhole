@@ -49,7 +49,7 @@ blkhole status
 
 ### `blkhole config validate`
 
-Parses and validates `config.yml` (plus any referenced local list files and existing `users/*.yml`) completely offline, reporting line/column context on YAML syntax or schema errors.
+Parses and validates `config.yml` and all existing `users/*.yml` files completely offline, reporting line/column context on YAML syntax or schema errors (for local list references, it validates the configured path syntax without reading the external list file).
 
 ```sh
 blkhole config validate

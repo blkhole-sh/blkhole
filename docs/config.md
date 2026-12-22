@@ -110,7 +110,7 @@ lists:
 | `block` | string[] | Inline domains to block. |
 | `allow` | string[] | Inline domains to allow (exceptions). |
 
-At least one of `source`, `block`, or `allow` must be present. List names must match `^[a-z0-9][a-z0-9_-]{0,63}$`.
+At least one of `source`, `block`, or `allow` must be present. List names must match `^[a-z0-9][a-z0-9-]{0,62}$`.
 
 #### Supported List Formats
 
@@ -182,7 +182,7 @@ schedules:
 
 Map of `<device-name>: <os>`.
 
-- Device names must match `^[a-z0-9][a-z0-9._-]{0,63}$` and cannot be `all`.
+- Device names must match `^[a-z0-9][a-z0-9-]{0,31}$` and cannot be `all`.
 - Allowed OS values: `macos`, `ios`, `android`, `linux`, `windows`, `other`.
 - Per-device DNS hashes live in `users/<name>.auth.yml`.
 

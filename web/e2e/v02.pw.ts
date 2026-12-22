@@ -275,3 +275,12 @@ test("passkey login and setup page actions", async ({ page }) => {
 	await page.getByRole("button", { name: "CONFIRM WITH PASSKEY" }).click();
 	await expect(page.getByRole("heading", { name: "blkhole" })).toBeVisible();
 });
+
+test("renders blocked page with quote", async ({ page }) => {
+	await page.route("**/api/quote", (route) =>
+		route.fulfill({ json: { quote: "Less is more.", author: "Mies" } }),
+	);
+	await page.goto("/blocked");
+	await expect(page.getByText("THIS PAGE HAS BEEN BLOCKED.")).toBeVisible();
+	await expect(page.getByText('"Less is more."')).toBeVisible();
+});

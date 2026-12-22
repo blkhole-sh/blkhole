@@ -88,6 +88,11 @@ export default function Home() {
 			setMe(null);
 			setRevealedToken(undefined);
 		} catch (err) {
+			if (err instanceof ApiError && err.status === 401) {
+				setMe(null);
+				setRevealedToken(undefined);
+				return;
+			}
 			setError(err instanceof Error ? err.message : "Failed to sign out.");
 		} finally {
 			setBusy(false);
@@ -239,22 +244,35 @@ export default function Home() {
 				<Show
 					when={me()}
 					fallback={
-						<section>
-							<h1>blkhole</h1>
-							<p>Self-hosted encrypted DNS blocker.</p>
-							<form onSubmit={handleLandingSubmit}>
-								<label for="landing-username">USERNAME</label>
-								<input
-									id="landing-username"
-									type="text"
-									autocomplete="username"
-									value={landingUsername()}
-									onInput={(e) => setLandingUsername(e.currentTarget.value)}
-									placeholder="username"
-								/>
-								<button type="submit">SIGN IN</button>
-							</form>
-						</section>
+						<Show
+							when={!error()}
+							fallback={
+								<section>
+									<h1>blkhole</h1>
+									<p role="alert">{error()}</p>
+									<button type="button" onClick={() => void loadSession()}>
+										RETRY
+									</button>
+								</section>
+							}
+						>
+							<section>
+								<h1>blkhole</h1>
+								<p>Self-hosted encrypted DNS blocker.</p>
+								<form onSubmit={handleLandingSubmit}>
+									<label for="landing-username">USERNAME</label>
+									<input
+										id="landing-username"
+										type="text"
+										autocomplete="username"
+										value={landingUsername()}
+										onInput={(e) => setLandingUsername(e.currentTarget.value)}
+										placeholder="username"
+									/>
+									<button type="submit">SIGN IN</button>
+								</form>
+							</section>
+						</Show>
 					}
 				>
 					{(user) => (

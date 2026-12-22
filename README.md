@@ -36,13 +36,15 @@ Open the invite link in your browser, register a Passkey, copy the MCP snippet i
 
 See [docs/docker.md](docs/docker.md) for all four Docker targets (`minimal`, `duckdb`, `unbound`, `full`), read-only GitOps config mounts, and Compose examples.
 
-### Bare Metal (`go install`)
+### Bare Metal (`go install` / from source)
 
 Requires Go 1.26+ (no C compiler needed):
 
 ```sh
 CGO_ENABLED=0 go install github.com/blkhole-sh/blkhole@latest
 ```
+
+When building from a local checkout, run `just build` so the frontend assets in `static/` are freshly compiled before `go build` embeds them. (Published releases on `main` ship with prebuilt `static/` assets automatically.)
 
 Run in standalone HTTPS/DoT/DoQ mode:
 

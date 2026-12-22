@@ -120,15 +120,22 @@ BLKHOLE_PID=""
 cleanup() {
     [ -n "$BLKHOLE_PID" ] && kill "$BLKHOLE_PID" 2>/dev/null || true
     [ -n "$UNBOUND_PID" ] && kill "$UNBOUND_PID" 2>/dev/null || true
-    wait
+    wait 2>/dev/null || true
 }
-trap cleanup TERM INT
+trap 'cleanup; exit 0' TERM INT
+# Catch HUP as a no-op (not SIG_IGN) so children keep default signal handling
+# while `docker kill -s HUP` via tini -g reloads blkhole without stopping supervision.
+trap ':' HUP
 
 unbound -d -c /etc/unbound/unbound.conf &
 UNBOUND_PID=$!
 
 # Brief grace period for Unbound to bind 127.0.0.1:5353 before blkhole starts
-sleep 1
+sleep 1 || true
+if ! kill -0 "$UNBOUND_PID" 2>/dev/null; then
+    echo "unbound failed to start" >&2
+    exit 1
+fi
 
 if [ "$#" -gt 0 ] && [ "$1" = "serve" ]; then
     shift
@@ -137,8 +144,23 @@ fi
 /blkhole serve "$@" &
 BLKHOLE_PID=$!
 
-wait "$BLKHOLE_PID"
-STATUS=$?
+# Supervise both Unbound and blkhole; exit non-zero if Unbound dies so Docker
+# restart policies recover the container instead of serving SERVFAIL indefinitely.
+STATUS=0
+while true; do
+    if ! kill -0 "$BLKHOLE_PID" 2>/dev/null; then
+        wait "$BLKHOLE_PID" || STATUS=$?
+        break
+    fi
+    if ! kill -0 "$UNBOUND_PID" 2>/dev/null; then
+        echo "unbound exited unexpectedly" >&2
+        wait "$UNBOUND_PID" || true
+        STATUS=1
+        break
+    fi
+    sleep 1 || true
+done
+
 cleanup
 exit "$STATUS"
 STARTSCRIPT
@@ -153,8 +175,8 @@ ENV BLKHOLE_UPSTREAM=127.0.0.1:5353
 EXPOSE 80 443/tcp 8080 853/tcp 853/udp
 VOLUME /data
 
-ENTRYPOINT ["/usr/bin/tini", "-g", "--"]
-CMD ["/app/start.sh"]
+ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/app/start.sh"]
+CMD ["serve"]
 
 # =============================================================================
 # Target 3: full (blkhole + Unbound recursive resolver + DuckDB SQL analytics)

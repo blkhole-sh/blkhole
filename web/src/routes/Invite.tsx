@@ -1,6 +1,7 @@
 import { useParams } from "@solidjs/router";
 import { createEffect, createSignal, For, Match, Show, Switch } from "solid-js";
 import {
+	ApiError,
 	beginInvite,
 	finishInvite,
 	getInvite,
@@ -14,7 +15,7 @@ import {
 } from "~/lib/mcpSnippets";
 import { createPasskeyCredential } from "~/lib/webauthn";
 
-type InviteStep = "loading" | "expired" | "identity" | "mcp" | "done";
+type InviteStep = "loading" | "expired" | "error" | "identity" | "mcp" | "done";
 
 export default function Invite() {
 	const params = useParams<{ hash: string }>();
@@ -27,10 +28,11 @@ export default function Invite() {
 	const [copied, setCopied] = createSignal(false);
 	const [busy, setBusy] = createSignal(false);
 	const [error, setError] = createSignal<string | null>(null);
+	const [retryNonce, setRetryNonce] = createSignal(0);
 
 	createEffect(
-		() => params.hash,
-		(hash) => {
+		() => ({ hash: params.hash, attempt: retryNonce() }),
+		({ hash }) => {
 			if (!hash) {
 				setStep("expired");
 				return;
@@ -46,9 +48,18 @@ export default function Invite() {
 					setUsername(info.username ?? "");
 					setStep("identity");
 				},
-				() => {
+				(err: unknown) => {
 					if (cancelled) return;
-					setStep("expired");
+					if (err instanceof ApiError && err.status === 404) {
+						setStep("expired");
+						return;
+					}
+					setError(
+						err instanceof Error
+							? err.message
+							: "Could not load invite. Please try again.",
+					);
+					setStep("error");
 				},
 			);
 
@@ -121,6 +132,14 @@ export default function Invite() {
 					<p>EXPIRED</p>
 					<h1>Invite no longer valid.</h1>
 					<p>Ask your admin for a new one.</p>
+				</Match>
+
+				<Match when={step() === "error"}>
+					<h1>Could not load invite.</h1>
+					<Show when={error()}>{(msg) => <p role="alert">{msg()}</p>}</Show>
+					<button type="button" onClick={() => setRetryNonce((n) => n + 1)}>
+						RETRY
+					</button>
 				</Match>
 
 				<Match when={step() === "identity" && invite()}>

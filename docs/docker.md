@@ -83,7 +83,7 @@ volumes:
   blkhole-data:
 ```
 
-> **Tip for single-file mounts:** Docker bind-mounts of a single file (`./config.yml:/etc/blkhole/config.yml:ro`) may not propagate editor atomic-rename `inotify` events into the container. After editing `config.yml`, run `docker exec blkhole /blkhole config reload` (or `docker kill -s HUP blkhole`).
+> **Tip for GitOps mounts:** Docker single-file bind-mounts (`./config.yml:/etc/blkhole/config.yml:ro`) stay pinned to the original inode when an editor (like Helix or Vim) saves via atomic rename — neither `fsnotify` nor `config reload` / `SIGHUP` will see the replacement until the container is recreated. For seamless live reloads, mount the parent directory instead (e.g. `./config:/etc/blkhole:ro`).
 
 ### Option 3: Local Development (Plain HTTP)
 
