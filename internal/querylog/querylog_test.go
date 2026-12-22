@@ -3,6 +3,7 @@ package querylog
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -269,7 +270,7 @@ func TestEngineGetLogsGetStatsTimezoneAndExport(t *testing.T) {
 
 	// ExportParquet merges compacted + live files into one readable Parquet stream.
 	var buf bytes.Buffer
-	count, err := eng.ExportParquet(&buf, "ari", nil, nil)
+	count, err := eng.ExportParquet(t.Context(), &buf, "ari", nil, nil)
 	if err != nil {
 		t.Fatalf("ExportParquet: %v", err)
 	}
@@ -282,6 +283,14 @@ func TestEngineGetLogsGetStatsTimezoneAndExport(t *testing.T) {
 	n, _ := reader.Read(exported)
 	if n != 4 {
 		t.Fatalf("exported parquet readable rows = %d, want 4", n)
+	}
+
+	// Canceled context aborts ExportParquet promptly.
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var canceledBuf bytes.Buffer
+	if _, err := eng.ExportParquet(canceledCtx, &canceledBuf, "ari", nil, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ExportParquet(canceled) = %v, want context.Canceled", err)
 	}
 }
 
@@ -338,5 +347,166 @@ func TestEngineDeleteUserLogsUnderConcurrentTraffic(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Fatalf("expected 0 logs after delete, got %d", len(got))
+	}
+}
+
+func TestEngineFractionalFromLowerBoundNotRoundedDown(t *testing.T) {
+	var now time.Time
+	eng := NewEngine(Options{
+		LogsDir:       t.TempDir(),
+		FlushInterval: time.Hour,
+		Now:           func() time.Time { return now },
+	})
+
+	now = time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	eng.Enqueue("ari", "macbook", "before.example", true)
+	now = time.Date(2026, 12, 21, 12, 0, 1, 0, time.UTC)
+	eng.Enqueue("ari", "macbook", "after.example", true)
+
+	// Fractional lower bound 12:00:00.500Z must NOT include 12:00:00Z.
+	from := time.Date(2026, 12, 21, 12, 0, 0, 500_000_000, time.UTC)
+	to := time.Date(2026, 12, 21, 12, 0, 1, 500_000_000, time.UTC)
+
+	logs, err := eng.GetLogs("ari", LogFilter{From: &from, To: &to})
+	if err != nil {
+		t.Fatalf("GetLogs: %v", err)
+	}
+	if len(logs) != 1 || logs[0].Domain != "after.example" {
+		t.Fatalf("GetLogs fractional from = %+v, want only after.example", logs)
+	}
+
+	stats, err := eng.GetStats("ari", StatsOptions{GroupBy: "domain", From: &from, To: &to})
+	if err != nil {
+		t.Fatalf("GetStats: %v", err)
+	}
+	if stats.TotalQueries != 1 {
+		t.Fatalf("GetStats TotalQueries = %d, want 1", stats.TotalQueries)
+	}
+
+	var buf bytes.Buffer
+	exported, err := eng.ExportParquet(t.Context(), &buf, "ari", &from, &to)
+	if err != nil || exported != 1 {
+		t.Fatalf("ExportParquet = (%d, %v), want (1, nil)", exported, err)
+	}
+}
+
+func TestEngineFlushRetainsOnlyUnwrittenDaysOnPartialFailure(t *testing.T) {
+	var now time.Time
+	logsDir := t.TempDir()
+	eng := NewEngine(Options{
+		LogsDir:       logsDir,
+		FlushInterval: time.Hour,
+		Now:           func() time.Time { return now },
+	})
+
+	// Enqueue entries on two separate UTC days.
+	now = time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	eng.Enqueue("ari", "macbook", "day1.example", false)
+	now = time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	eng.Enqueue("ari", "macbook", "day2.example", true)
+
+	// Block only day2's directory by placing a regular file where logs/ari/2026-12-21 should be.
+	userDir := filepath.Join(logsDir, "ari")
+	if err := os.MkdirAll(userDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	blockerFile := filepath.Join(userDir, "2026-12-21")
+	if err := os.WriteFile(blockerFile, []byte("block-mkdir"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// First flush succeeds for day1 and fails for day2, retaining ONLY day2 in memory.
+	if err := eng.FlushUser("ari"); err == nil {
+		t.Fatal("expected FlushUser error when day2 directory is blocked")
+	}
+
+	// Remove the blocker file and flush again: day2 is written, day1 is NOT duplicated.
+	if err := os.Remove(blockerFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.FlushUser("ari"); err != nil {
+		t.Fatalf("retry FlushUser: %v", err)
+	}
+
+	got, err := eng.GetLogs("ari", LogFilter{})
+	if err != nil {
+		t.Fatalf("GetLogs: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("GetLogs len = %d, want 2 (no loss and no duplication): %+v", len(got), got)
+	}
+}
+
+func TestEngineCompactionCrashRecoveryAndStaleTempCleanup(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	eng := NewEngine(Options{
+		LogsDir:       t.TempDir(),
+		FlushInterval: time.Hour,
+		RetentionDays: func() int { return 90 },
+		Now:           func() time.Time { return now },
+	})
+
+	// Simulate an interrupted compaction where 2026-12-20.parquet was atomically
+	// written with metadata recording batch1.parquet, but batchDir was not removed yet.
+	userDir := filepath.Join(eng.LogsDir(), "ari")
+	batchDir := filepath.Join(userDir, "2026-12-20")
+	entry1 := Entry{TS: time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC).Unix(), Device: "macbook", Domain: "same.example", Blocked: true}
+	entryLate := Entry{TS: time.Date(2026, 12, 20, 11, 0, 0, 0, time.UTC).Unix(), Device: "macbook", Domain: "same.example", Blocked: true}
+
+	if err := writeParquetAtomic(filepath.Join(batchDir, "1001.parquet"), []Entry{entry1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeParquetAtomic(
+		filepath.Join(userDir, "2026-12-20.parquet"),
+		[]Entry{entry1},
+		parquet.KeyValueMetadata(compactedBatchesMetaKey, "1001.parquet"),
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Even before compaction retries, GetLogs must skip already-merged 1001.parquet (no duplicate!).
+	got, err := eng.GetLogs("ari", LogFilter{})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("GetLogs before retry = (%d, %v), want (1, nil)", len(got), err)
+	}
+
+	// 2. Add a genuine late-arriving batch (1002.parquet) with an identical DNS query row,
+	//    plus one stale abandoned temp file (> 2h old) and one fresh temp file.
+	if err := writeParquetAtomic(filepath.Join(batchDir, "1002.parquet"), []Entry{entryLate}); err != nil {
+		t.Fatal(err)
+	}
+	staleTmp := filepath.Join(userDir, ".blkhole-stale.parquet.tmp")
+	freshTmp := filepath.Join(userDir, ".blkhole-fresh.parquet.tmp")
+	if err := os.WriteFile(staleTmp, []byte("abandoned"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := now.Add(-2 * time.Hour)
+	if err := os.Chtimes(staleTmp, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(freshTmp, []byte("active"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(freshTmp, now, now); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. CompactAndPrune merges only 1002.parquet (total 2 rows, NOT 3!), removes batchDir,
+	//    and sweeps only the stale temp file.
+	if err := eng.CompactAndPrune(); err != nil {
+		t.Fatalf("CompactAndPrune: %v", err)
+	}
+	rows, err := parquet.ReadFile[Entry](filepath.Join(userDir, "2026-12-20.parquet"))
+	if err != nil {
+		t.Fatalf("read compacted daily file: %v", err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("compacted row count = %d, want 2 (1001 not replayed, 1002 merged)", len(rows))
+	}
+	if _, err := os.Stat(staleTmp); !os.IsNotExist(err) {
+		t.Fatalf("expected stale temp file removed, err=%v", err)
+	}
+	if _, err := os.Stat(freshTmp); err != nil {
+		t.Fatalf("expected fresh temp file kept, err=%v", err)
 	}
 }

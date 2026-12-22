@@ -221,7 +221,9 @@ func RunServe(flags ServeFlags, webSubFS fs.FS, devMode string) error {
 	})
 
 	// Start non-blocking Parquet query log batching, periodic flushing, and daily compaction.
-	a.queryLog.Start(ctx)
+	// Use context.Background() rather than the signal context so Stop() performs the single
+	// final drain AFTER g.Wait() finishes quiescing all DNS and HTTP servers.
+	a.queryLog.Start(context.Background())
 
 	// Start local admin Unix-socket IPC server (0600) now that blkhole.lock is held.
 	ipcSrv := ipc.NewServer(ipc.ServerConfig{

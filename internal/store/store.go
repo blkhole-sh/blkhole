@@ -847,6 +847,14 @@ func (s *Store) CompleteInviteRegistration(hash, chosenUsername, webauthnUserID 
 	s.users[targetUser] = newEntry
 	s.usersMu.Unlock()
 
+	// Remove any orphaned logs/<name>/ directory left behind by an interrupted
+	// deletion before a server restart so a new account cannot inherit old logs.
+	if err := os.RemoveAll(s.paths.UserLogsDir(targetUser)); err != nil {
+		s.rollbackNewUser(targetUser, newEntry)
+		restoreInvite()
+		return "", "", fmt.Errorf("clean orphaned logs for %q: %w", targetUser, err)
+	}
+
 	// Persist both YAML files atomically; roll back map reservation on pre-rename
 	// disk errors, but treat post-rename ErrDirSync as committed so disk and RAM agree.
 	var dirSyncErr error

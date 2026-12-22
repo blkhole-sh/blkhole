@@ -8,6 +8,8 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -50,12 +52,26 @@ type Options struct {
 
 type queuedEvent struct {
 	username string
+	gen      uint64
 	entry    Entry
+}
+
+// userLogState serializes disk operations and tracks clear/acceptance
+// generations for a single user without ever blocking DNS Enqueue calls.
+type userLogState struct {
+	mu        sync.Mutex
+	clearGen  atomic.Uint64
+	accepted  atomic.Uint64
+	processed atomic.Uint64
 }
 
 // Engine buffers DNS query events off the resolver hotpath, writes atomic
 // Parquet batches per user, compacts completed days, enforces retention, and
 // serves Pure-Go log/stats queries and Parquet exports.
+//
+// Lock ordering invariant (strictly acyclic):
+//   - userLocksMu and enqMu are leaf locks (never acquire another lock).
+//   - userLogState.mu -> bufMu (never reversed).
 type Engine struct {
 	logsDir             string
 	flushInterval       time.Duration
@@ -66,14 +82,15 @@ type Engine struct {
 	userTimezone        func(string) string
 	now                 func() time.Time
 
+	enqMu   sync.Mutex
 	ch      chan queuedEvent
 	dropped atomic.Int64
 
 	bufMu   sync.Mutex
 	buffers map[string][]Entry
 
-	userLocksMu sync.Mutex
-	userLocks   map[string]*sync.Mutex
+	userLocksMu sync.RWMutex
+	userStates  map[string]*userLogState
 
 	lastNano atomic.Int64
 
@@ -121,7 +138,7 @@ func NewEngine(opts Options) *Engine {
 		now:                 opts.Now,
 		ch:                  make(chan queuedEvent, opts.QueueSize),
 		buffers:             make(map[string][]Entry),
-		userLocks:           make(map[string]*sync.Mutex),
+		userStates:          make(map[string]*userLogState),
 	}
 }
 
@@ -138,8 +155,14 @@ func (e *Engine) Enqueue(username, device, domain string, blocked bool) {
 	if username == "" || domain == "" {
 		return
 	}
+	us := e.userState(username)
+
+	// Guard the non-blocking send + accepted counter with enqMu so accepted
+	// never trails behind a channel item observed by the worker.
+	e.enqMu.Lock()
 	ev := queuedEvent{
 		username: username,
+		gen:      us.clearGen.Load(),
 		entry: Entry{
 			TS:      e.now().Unix(),
 			Device:  device,
@@ -149,9 +172,11 @@ func (e *Engine) Enqueue(username, device, domain string, blocked bool) {
 	}
 	select {
 	case e.ch <- ev:
+		us.accepted.Add(1)
 	default:
 		e.dropped.Add(1)
 	}
+	e.enqMu.Unlock()
 }
 
 // Start launches the background batching, periodic flush, and maintenance worker.
@@ -213,10 +238,11 @@ func (e *Engine) run(ctx context.Context, stopCh <-chan struct{}, doneCh chan<- 
 			}
 			return
 		case ev := <-e.ch:
-			// Append incoming event and flush immediately once this user hits MaxBatchSize.
+			// Append incoming event (unless invalidated by a newer DeleteUserLogs)
+			// and flush immediately once this user hits MaxBatchSize.
 			shouldFlush := false
 			e.bufMu.Lock()
-			e.buffers[ev.username] = append(e.buffers[ev.username], ev.entry)
+			e.bufferEventLocked(ev)
 			if len(e.buffers[ev.username]) >= e.maxBatchSize {
 				shouldFlush = true
 			}
@@ -239,16 +265,32 @@ func (e *Engine) run(ctx context.Context, stopCh <-chan struct{}, doneCh chan<- 
 	}
 }
 
-// FlushUser drains currently queued events and synchronously flushes any
-// pending batch for username to atomic Parquet files on disk.
+// FlushUser waits for all events accepted for username prior to entry, drains
+// queued events, and synchronously flushes username's pending batch to Parquet
+// while holding username's disk lock so neither DeleteUserLogs nor readers can
+// race with a detached batch.
 func (e *Engine) FlushUser(username string) error {
 	if username == "" {
 		return nil
 	}
 
-	// Drain queued events into per-user maps, then detach only this user's slice.
+	us := e.userState(username)
+	us.mu.Lock()
+	defer us.mu.Unlock()
+
+	return e.flushUserLocked(username, us)
+}
+
+// flushUserLocked drains accepted events for username and persists them while
+// the caller holds us.mu. Any unwritten day batches on write failure are
+// retained in e.buffers for retry on the next flush.
+func (e *Engine) flushUserLocked(username string, us *userLogState) error {
+	// Wait until every event accepted before this call has moved from e.ch
+	// (including any event popped by run()) into e.buffers.
+	e.waitAndDrainUser(us)
+
 	e.bufMu.Lock()
-	e.drainQueueLocked()
+	startGen := us.clearGen.Load()
 	entries := e.buffers[username]
 	delete(e.buffers, username)
 	e.bufMu.Unlock()
@@ -256,47 +298,108 @@ func (e *Engine) FlushUser(username string) error {
 	if len(entries) == 0 {
 		return nil
 	}
-	return e.writeUserBatch(username, entries)
+
+	unwritten, err := e.writeUserBatchLocked(username, entries)
+	if len(unwritten) > 0 {
+		// Re-queue only unwritten day entries (bounded to prevent unbounded growth
+		// on persistent disk errors) unless DeleteUserLogs invalidated this generation.
+		e.bufMu.Lock()
+		if us.clearGen.Load() == startGen {
+			combined := append(unwritten, e.buffers[username]...)
+			maxRetain := max(e.maxBatchSize*4, 2000)
+			if len(combined) > maxRetain {
+				combined = combined[len(combined)-maxRetain:]
+			}
+			e.buffers[username] = combined
+		}
+		e.bufMu.Unlock()
+	}
+	return err
 }
 
-// FlushAll drains the queue and flushes pending batches for all users.
+// FlushAll drains the queue and flushes pending batches for every user,
+// acquiring each user's disk lock before detaching their buffer so concurrent
+// DeleteUserLogs or readers never observe detached in-flight batches.
 func (e *Engine) FlushAll() error {
+	// Snapshot all known users and drain any currently queued channel items first.
 	e.bufMu.Lock()
 	e.drainQueueLocked()
-	pending := e.buffers
-	e.buffers = make(map[string][]Entry)
+	users := make([]string, 0, len(e.buffers))
+	for username, entries := range e.buffers {
+		if len(entries) > 0 {
+			users = append(users, username)
+		}
+	}
 	e.bufMu.Unlock()
 
-	var firstErr error
-	for username, entries := range pending {
-		if len(entries) == 0 {
-			continue
+	// Also include any user that has accepted events currently in flight in run().
+	e.userLocksMu.RLock()
+	for username, us := range e.userStates {
+		if us.accepted.Load() > us.processed.Load() && !slices.Contains(users, username) {
+			users = append(users, username)
 		}
-		if err := e.writeUserBatch(username, entries); err != nil && firstErr == nil {
+	}
+	e.userLocksMu.RUnlock()
+
+	slices.Sort(users)
+
+	var firstErr error
+	for _, username := range users {
+		if err := e.FlushUser(username); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
 	return firstErr
 }
 
-// DeleteUserLogs discards any buffered entries for username and removes
-// logs/<username>/ atomically under that user's log lock.
+// DeleteUserLogs invalidates all queued, in-flight, and buffered entries for
+// username and removes logs/<username>/ atomically under that user's log lock.
 func (e *Engine) DeleteUserLogs(username string) error {
 	if username == "" {
 		return nil
 	}
 
-	userMu := e.userLock(username)
-	userMu.Lock()
-	defer userMu.Unlock()
+	us := e.userState(username)
+	us.mu.Lock()
+	defer us.mu.Unlock()
 
-	// Drain already-queued entries so none remain in the channel for this user, then drop them.
+	// Advance clearGen BEFORE draining so any event accepted prior to this call
+	// (including one currently popped by run() before bufMu.Lock) is discarded.
+	us.clearGen.Add(1)
+	e.waitAndDrainUser(us)
+
 	e.bufMu.Lock()
-	e.drainQueueLocked()
 	delete(e.buffers, username)
 	e.bufMu.Unlock()
 
 	return os.RemoveAll(filepath.Join(e.logsDir, username))
+}
+
+// waitAndDrainUser drains e.ch under bufMu and yields briefly until every event
+// accepted for us prior to entry has been processed (either buffered or discarded).
+func (e *Engine) waitAndDrainUser(us *userLogState) {
+	target := us.accepted.Load()
+	for {
+		e.bufMu.Lock()
+		e.drainQueueLocked()
+		e.bufMu.Unlock()
+
+		if us.processed.Load() >= target {
+			return
+		}
+		runtime.Gosched()
+	}
+}
+
+// bufferEventLocked appends ev to e.buffers if its clear generation is still
+// current, and advances the user's processed sequence counter.
+// Caller must hold e.bufMu.
+func (e *Engine) bufferEventLocked(ev queuedEvent) {
+	us := e.userState(ev.username)
+	if ev.gen == us.clearGen.Load() {
+		e.buffers[ev.username] = append(e.buffers[ev.username], ev.entry)
+	}
+	us.processed.Add(1)
 }
 
 // drainQueueLocked moves all currently buffered channel items into e.buffers.
@@ -305,23 +408,21 @@ func (e *Engine) drainQueueLocked() {
 	for {
 		select {
 		case ev := <-e.ch:
-			e.buffers[ev.username] = append(e.buffers[ev.username], ev.entry)
+			e.bufferEventLocked(ev)
 		default:
 			return
 		}
 	}
 }
 
-// writeUserBatch persists entries for username grouped by UTC calendar day into
-// atomic Parquet batch files under logs/<username>/YYYY-MM-DD/<unix_nano>.parquet.
-func (e *Engine) writeUserBatch(username string, entries []Entry) error {
-	userMu := e.userLock(username)
-	userMu.Lock()
-	defer userMu.Unlock()
-
+// writeUserBatchLocked persists entries for username grouped by UTC calendar day
+// into atomic Parquet batch files under logs/<username>/YYYY-MM-DD/<unix_nano>.parquet.
+// Caller must hold us.mu. Returns any entries belonging to days whose write failed
+// so callers can retain only unwritten entries without duplicating successful days.
+func (e *Engine) writeUserBatchLocked(username string, entries []Entry) ([]Entry, error) {
 	// Never recreate log directories for users that have already been deleted.
 	if !e.userExists(username) {
-		return nil
+		return nil, nil
 	}
 
 	// Group rows by UTC date so each file lives in the matching YYYY-MM-DD folder.
@@ -330,27 +431,52 @@ func (e *Engine) writeUserBatch(username string, entries []Entry) error {
 		day := time.Unix(entry.TS, 0).UTC().Format("2006-01-02")
 		byDay[day] = append(byDay[day], entry)
 	}
+	days := make([]string, 0, len(byDay))
+	for day := range byDay {
+		days = append(days, day)
+	}
+	slices.Sort(days)
 
-	for day, dayEntries := range byDay {
+	var (
+		unwritten []Entry
+		firstErr  error
+	)
+	for _, day := range days {
+		dayEntries := byDay[day]
 		filename := fmt.Sprintf("%d.parquet", e.nextNano())
 		targetPath := filepath.Join(e.logsDir, username, day, filename)
 		if err := writeParquetAtomic(targetPath, dayEntries); err != nil {
-			return fmt.Errorf("write query log batch %q: %w", targetPath, err)
+			if firstErr == nil {
+				firstErr = fmt.Errorf("write query log batch %q: %w", targetPath, err)
+			}
+			unwritten = append(unwritten, dayEntries...)
 		}
 	}
-	return nil
+	return unwritten, firstErr
+}
+
+// userState returns the per-user synchronization and generation state for username.
+func (e *Engine) userState(username string) *userLogState {
+	e.userLocksMu.RLock()
+	us, ok := e.userStates[username]
+	e.userLocksMu.RUnlock()
+	if ok {
+		return us
+	}
+
+	e.userLocksMu.Lock()
+	defer e.userLocksMu.Unlock()
+	if us, ok = e.userStates[username]; ok {
+		return us
+	}
+	us = &userLogState{}
+	e.userStates[username] = us
+	return us
 }
 
 // userLock returns the dedicated mutex serializing disk operations for username.
 func (e *Engine) userLock(username string) *sync.Mutex {
-	e.userLocksMu.Lock()
-	defer e.userLocksMu.Unlock()
-	mu, ok := e.userLocks[username]
-	if !ok {
-		mu = &sync.Mutex{}
-		e.userLocks[username] = mu
-	}
-	return mu
+	return &e.userState(username).mu
 }
 
 // nextNano returns a strictly monotonically increasing nanosecond timestamp so
@@ -371,7 +497,7 @@ func (e *Engine) nextNano() int64 {
 
 // writeParquetAtomic writes entries as a ZSTD-compressed Parquet file via
 // temp-file + fsync + os.Rename so readers never observe partial files.
-func writeParquetAtomic(targetPath string, entries []Entry) error {
+func writeParquetAtomic(targetPath string, entries []Entry, extraOpts ...parquet.WriterOption) error {
 	dir := filepath.Dir(targetPath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create directory %q: %w", dir, err)
@@ -395,7 +521,11 @@ func writeParquetAtomic(targetPath string, entries []Entry) error {
 	}
 
 	// Write rows using ZSTD compression and flush Parquet footer before fsync.
-	pw := parquet.NewGenericWriter[Entry](tmp, parquet.Compression(&parquet.Zstd))
+	writerOpts := make([]parquet.WriterOption, 0, 1+len(extraOpts))
+	writerOpts = append(writerOpts, parquet.Compression(&parquet.Zstd))
+	writerOpts = append(writerOpts, extraOpts...)
+
+	pw := parquet.NewGenericWriter[Entry](tmp, writerOpts...)
 	if len(entries) > 0 {
 		if _, err := pw.Write(entries); err != nil {
 			_ = pw.Close()

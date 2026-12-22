@@ -964,3 +964,31 @@ func TestConcurrentDeleteUserExclusiveCleanupOwnership(t *testing.T) {
 		t.Fatalf("first DeleteUser: %v", err)
 	}
 }
+
+func TestCompleteInviteRegistrationClearsOrphanedLogsDir(t *testing.T) {
+	paths := testPaths(t)
+	s, err := Open(paths, Options{AutoSeedConfig: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate an orphaned logs/ari directory left behind after an interrupted deletion + restart.
+	orphanFile := filepath.Join(paths.UserLogsDir("ari"), "2026-12-20.parquet")
+	if err := os.MkdirAll(filepath.Dir(orphanFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(orphanFile, []byte("old-user-data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	inv, err := s.CreateInvite(InviteNew, "ari", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.CompleteInviteRegistration(inv.Hash, "", "uid-fresh", samplePasskey("pk1", "Mac")); err != nil {
+		t.Fatalf("CompleteInviteRegistration: %v", err)
+	}
+	if _, err := os.Stat(orphanFile); !os.IsNotExist(err) {
+		t.Fatalf("expected orphaned log file removed on fresh registration, err=%v", err)
+	}
+}

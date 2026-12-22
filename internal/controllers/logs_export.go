@@ -2,6 +2,8 @@ package controllers
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -57,9 +59,13 @@ func (c *logsExportController) Export(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Render merged Parquet into a buffer first so read errors can still return JSON 500.
+	// Render merged Parquet into a buffer first so read errors can still return JSON 500,
+	// while propagating r.Context() to abort promptly if the client disconnects.
 	var buf bytes.Buffer
-	if _, err := c.queryLog.ExportParquet(&buf, username, from, to); err != nil {
+	if _, err := c.queryLog.ExportParquet(r.Context(), &buf, username, from, to); err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return
+		}
 		writeJSONError(w, http.StatusInternalServerError, "failed to export query logs")
 		return
 	}
