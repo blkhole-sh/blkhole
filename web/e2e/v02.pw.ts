@@ -67,14 +67,13 @@ test("open invite 3-step registration wizard with virtual passkey", async ({
 	await expect(page.getByText("blkhole.sh/ari")).toBeVisible();
 	await page.getByRole("button", { name: "CONTINUE WITH PASSKEY" }).click();
 
-	// Step 2: MCP Setup with pre-filled token and client tabs.
+	// Step 2: MCP Setup with pre-filled token and generic Streamable HTTP snippet.
 	await expect(page.getByText("MCP SETUP")).toBeVisible();
 	await expect(
 		page.getByRole("heading", { name: "Connect your agent." }),
 	).toBeVisible();
 	await expect(page.locator("code")).toContainText("blk_first_token");
-	await page.getByRole("tab", { name: "Cursor" }).click();
-	await expect(page.locator("code")).toContainText("mcpServers");
+	await expect(page.locator("code")).toContainText("streamable-http");
 	expect(finishedPayload?.challenge_id).toBe("ch-open-1");
 
 	// Step 3: Handoff.

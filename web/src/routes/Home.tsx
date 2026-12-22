@@ -15,11 +15,7 @@ import {
 	regenerateMCPToken,
 	setLogging,
 } from "~/lib/api";
-import {
-	buildMCPSnippet,
-	MCP_CLIENT_TABS,
-	type MCPClientTab,
-} from "~/lib/mcpSnippets";
+import { buildMCPSnippet } from "~/lib/mcpSnippets";
 import { createPasskeyCredential, getPasskeyAssertion } from "~/lib/webauthn";
 
 export default function Home() {
@@ -32,7 +28,6 @@ export default function Home() {
 	const [busy, setBusy] = createSignal(false);
 
 	// MCP section state
-	const [mcpTab, setMcpTab] = createSignal<MCPClientTab>("claude");
 	const [revealedToken, setRevealedToken] = createSignal<string | undefined>(
 		undefined,
 	);
@@ -100,7 +95,7 @@ export default function Home() {
 	}
 
 	async function handleCopySnippet(mcpURL: string) {
-		const text = buildMCPSnippet(mcpTab(), mcpURL, revealedToken());
+		const text = buildMCPSnippet(mcpURL, revealedToken());
 		try {
 			await navigator.clipboard.writeText(text);
 			setCopied(true);
@@ -295,24 +290,18 @@ export default function Home() {
 
 							<section aria-labelledby="section-mcp">
 								<h2 id="section-mcp">MCP</h2>
-								<p>{user().mcp_url}</p>
-								<div role="tablist" aria-label="MCP client">
-									<For each={MCP_CLIENT_TABS}>
-										{(tab) => (
-											<button
-												type="button"
-												role="tab"
-												aria-selected={mcpTab() === tab.id ? "true" : "false"}
-												onClick={() => setMcpTab(tab.id)}
-											>
-												{tab.label}
-											</button>
-										)}
-									</For>
-								</div>
+								<p>
+									Add a remote Streamable HTTP MCP server in your agent using
+									this URL and Bearer token.
+								</p>
+								<p>URL: {user().mcp_url}</p>
+								<p>Transport: Streamable HTTP</p>
+								<Show when={revealedToken()}>
+									{(token) => <p>Bearer token: {token()}</p>}
+								</Show>
 								<pre>
 									<code>
-										{buildMCPSnippet(mcpTab(), user().mcp_url, revealedToken())}
+										{buildMCPSnippet(user().mcp_url, revealedToken())}
 									</code>
 								</pre>
 								<button
