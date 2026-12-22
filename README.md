@@ -1,6 +1,6 @@
 # blkhole
 
-Self-hosted encrypted DNS blocker with YAML config, Passkey login, Parquet query logs, and an embedded MCP server. Ships as a single Pure-Go binary with no C dependencies.
+Self-hosted encrypted DNS that blocks ads, trackers, and distractions. One Go binary. Configurable via YAML & MCP. Let's Encrypt for certificates.
 
 ## Overview
 
