@@ -1,5 +1,5 @@
 import { useParams } from "@solidjs/router";
-import { createEffect, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createEffect, createSignal, Match, Show, Switch } from "solid-js";
 import {
 	ApiError,
 	beginInvite,
@@ -8,11 +8,7 @@ import {
 	type InviteFinishResult,
 	type InviteInfo,
 } from "~/lib/api";
-import {
-	buildMCPSnippet,
-	MCP_CLIENT_TABS,
-	type MCPClientTab,
-} from "~/lib/mcpSnippets";
+import { buildMCPSnippet } from "~/lib/mcpSnippets";
 import { createPasskeyCredential } from "~/lib/webauthn";
 
 type InviteStep = "loading" | "expired" | "error" | "identity" | "mcp" | "done";
@@ -24,7 +20,6 @@ export default function Invite() {
 	const [invite, setInvite] = createSignal<InviteInfo | null>(null);
 	const [username, setUsername] = createSignal("");
 	const [result, setResult] = createSignal<InviteFinishResult | null>(null);
-	const [mcpTab, setMcpTab] = createSignal<MCPClientTab>("claude");
 	const [copied, setCopied] = createSignal(false);
 	const [busy, setBusy] = createSignal(false);
 	const [error, setError] = createSignal<string | null>(null);
@@ -101,11 +96,7 @@ export default function Invite() {
 	async function handleCopy() {
 		const finished = result();
 		if (!finished) return;
-		const snippet = buildMCPSnippet(
-			mcpTab(),
-			finished.mcp_url,
-			finished.mcp_token,
-		);
+		const snippet = buildMCPSnippet(finished.mcp_url, finished.mcp_token);
 		try {
 			await navigator.clipboard.writeText(snippet);
 			setCopied(true);
@@ -211,27 +202,16 @@ export default function Invite() {
 						<>
 							<p>MCP SETUP</p>
 							<h1>Connect your agent.</h1>
-							<div role="tablist" aria-label="MCP client">
-								<For each={MCP_CLIENT_TABS}>
-									{(tab) => (
-										<button
-											type="button"
-											role="tab"
-											aria-selected={mcpTab() === tab.id ? "true" : "false"}
-											onClick={() => setMcpTab(tab.id)}
-										>
-											{tab.label}
-										</button>
-									)}
-								</For>
-							</div>
+							<p>
+								Add a remote Streamable HTTP MCP server in your agent using this
+								URL and Bearer token (shown once).
+							</p>
+							<p>URL: {finished().mcp_url}</p>
+							<p>Transport: Streamable HTTP</p>
+							<p>Bearer token: {finished().mcp_token}</p>
 							<pre>
 								<code>
-									{buildMCPSnippet(
-										mcpTab(),
-										finished().mcp_url,
-										finished().mcp_token,
-									)}
+									{buildMCPSnippet(finished().mcp_url, finished().mcp_token)}
 								</code>
 							</pre>
 							<Show when={error()}>{(msg) => <p role="alert">{msg()}</p>}</Show>

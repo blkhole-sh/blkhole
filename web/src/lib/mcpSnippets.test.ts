@@ -5,29 +5,17 @@ describe("buildMCPSnippet", () => {
 	const url = "https://blkhole.sh/mcp";
 
 	test("redacts token when omitted", () => {
-		const claude = buildMCPSnippet("claude", url);
-		expect(claude).toContain(url);
-		expect(claude).toContain("<YOUR_MCP_TOKEN>");
-
-		const codex = buildMCPSnippet("codex", url);
-		expect(codex).toContain('url = "https://blkhole.sh/mcp"');
-		expect(codex).toContain("<YOUR_MCP_TOKEN>");
+		const parsed = JSON.parse(buildMCPSnippet(url));
+		expect(parsed.url).toBe(url);
+		expect(parsed.transport).toBe("streamable-http");
+		expect(parsed.headers.Authorization).toBe("Bearer <YOUR_MCP_TOKEN>");
 	});
 
-	test("embeds plaintext token across all four client tabs", () => {
+	test("embeds plaintext token when provided", () => {
 		const token = "blk_secret123";
-		expect(buildMCPSnippet("claude", url, token)).toContain(`Bearer ${token}`);
-		expect(buildMCPSnippet("codex", url, token)).toContain(`Bearer ${token}`);
-
-		const cursor = JSON.parse(buildMCPSnippet("cursor", url, token));
-		expect(cursor.mcpServers.blkhole.url).toBe(url);
-		expect(cursor.mcpServers.blkhole.headers.Authorization).toBe(
-			`Bearer ${token}`,
-		);
-
-		const generic = JSON.parse(buildMCPSnippet("json", url, token));
-		expect(generic.url).toBe(url);
-		expect(generic.transport).toBe("streamable-http");
-		expect(generic.headers.Authorization).toBe(`Bearer ${token}`);
+		const parsed = JSON.parse(buildMCPSnippet(url, token));
+		expect(parsed.url).toBe(url);
+		expect(parsed.transport).toBe("streamable-http");
+		expect(parsed.headers.Authorization).toBe(`Bearer ${token}`);
 	});
 });
