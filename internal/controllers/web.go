@@ -127,7 +127,6 @@ type loggingSectionData struct {
 
 type homePageData struct {
 	basePageData
-	Username string
 	MCP      mcpSectionData
 	Passkeys passkeysSectionData
 	Devices  devicesSectionData
@@ -188,7 +187,7 @@ func (c *webController) Home(w http.ResponseWriter, r *http.Request) {
 	if c.auth != nil && c.store != nil {
 		if username, err := c.auth.VerifySessionRequest(r); err == nil {
 			if userCfg, userAuth, err := c.store.GetUser(username); err == nil {
-				c.renderer.RenderPage(w, http.StatusOK, "home.html", c.buildHomeData(username, userCfg, userAuth))
+				c.renderer.RenderPage(w, http.StatusOK, "home.html", c.buildHomeData(userCfg, userAuth))
 				return
 			}
 		}
@@ -432,13 +431,12 @@ func (c *webController) DeleteLogs(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (c *webController) buildHomeData(username string, userCfg *config.UserConfig, userAuth *config.UserAuth) homePageData {
+func (c *webController) buildHomeData(userCfg *config.UserConfig, userAuth *config.UserAuth) homePageData {
 	return homePageData{
 		basePageData: basePageData{
 			Revision: c.revision,
 			NeedsJS:  true,
 		},
-		Username: username,
 		MCP:      c.buildMCPData("", ""),
 		Passkeys: buildPasskeysData(userAuth, ""),
 		Devices:  buildDevicesData(userCfg, ""),

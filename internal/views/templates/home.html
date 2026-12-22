@@ -1,15 +1,13 @@
 {{- define "content" -}}
 <main>
 	<header>
-		<span>blkhole</span>
-		<span>{{ .Username }}</span>
+		<h1>blkhole</h1>
 		<form method="post" action="/setup/logout">
-			<button type="submit">SIGN OUT</button>
+			<button type="submit">Sign out</button>
 		</form>
 	</header>
 
 	<p>Manage devices, lists, schedules, and logs via your agent.</p>
-	<p role="alert" data-wa-error hidden></p>
 
 	{{ template "partial-mcp" .MCP }}
 	{{ template "partial-passkeys" .Passkeys }}

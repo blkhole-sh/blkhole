@@ -272,7 +272,7 @@ func TestWebAuthenticatedHomeAndHTMXPartials(t *testing.T) {
 	req.AddCookie(cookie)
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "QUERY LOGGING (OFF)") {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Query logging (off)") {
 		t.Fatalf("PUT /setup/logging OFF = %d body=%s", w.Code, w.Body.String())
 	}
 	req = httptest.NewRequest(http.MethodPut, "/setup/logging", strings.NewReader("enabled=true"))
@@ -280,7 +280,7 @@ func TestWebAuthenticatedHomeAndHTMXPartials(t *testing.T) {
 	req.AddCookie(cookie)
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "QUERY LOGGING (ON)") {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Query logging (on)") {
 		t.Fatalf("PUT /setup/logging ON = %d body=%s", w.Code, w.Body.String())
 	}
 

@@ -1,6 +1,6 @@
 {{- define "partial-passkeys" -}}
 <section id="section-passkeys" aria-labelledby="heading-passkeys">
-	<h2 id="heading-passkeys">PASSKEYS</h2>
+	<h2 id="heading-passkeys">Passkeys</h2>
 	{{- if .Error }}
 	<p role="alert">{{ .Error }}</p>
 	{{- end }}
@@ -15,7 +15,7 @@
 				hx-target="#section-passkeys"
 				hx-swap="outerHTML"
 				{{- if le (len $.Passkeys) 1 }} disabled{{- end }}
-			>REMOVE</button>
+			>Remove</button>
 		</li>
 		{{- end }}
 	</ul>
@@ -27,9 +27,9 @@
 		data-refresh="/setup/passkeys"
 		data-target="#section-passkeys"
 	>
-		<label for="passkey-label">PASSKEY LABEL</label>
+		<label for="passkey-label">Label</label>
 		<input id="passkey-label" type="text" placeholder="e.g. iPhone Face ID">
-		<button type="submit">ADD PASSKEY</button>
+		<button type="submit">Add passkey</button>
 	</form>
 </section>
 {{- end -}}

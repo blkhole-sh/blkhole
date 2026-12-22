@@ -55,12 +55,15 @@
 	<section data-step="mcp" hidden>
 		<h1>Connect your agent.</h1>
 		<p>Add a remote Streamable HTTP MCP server in your agent using this URL and Bearer token (shown once).</p>
-		<p>URL: <code id="invite-mcp-url" data-mcp-url></code> <button type="button" data-copy-target="#invite-mcp-url">COPY</button></p>
+		<p>URL: <code id="invite-mcp-url" data-mcp-url></code> <button type="button" data-copy-target="#invite-mcp-url">Copy</button></p>
 		<p>Transport: <code>Streamable HTTP</code></p>
-		<p>Bearer token: <code id="invite-mcp-token" data-mcp-token></code> <button type="button" data-copy-target="#invite-mcp-token">COPY</button></p>
-		<pre><code id="invite-mcp-snippet" data-mcp-snippet></code></pre>
+		<p>Bearer token: <code id="invite-mcp-token" data-mcp-token></code> <button type="button" data-copy-target="#invite-mcp-token">Copy</button></p>
+		<details>
+			<summary>JSON config</summary>
+			<pre><code id="invite-mcp-snippet" data-mcp-snippet></code></pre>
+			<button type="button" data-copy-target="#invite-mcp-snippet">Copy JSON</button>
+		</details>
 		<p role="alert" data-wa-error hidden></p>
-		<button type="button" data-copy-target="#invite-mcp-snippet">COPY JSON</button>
 		<p>Run <code>/onboarding</code> in your agent, or go to <a href="/" class="underline underline-offset-4">setup</a>.</p>
 	</section>
 	{{- end }}

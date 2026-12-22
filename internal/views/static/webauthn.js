@@ -311,9 +311,9 @@ document.addEventListener("click", (event) => {
 		void navigator.clipboard
 			.writeText(text)
 			.then(() => {
-				const original = copyBtn.dataset.copyLabel || copyBtn.textContent || "COPY";
+				const original = copyBtn.dataset.copyLabel || copyBtn.textContent || "Copy";
 				copyBtn.dataset.copyLabel = original;
-				copyBtn.textContent = "COPIED";
+				copyBtn.textContent = "Copied";
 				setTimeout(() => {
 					copyBtn.textContent = original;
 				}, 1500);
