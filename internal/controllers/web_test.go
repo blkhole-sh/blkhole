@@ -191,8 +191,8 @@ func TestWebPublicPagesAndStaticAssets(t *testing.T) {
 	// Login page for unknown user returns 404.
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ghost", nil))
-	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "Account not found.") {
-		t.Fatalf("GET /ghost = %d", w.Code)
+	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "Sorry. I don&rsquo;t know you.") || strings.Contains(w.Body.String(), "BACK") {
+		t.Fatalf("GET /ghost = %d body=%s", w.Code, w.Body.String())
 	}
 }
 
@@ -203,7 +203,7 @@ func TestWebAuthenticatedHomeAndHTMXPartials(t *testing.T) {
 	// Login page for existing user renders inline link-styled passkey confirm button.
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ari", nil))
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `data-wa="assertion"`) || !strings.Contains(w.Body.String(), ">confirm</button> it&rsquo;s you.") {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "<h1>Hi, ari. Please ") || !strings.Contains(w.Body.String(), `data-wa="assertion"`) || !strings.Contains(w.Body.String(), ">confirm</button> it&rsquo;s you.</h1>") {
 		t.Fatalf("GET /ari = %d body=%s", w.Code, w.Body.String())
 	}
 
