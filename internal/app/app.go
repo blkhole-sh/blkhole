@@ -34,11 +34,14 @@ type App struct {
 
 	contentBlocker services.ManagedContentBlocker
 	resolver       services.Resolver
+	authService    services.AuthService
 
-	dohController   controllers.DoHController
-	caController    controllers.CAController
-	quoteController controllers.QuoteController
-	webController   controllers.WebController
+	dohController            controllers.DoHController
+	caController             controllers.CAController
+	quoteController          controllers.QuoteController
+	setupController          controllers.SetupController
+	deviceDownloadController controllers.DeviceDownloadController
+	webController            controllers.WebController
 }
 
 // initBlockIPs resolves block-page target IPs for production startup and falls
@@ -58,22 +61,46 @@ func initBlockIPs(cfg *Config) services.BlockIPs {
 	return ips
 }
 
-func newApp(cfg *Config, st *store.Store, webSubFS fs.FS, devMode string) *App {
+// newApp wires blkhole's DNS engine, WebAuthn auth service, and HTTP controllers.
+func newApp(cfg *Config, st *store.Store, webSubFS fs.FS, devMode string) (*App, error) {
 	blocker := services.NewContentBlocker(st, nil)
 	resolver := services.NewResolver(blocker, nil, cfg.BlockIPs)
 
-	return &App{
-		cfg:             cfg,
-		store:           st,
-		webSubFS:        webSubFS,
-		devMode:         devMode,
-		contentBlocker:  blocker,
-		resolver:        resolver,
-		dohController:   controllers.NewDoHController(resolver),
-		caController:    controllers.NewCAController(cfg.RootCA),
-		quoteController: controllers.NewQuoteController(),
-		webController:   controllers.NewWebController(webSubFS, buildRevision()),
+	authSvc, err := services.NewAuthService(st, services.AuthConfig{
+		Domain:     cfg.Domain,
+		Port:       cfg.Port,
+		DevMode:    devMode == "true",
+		SessionKey: cfg.SessionKey,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("initialize auth service: %w", err)
 	}
+
+	setupCtrl := controllers.NewSetupController(st, authSvc, controllers.SetupControllerConfig{
+		BaseURL: cfg.BaseURL(),
+		Domain:  cfg.Domain,
+	})
+	dlCtrl := controllers.NewDeviceDownloadController(st, cfg.RootCA, controllers.DeviceDownloadConfig{
+		BaseURL: cfg.BaseURL(),
+		Domain:  cfg.Domain,
+		Port:    cfg.Port,
+	})
+
+	return &App{
+		cfg:                      cfg,
+		store:                    st,
+		webSubFS:                 webSubFS,
+		devMode:                  devMode,
+		contentBlocker:           blocker,
+		resolver:                 resolver,
+		authService:              authSvc,
+		dohController:            controllers.NewDoHController(resolver),
+		caController:             controllers.NewCAController(cfg.RootCA),
+		quoteController:          controllers.NewQuoteController(),
+		setupController:          setupCtrl,
+		deviceDownloadController: dlCtrl,
+		webController:            controllers.NewWebController(webSubFS, buildRevision()),
+	}, nil
 }
 
 func (a *App) router() *chi.Mux {
@@ -83,7 +110,8 @@ func (a *App) router() *chi.Mux {
 	// query parameters, and cookies are never written to server logs.
 	r.Use(middleware.BlockedHostRedirect(a.cfg.Domain))
 
-	r.Use(chimw.Logger)
+	// Log requests with invite hashes, download tokens, and query strings redacted.
+	r.Use(chimw.RequestLogger(&redactingLogFormatter{}))
 	r.Use(chimw.Recoverer)
 
 	// Determine allowed CORS origins based on mode.
@@ -105,7 +133,7 @@ func (a *App) router() *chi.Mux {
 		MaxAge:           300,
 	}))
 
-	routes.InitAPI(r, a.quoteController, a.caController)
+	routes.InitAPI(r, a.authService, a.quoteController, a.caController, a.setupController, a.deviceDownloadController)
 	routes.InitWeb(r, a.webController, a.webSubFS, a.devMode)
 	routes.InitDoH(r, a.dohController, a.cfg.Domain)
 
@@ -141,7 +169,10 @@ func RunServe(flags ServeFlags, webSubFS fs.FS, devMode string) error {
 	cfg.RootCA = servers.InitRootCA(cfg.Domain, filepath.Join(cfg.Paths.DataDir, "ca"))
 	cfg.HTTPTLSConfig, cfg.DNSTLSConfig = servers.InitTLS(cfg.Domain, cfg.Paths.CertsDir, cfg.RootCA)
 
-	a := newApp(cfg, st, webSubFS, devMode)
+	a, err := newApp(cfg, st, webSubFS, devMode)
+	if err != nil {
+		return err
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
