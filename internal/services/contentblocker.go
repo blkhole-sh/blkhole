@@ -1,5 +1,4 @@
-// Package services provides DNS resolution, lock-free content blocking, Root CA,
-// and blocklist loading for blkhole.
+// Package services provides DNS resolution, lock-free content blocking, Root CA, and list loading.
 package services
 
 import (
@@ -44,16 +43,13 @@ type contentBlocker struct {
 	now      func() time.Time
 	snapshot atomic.Pointer[RuntimeSnapshot]
 
-	// remoteMu protects cached remote URL rules and their monotonic fetch generations
-	// so Reload never holds store locks during HTTP I/O and an older slow fetch
-	// cannot overwrite a newer fetch result.
+	// Protects cached remote URL rules and fetch generations so HTTP I/O stays off-lock.
 	remoteMu       sync.RWMutex
 	remoteCache    map[string][]ListRule
 	remoteFetchSeq map[string]uint64
 	fetchCounter   atomic.Uint64
 
-	// reloadMu serializes store re-reads, snapshot compilation, and atomic publication
-	// so an older rebuild can never supersede a newer user or device revocation.
+	// Serializes store re-reads, compilation, and atomic snapshot publication.
 	reloadMu sync.Mutex
 	stopped  bool
 	cancel   context.CancelFunc
@@ -100,8 +96,7 @@ func (cb *contentBlocker) IsBlocked(domain, deviceHash string) (bool, error) {
 	return dec.Blocked, nil
 }
 
-// CheckDomain evaluates domain live for username (on one device or all devices)
-// and returns the winning list/baseline/schedule reason.
+// CheckDomain evaluates domain for username (one or all devices) and returns winning rules.
 func (cb *contentBlocker) CheckDomain(username, domain, deviceName string) ([]DomainCheckResult, error) {
 	return cb.Snapshot().CheckDomain(username, domain, deviceName, cb.now())
 }
@@ -111,14 +106,12 @@ func (cb *contentBlocker) Init(ctx context.Context) error {
 	return cb.rebuild(ctx, false)
 }
 
-// Reload compiles and atomically publishes a fresh snapshot from Store state.
-// Uncached remote URLs are fetched off-lock; cached remote URLs are reused until RefreshRemoteLists.
+// Reload compiles and atomically publishes a fresh snapshot using cached remote lists.
 func (cb *contentBlocker) Reload(ctx context.Context) error {
 	return cb.rebuild(ctx, false)
 }
 
-// RefreshRemoteLists re-fetches all active remote blocklist URLs off-lock, preserving
-// previously cached rules for any URL that fails transiently, then publishes a new snapshot.
+// RefreshRemoteLists re-fetches all active remote URLs off-lock and publishes a new snapshot.
 func (cb *contentBlocker) RefreshRemoteLists(ctx context.Context) error {
 	return cb.rebuild(ctx, true)
 }
@@ -173,10 +166,7 @@ func (cb *contentBlocker) Stop() {
 	}
 }
 
-// rebuild gathers store state, fetches needed remote lists off-lock, re-reads
-// the latest store state under reloadMu so concurrent revocations are never
-// overwritten by a slower rebuild, compiles immutable radix trees, and atomically
-// publishes the snapshot.
+// rebuild fetches remote lists off-lock, re-reads fresh store state under reloadMu, and publishes a new snapshot.
 func (cb *contentBlocker) rebuild(ctx context.Context, forceRefreshRemote bool) error {
 	if cb.store == nil {
 		return errors.New("store is nil")
@@ -184,18 +174,14 @@ func (cb *contentBlocker) rebuild(ctx context.Context, forceRefreshRemote bool) 
 	cfgDir := filepath.Dir(cb.store.Paths().ConfigPath)
 	tried := make(map[string]struct{})
 
-	// 1. Pre-fetch remote URLs referenced by the current store snapshot off-lock
-	//    so network I/O never blocks concurrent reloads or store mutations.
+	// Pre-fetch remote URLs off-lock so network I/O never blocks store mutations.
 	initialURLs := collectRemoteURLs(cb.store.GlobalConfig(), cb.store.SnapshotUsers())
 	for _, u := range initialURLs {
 		tried[u] = struct{}{}
 	}
 	cb.fetchRemoteURLs(ctx, initialURLs, forceRefreshRemote)
 
-	// 2. Acquire reloadMu and re-snapshot the store right before compiling.
-	//    If a concurrent config change added a brand-new uncached remote URL
-	//    while step 1 was in flight, fetch that URL off-lock (at most 2 catch-up
-	//    passes) before compiling against the latest store state.
+	// Re-snapshot store under reloadMu; fetch newly-added remote URLs off-lock (up to 2 catch-up passes).
 	var (
 		global  *config.GlobalConfig
 		users   []store.UserSnapshot
@@ -208,8 +194,7 @@ func (cb *contentBlocker) rebuild(ctx context.Context, forceRefreshRemote bool) 
 			return errors.New("content blocker stopped")
 		}
 
-		// Re-read fresh config and users under reloadMu so no older rebuild can
-		// publish pre-revocation user/device state after a newer Reload completes.
+		// Re-read fresh config and users under reloadMu so older rebuilds never overwrite revocations.
 		global = cb.store.GlobalConfig()
 		users = cb.store.SnapshotUsers()
 		activeURLs := collectRemoteURLs(global, users)
@@ -225,21 +210,20 @@ func (cb *contentBlocker) rebuild(ctx context.Context, forceRefreshRemote bool) 
 			continue
 		}
 
-		// Prune obsolete cache entries against the fresh active URL set while
-		// reloadMu is held so a slow refresh cannot evict a newly added URL.
+		// Prune obsolete cache entries under reloadMu against the fresh active URL set.
 		cb.pruneRemoteCache(activeURLs)
 		break
 	}
 	defer cb.reloadMu.Unlock()
 
-	// 3. Compile shared global lists once so all inheriting users share the same radix trees.
+	// Compile shared global lists once so inheriting users share the same radix trees.
 	globalCompiled := make(map[string]*CompiledList, len(global.Lists))
 	for name, def := range global.Lists {
 		rules := cb.resolveListRules(ctx, name, def, cfgDir, true, fetched)
 		globalCompiled[name] = CompileList(name, rules)
 	}
 
-	// 5. Compile per-user effective baseline, schedules, and device map.
+	// Compile per-user effective baseline, schedules, and device map.
 	snap := &RuntimeSnapshot{
 		Upstream:        global.Settings.EffectiveUpstream(),
 		ByDeviceHash:    make(map[string]*CompiledDevice),
@@ -343,13 +327,12 @@ func (cb *contentBlocker) rebuild(ctx context.Context, forceRefreshRemote bool) 
 		snap.ByUser[u.Username] = cUser
 	}
 
-	// 6. Publish the new immutable snapshot atomically.
+	// Publish the new immutable snapshot atomically.
 	cb.snapshot.Store(snap)
 	return nil
 }
 
-// collectRemoteURLs returns the deduplicated set of remote HTTPS blocklist URLs
-// referenced by config.yml and all users.
+// collectRemoteURLs returns deduplicated remote HTTPS blocklist URLs from global and user configs.
 func collectRemoteURLs(global *config.GlobalConfig, users []store.UserSnapshot) []string {
 	seen := make(map[string]struct{})
 	add := func(def config.ListDef) {
@@ -375,9 +358,7 @@ func collectRemoteURLs(global *config.GlobalConfig, users []store.UserSnapshot) 
 	return out
 }
 
-// fetchRemoteURLs downloads uncached (or all when forceRefresh=true) remote URLs
-// off-lock and commits newer results into remoteCache using a monotonic generation
-// counter, preserving previous cached rules on transient errors.
+// fetchRemoteURLs downloads uncached or refreshed remote URLs off-lock using monotonic generations.
 func (cb *contentBlocker) fetchRemoteURLs(ctx context.Context, urls []string, forceRefresh bool) {
 	if len(urls) == 0 {
 		return
@@ -397,8 +378,7 @@ func (cb *contentBlocker) fetchRemoteURLs(ctx context.Context, urls []string, fo
 		return
 	}
 
-	// Assign a monotonic fetch generation before network I/O starts so an older
-	// slow response cannot overwrite a newer fetch that already committed.
+	// Assign a monotonic generation before HTTP I/O so older fetches cannot overwrite newer ones.
 	seq := cb.fetchCounter.Add(1)
 
 	// Fetch missing/stale URLs concurrently off-lock.
@@ -434,8 +414,7 @@ func (cb *contentBlocker) fetchRemoteURLs(ctx context.Context, urls []string, fo
 	cb.remoteMu.Unlock()
 }
 
-// snapshotRemoteCache returns cached rule slices for activeURLs and lists any
-// active remote URLs not yet present in remoteCache that have not already been tried.
+// snapshotRemoteCache returns cached rules for activeURLs and any untried missing URLs.
 func (cb *contentBlocker) snapshotRemoteCache(activeURLs []string, tried map[string]struct{}) (map[string][]ListRule, []string) {
 	cb.remoteMu.RLock()
 	defer cb.remoteMu.RUnlock()

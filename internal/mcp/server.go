@@ -1,5 +1,4 @@
-// Package mcp implements blkhole's embedded remote Streamable-HTTP MCP server
-// at /mcp using the official github.com/modelcontextprotocol/go-sdk.
+// Package mcp implements the embedded Streamable HTTP MCP server at /mcp.
 package mcp
 
 import (
@@ -32,8 +31,7 @@ type runtime struct {
 	logs    *querylog.Engine
 }
 
-// NewServer constructs the configured MCP server with all 13 surgical,
-// non-destructive tools and the /onboarding prompt registered.
+// NewServer creates the MCP server with all 13 non-destructive tools and /onboarding.
 func NewServer(cfg Config, st *store.Store, blocker services.ContentBlocker, ql *querylog.Engine) *sdkmcp.Server {
 	version := strings.TrimSpace(cfg.Version)
 	if version == "" {
@@ -60,9 +58,7 @@ func NewServer(cfg Config, st *store.Store, blocker services.ContentBlocker, ql 
 	return srv
 }
 
-// NewHandler returns an http.Handler serving the MCP Streamable HTTP endpoint
-// in Stateless mode (so server restarts never break connected agents) behind
-// constant-time Bearer token authentication.
+// NewHandler returns a stateless Streamable HTTP MCP handler behind Bearer auth.
 func NewHandler(cfg Config, st *store.Store, blocker services.ContentBlocker, ql *querylog.Engine) http.Handler {
 	srv := NewServer(cfg, st, blocker, ql)
 	streamHandler := sdkmcp.NewStreamableHTTPHandler(func(_ *http.Request) *sdkmcp.Server {
@@ -73,8 +69,7 @@ func NewHandler(cfg Config, st *store.Store, blocker services.ContentBlocker, ql
 	return bearerAuthMiddleware(st, streamHandler)
 }
 
-// bearerAuthMiddleware validates Authorization: Bearer <token> in constant time
-// via store.AuthenticateMCPToken and injects the acting username into context.
+// bearerAuthMiddleware verifies Authorization: Bearer <token> and attaches the username to ctx.
 func bearerAuthMiddleware(st *store.Store, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token, ok := extractBearerToken(r.Header.Get("Authorization"))

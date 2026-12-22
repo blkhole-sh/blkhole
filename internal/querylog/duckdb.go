@@ -20,8 +20,7 @@ import (
 const (
 	// DefaultSQLTimeout bounds every sandboxed duckdb CLI invocation.
 	DefaultSQLTimeout = 5 * time.Second
-	// DefaultMaxConcurrentSQL bounds simultaneous DuckDB subprocesses so
-	// analytics bursts cannot contend unchecked with DNS serving.
+	// DefaultMaxConcurrentSQL caps concurrent DuckDB subprocesses.
 	DefaultMaxConcurrentSQL = 4
 	// MaxSQLRows caps the number of rows returned by QuerySQL to protect agent context.
 	MaxSQLRows = 500
@@ -61,8 +60,7 @@ func (e *Engine) DuckDBAvailable() bool {
 	return err == nil
 }
 
-// QuerySQL executes a single read-only SELECT/WITH SQL query against a user's
-// Parquet logs inside a short-lived, strictly sandboxed duckdb CLI subprocess.
+// QuerySQL executes a read-only SELECT/WITH query over a user's Parquet logs in a sandboxed duckdb subprocess.
 func (e *Engine) QuerySQL(ctx context.Context, username, userSQL string) (*SQLResult, error) {
 	if err := config.ValidateUsername(username); err != nil {
 		return nil, fmt.Errorf("invalid username: %w", err)
@@ -102,16 +100,13 @@ func (e *Engine) QuerySQL(ctx context.Context, username, userSQL string) (*SQLRe
 		return nil, ErrDuckDBUnavailable
 	}
 
-	// Canonicalize the user's logs directory (resolving symlinks such as /var -> /private/var)
-	// so DuckDB's allowed_directories check matches read_parquet paths reliably.
+	// Resolve symlinks so DuckDB allowed_directories matches read_parquet paths.
 	absUserDir, err := canonicalDirPath(userDir)
 	if err != nil {
 		return nil, fmt.Errorf("resolve user logs directory: %w", err)
 	}
 
-	// Map the manifest-filtered file list into canonical paths under absUserDir so
-	// DuckDB reads the exact deduplicated file set (never double-counting uncleaned
-	// batches already merged into a daily YYYY-MM-DD.parquet file).
+	// Map manifest-filtered files under absUserDir to avoid double-counting compacted batches.
 	absFiles := make([]string, 0, len(files))
 	for _, f := range files {
 		rel, relErr := filepath.Rel(userDir, f)
@@ -149,8 +144,7 @@ func escapeSQLString(s string) string {
 	return strings.ReplaceAll(s, "'", "''")
 }
 
-// buildDuckDBSandboxPreamble emits the locked DuckDB security and resource
-// configuration statements scoped strictly to absUserDir.
+// buildDuckDBSandboxPreamble emits locked DuckDB security and resource settings scoped to absUserDir.
 func buildDuckDBSandboxPreamble(absUserDir string) string {
 	escapedDir := escapeSQLString(filepath.ToSlash(absUserDir))
 	return fmt.Sprintf(
@@ -165,16 +159,13 @@ func buildDuckDBSandboxPreamble(absUserDir string) string {
 	)
 }
 
-// buildSandboxedSQLScript constructs the locked DuckDB configuration preamble,
-// the scoped logs view over the explicit manifest-filtered file list, and the
-// LIMIT 501 wrapped user query.
+// buildSandboxedSQLScript builds the DuckDB preamble, scoped logs view, and LIMIT-wrapped query.
 func buildSandboxedSQLScript(absUserDir string, absFiles []string, cleanedUserSQL string) string {
 	quotedFiles := make([]string, len(absFiles))
 	for i, f := range absFiles {
 		quotedFiles[i] = "'" + escapeSQLString(filepath.ToSlash(f)) + "'"
 	}
-	// Placing a newline before the closing parenthesis ensures a trailing "--"
-	// comment in cleanedUserSQL cannot comment out the wrapper or LIMIT clause.
+	// Keep a newline before ')' so a trailing "--" comment cannot break the wrapper.
 	return fmt.Sprintf(
 		"%s"+
 			"CREATE VIEW logs AS\n"+
@@ -188,14 +179,12 @@ func buildSandboxedSQLScript(absUserDir string, absFiles []string, cleanedUserSQ
 	)
 }
 
-// runDuckDB spawns a short-lived duckdb -bail -json :memory: subprocess under
-// timeout, process-group isolation, minimal environment, and capped buffers.
+// runDuckDB runs duckdb -bail -json :memory: with timeout, process-group isolation, and capped buffers.
 func (e *Engine) runDuckDB(ctx context.Context, bin, script, absUserDir string) (*SQLResult, error) {
 	runCtx, cancel := context.WithTimeout(ctx, e.sqlTimeout)
 	defer cancel()
 
-	// -bail aborts execution immediately if any preamble SET or SQL statement fails,
-	// preventing user SQL from ever running if a sandbox setting fails on an older CLI.
+	// -bail aborts immediately if any preamble SET or SQL statement fails.
 	cmd := exec.Command(bin, "-bail", "-json", ":memory:")
 	configureProcessGroup(cmd)
 	cmd.WaitDelay = sqlWaitDelay
@@ -251,8 +240,7 @@ func (e *Engine) runDuckDB(ctx context.Context, bin, script, absUserDir string) 
 	return parseDuckDBJSON(stdout.Bytes())
 }
 
-// sanitizeDuckDBError redacts server-local absolute log directory paths from
-// DuckDB stderr diagnostics before returning errors to callers.
+// sanitizeDuckDBError redacts local log directory paths from DuckDB stderr.
 func sanitizeDuckDBError(msg, absUserDir, logsDir string) string {
 	if msg == "" {
 		return ""
@@ -297,19 +285,14 @@ func parseDuckDBJSON(raw []byte) (*SQLResult, error) {
 	}, nil
 }
 
-// validateUserSQL enforces a single read-only SELECT or WITH statement with
-// balanced parentheses, quotes, and non-nested comments, rejecting any line
-// starting with '.' (DuckDB CLI dot-commands such as .shell) and stripping an
-// optional trailing ';'.
+// validateUserSQL enforces a single read-only SELECT/WITH query with no CLI dot-commands or nested block comments.
 func validateUserSQL(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return "", fmt.Errorf("sql query is required")
 	}
 
-	// Reject any line starting with '.' (after optional leading whitespace) so
-	// DuckDB CLI dot-commands (.shell, .system, .open, .read, etc.) can never
-	// be interpreted by the CLI line reader even inside multiline tokens.
+	// Reject lines starting with '.' so DuckDB CLI dot-commands (.shell, .read, etc.) cannot execute.
 	for _, line := range strings.Split(trimmed, "\n") {
 		if strings.HasPrefix(strings.TrimLeft(line, " \t\r"), ".") {
 			return "", fmt.Errorf("CLI dot-commands are not allowed in SQL query")
@@ -324,8 +307,7 @@ func validateUserSQL(raw string) (string, error) {
 		semiPos      = -1
 	)
 
-	// Single-pass SQL lexer handling strings, quoted identifiers, dollar-quoted
-	// strings, line comments, and non-nested block comments (matching DuckDB CLI).
+	// Scan SQL tokens (strings, identifiers, comments) in a single pass.
 	for i < n {
 		c := trimmed[i]
 
@@ -344,8 +326,7 @@ func validateUserSQL(raw string) (string, error) {
 			continue
 		}
 
-		// Block comment: reject nested /* so our lexer never diverges from DuckDB CLI,
-		// which closes block comments at the first */.
+		// Reject nested /* comments so our lexer matches DuckDB CLI's first-*/ termination.
 		if c == '/' && i+1 < n && trimmed[i+1] == '*' {
 			i += 2
 			closed := false
@@ -519,8 +500,7 @@ func canonicalDirPath(dir string) (string, error) {
 	return abs, nil
 }
 
-// minimalSubprocessEnv builds a minimal environment for duckdb so host secrets
-// (such as BLKHOLE_SECRET) and user ~/.duckdbrc files are never exposed.
+// minimalSubprocessEnv returns a minimal env so host secrets and ~/.duckdbrc are hidden.
 func minimalSubprocessEnv() []string {
 	env := []string{
 		"HOME=/nonexistent",
@@ -532,8 +512,7 @@ func minimalSubprocessEnv() []string {
 	return env
 }
 
-// cappedBuffer collects up to limit bytes safely across goroutines and invokes
-// onExceed once when a write would surpass limit.
+// cappedBuffer collects up to limit bytes and invokes onExceed once on overflow.
 type cappedBuffer struct {
 	mu       sync.Mutex
 	buf      bytes.Buffer

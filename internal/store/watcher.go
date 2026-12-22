@@ -18,9 +18,7 @@ import (
 // DefaultWatchDebounce coalesces rapid editor save events (e.g. Helix/Vim rename).
 const DefaultWatchDebounce = 200 * time.Millisecond
 
-// Watcher monitors config.yml, referenced local list files, and users/<name>.yml
-// via directory-level fsnotify watches so atomic editor renames are always observed
-// on both Linux (inotify) and macOS (kqueue).
+// Watcher monitors config.yml, local list files, and users/*.yml via directory watches.
 type Watcher struct {
 	store    *Store
 	fsw      *fsnotify.Watcher
@@ -28,8 +26,7 @@ type Watcher struct {
 
 	mu          sync.Mutex
 	watchedDirs map[string]struct{}
-	// pendingDirs maps desired directories that do not exist yet (e.g. ./lists/)
-	// to their nearest existing watched ancestor so creation can be detected.
+	// Maps missing target dirs to their nearest existing watched ancestor.
 	pendingDirs map[string]string
 	localFiles  map[string]struct{}
 	localHashes map[string][sha256.Size]byte
@@ -40,8 +37,7 @@ type Watcher struct {
 	onReloadErr func(path string, err error)
 }
 
-// NewWatcher creates a directory watcher bound to store.
-// Pass debounce <= 0 to use DefaultWatchDebounce (200 ms).
+// NewWatcher creates a directory watcher bound to store (default debounce 200ms).
 func NewWatcher(store *Store, debounce time.Duration) (*Watcher, error) {
 	if debounce <= 0 {
 		debounce = DefaultWatchDebounce
@@ -66,8 +62,7 @@ func NewWatcher(store *Store, debounce time.Duration) (*Watcher, error) {
 		w.globalHash = h
 	}
 
-	// Register initial watches for config.yml dir, users/ dir, and local list dirs
-	// (falling back to nearest existing ancestor for not-yet-created list dirs).
+	// Register initial directory watches.
 	if _, err := w.syncWatchDirs(true); err != nil {
 		_ = fsw.Close()
 		return nil, err
@@ -75,8 +70,7 @@ func NewWatcher(store *Store, debounce time.Duration) (*Watcher, error) {
 	return w, nil
 }
 
-// Start runs the debounced event loop in a background goroutine until ctx is
-// cancelled or Close is called.
+// Start runs the debounced watch loop until ctx is cancelled or Close is called.
 func (w *Watcher) Start(ctx context.Context) {
 	runCtx, cancel := context.WithCancel(ctx)
 	w.mu.Lock()
@@ -163,23 +157,19 @@ func (w *Watcher) loop(ctx context.Context) {
 			evDir := filepath.Dir(cleanPath)
 			base := filepath.Base(cleanPath)
 
-			// Invalidate cached directory watches when a watched directory itself is
-			// removed or renamed, so a directory recreated at the same path gets a new watch.
+			// Drop cached watch if a watched directory itself was removed or renamed.
 			if ev.Op&(fsnotify.Remove|fsnotify.Rename) != 0 && w.invalidateWatchedDir(cleanPath) {
 				resyncWatches = true
 				armTimer()
 			}
 
-			// Re-sync watches when a pending ancestor directory sees a create/rename event
-			// (e.g. a configured local-list directory like ./lists/ appearing after startup).
+			// Re-sync watches when a pending ancestor sees a new entry.
 			if ev.Op&(fsnotify.Create|fsnotify.Rename) != 0 && w.isPendingAncestor(evDir) {
 				resyncWatches = true
 				armTimer()
 			}
 
-			// On macOS kqueue, atomic editor saves (tmp -> target rename) can report the
-			// event only on the hidden temp file. Mark the parent scope dirty and verify
-			// actual target file hashes once the debounce timer fires.
+			// Mark config dir dirty on direct edits or hidden atomic-rename temp files.
 			if evDir == cfgDir && (cleanPath == cfgPath || strings.HasPrefix(base, ".")) {
 				checkConfigDir = true
 				armTimer()
@@ -191,8 +181,7 @@ func (w *Watcher) loop(ctx context.Context) {
 			}
 
 			if evDir == usersDir {
-				// Companion users/<name>.auth.yml files are strictly server-managed
-				// ("Managed by blkhole — do not edit manually") and intentionally ignored.
+				// Ignore server-managed users/<name>.auth.yml files.
 				if strings.HasPrefix(base, ".") {
 					checkUsersDir = true
 					armTimer()
@@ -221,9 +210,7 @@ func (w *Watcher) loop(ctx context.Context) {
 		case <-timerC:
 			timerC = nil
 
-			// 1. Check whether config.yml actually changed on disk before reloading.
-			//    Commit globalHash and mark globalReloaded ONLY after ReloadConfig succeeds
-			//    so transient errors retry and rejected configs never suppress local-list updates.
+			// Reload config.yml if its digest changed; commit hash only on success.
 			globalReloaded := false
 			if checkConfigDir {
 				checkConfigDir = false
@@ -238,14 +225,12 @@ func (w *Watcher) loop(ctx context.Context) {
 				}
 			}
 
-			// 2. Refresh directory watches if config changed, a watched dir disappeared,
-			//    or a pending ancestor saw a new directory created.
+			// Refresh directory watches after config or directory lifecycle changes.
 			if resyncWatches {
 				resyncWatches = false
 				newLocalDirs, err := w.syncWatchDirs(false)
 				if err != nil {
 					log.Printf("watcher: failed to update watched directories: %v", err)
-					// Retain retry intent so subsequent filesystem activity reattempts registration.
 					resyncWatches = true
 				}
 				for _, dir := range newLocalDirs {
@@ -253,8 +238,7 @@ func (w *Watcher) loop(ctx context.Context) {
 				}
 			}
 
-			// 3. Check tracked local list files for content changes (skip notification only
-			//    when a successful global reload already published a new snapshot).
+			// Check local list files for changes unless global reload already notified.
 			localChanged := false
 			for dir := range checkLocalDirs {
 				delete(checkLocalDirs, dir)
@@ -266,8 +250,7 @@ func (w *Watcher) loop(ctx context.Context) {
 				w.store.notifyChange()
 			}
 
-			// 4. When a hidden temp file was renamed in users/, inspect all active users;
-			//    ReloadUserFromDisk skips self-writes immediately via SHA-256 comparison.
+			// Check dirty users (or all users after a hidden temp-file rename in users/).
 			if checkUsersDir {
 				checkUsersDir = false
 				for _, u := range w.store.ListUsers() {
@@ -284,8 +267,7 @@ func (w *Watcher) loop(ctx context.Context) {
 	}
 }
 
-// checkGlobalHashChanged hashes cfgPath and reports whether its contents differ
-// from the last committed globalHash without mutating globalHash yet.
+// checkGlobalHashChanged reports whether cfgPath differs from the last committed globalHash.
 func (w *Watcher) checkGlobalHashChanged(cfgPath string) ([sha256.Size]byte, bool) {
 	h, ok := hashFile(cfgPath)
 	if !ok {
@@ -307,8 +289,7 @@ func (w *Watcher) commitGlobalHash(h [sha256.Size]byte) {
 	w.mu.Unlock()
 }
 
-// invalidateWatchedDir drops dir from the cached watchedDirs set when fsnotify
-// reports its removal or rename so a restored directory receives a new watch.
+// invalidateWatchedDir drops dir from watchedDirs after removal or rename.
 func (w *Watcher) invalidateWatchedDir(dir string) bool {
 	w.mu.Lock()
 	_, tracked := w.watchedDirs[dir]
@@ -320,8 +301,7 @@ func (w *Watcher) invalidateWatchedDir(dir string) bool {
 	return tracked
 }
 
-// isPendingAncestor reports whether dir is currently watched as the nearest
-// existing ancestor of a not-yet-created target directory.
+// isPendingAncestor reports whether dir is watched as an ancestor of a missing target directory.
 func (w *Watcher) isPendingAncestor(dir string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -349,8 +329,7 @@ func (w *Watcher) trackedLocalDirs() []string {
 	return dirs
 }
 
-// hasLocalListInDir reports whether any local blocklist file referenced by
-// config.yml resides directly inside dir.
+// hasLocalListInDir reports whether any tracked local list resides directly in dir.
 func (w *Watcher) hasLocalListInDir(dir string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -362,8 +341,7 @@ func (w *Watcher) hasLocalListInDir(dir string) bool {
 	return false
 }
 
-// checkLocalListChangesInDir hashes every tracked local blocklist file inside
-// dir and reports whether at least one file's content changed since last check.
+// checkLocalListChangesInDir reports whether any tracked local list in dir changed on disk.
 func (w *Watcher) checkLocalListChangesInDir(dir string) bool {
 	// Snapshot target file paths under lock so disk reads happen without holding w.mu.
 	w.mu.Lock()
@@ -393,8 +371,7 @@ func (w *Watcher) checkLocalListChangesInDir(dir string) bool {
 	return changed
 }
 
-// reportErr logs a reload failure while leaving the last valid state active,
-// and forwards the error to the optional test hook when configured.
+// reportErr logs a reload failure and invokes the optional test hook.
 func (w *Watcher) reportErr(path string, err error) {
 	log.Printf("watcher: reload failed for %q (keeping previous valid state): %v", path, err)
 	w.mu.Lock()
@@ -405,11 +382,7 @@ func (w *Watcher) reportErr(path string, err error) {
 	}
 }
 
-// syncWatchDirs reconciles fsnotify watches for config.yml, users/, and all
-// local list directories declared in config.yml. For directories that do not
-// yet exist on disk, it watches the nearest existing ancestor so creation is
-// detected and registered automatically. Returns any local-list directories
-// whose watch was newly established so existing files inside them can be checked.
+// syncWatchDirs reconciles fsnotify watches for config.yml, users/, and local list dirs.
 func (w *Watcher) syncWatchDirs(seedInitial bool) ([]string, error) {
 	desiredDirs := make(map[string]struct{})
 	pendingDirs := make(map[string]string)
@@ -499,8 +472,7 @@ func (w *Watcher) syncWatchDirs(seedInitial bool) ([]string, error) {
 	}
 	for f := range desiredFiles {
 		if _, exists := w.localHashes[f]; !exists {
-			// On runtime resyncs, skip seeding hashes for newly-appeared dirs so the
-			// caller's checkLocalListChangesInDir detects them and notifies consumers.
+			// Skip seeding hashes for newly-appeared dirs on runtime resyncs so changes trigger reload.
 			if !seedInitial && containsString(newlyWatchedLocalDirs, filepath.Dir(f)) {
 				continue
 			}

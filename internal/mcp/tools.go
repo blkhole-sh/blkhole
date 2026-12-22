@@ -19,10 +19,7 @@ import (
 	qrcode "github.com/skip2/go-qrcode"
 )
 
-// registerTools attaches all 13 surgical, non-destructive tools to srv.
-// Destructive or security-critical actions (remove_device, delete_logs,
-// set_logging, delete_account, passkeys, token rotation) are intentionally
-// excluded from MCP and remain human-only in the Web Setup UI.
+// registerTools registers all 13 non-destructive MCP tools (destructive actions remain web-only).
 func (rt *runtime) registerTools(srv *sdkmcp.Server) {
 	// Read & Diagnose tools (3).
 	sdkmcp.AddTool(srv, &sdkmcp.Tool{
@@ -94,7 +91,7 @@ func (rt *runtime) registerTools(srv *sdkmcp.Server) {
 	}, rt.handleQueryLogs)
 }
 
-// ---- Tool 1: get_config ----
+// get_config tool types and handler.
 
 type emptyInput struct{}
 
@@ -228,7 +225,7 @@ func (rt *runtime) handleGetConfig(ctx context.Context, _ *sdkmcp.CallToolReques
 	return nil, out, nil
 }
 
-// ---- Tool 2: get_device_setup ----
+// get_device_setup tool types and handler.
 
 type getDeviceSetupInput struct {
 	Name string `json:"name" jsonschema:"Device name configured in your blkhole account"`
@@ -255,8 +252,7 @@ func (rt *runtime) handleGetDeviceSetup(ctx context.Context, _ *sdkmcp.CallToolR
 	return rt.buildDeviceSetupResult(username, strings.TrimSpace(in.Name))
 }
 
-// buildDeviceSetupResult constructs the JSON setup details and, for Apple OSes,
-// issues a 5-minute RAM download token plus an MCP image/png QR content block.
+// buildDeviceSetupResult builds setup details and (for Apple devices) a 5-minute download link and PNG QR code.
 func (rt *runtime) buildDeviceSetupResult(username, deviceName string) (*sdkmcp.CallToolResult, deviceSetupOutput, error) {
 	if deviceName == "" {
 		return nil, deviceSetupOutput{}, errors.New("device name is required")
@@ -289,8 +285,7 @@ func (rt *runtime) buildDeviceSetupResult(username, deviceName string) (*sdkmcp.
 	}
 
 	var qrPNG []byte
-	// Issue temporary 5-minute Apple .mobileconfig download + QR links only when
-	// standalone HTTPS mode is active (matching DeviceDownloadController).
+	// Issue temporary Apple .mobileconfig and QR links only in standalone HTTPS mode.
 	if (osVal == config.OSMacOS || osVal == config.OSIOS) && httpsMode {
 		dl, err := rt.store.CreateDownloadToken(username, deviceName, store.DefaultDownloadTokenTTL)
 		if err != nil {
@@ -307,8 +302,7 @@ func (rt *runtime) buildDeviceSetupResult(username, deviceName string) (*sdkmcp.
 
 	out.Instructions = deviceSetupInstructions(osVal, out)
 
-	// Return structured text JSON alongside a crisp PNG QR image block for Apple devices.
-	// Never include ASCII QR art in text content.
+	// Return JSON text alongside a PNG QR image block for Apple devices (never ASCII art).
 	textBytes, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
 		return nil, deviceSetupOutput{}, err
@@ -325,7 +319,7 @@ func (rt *runtime) buildDeviceSetupResult(username, deviceName string) (*sdkmcp.
 	return &sdkmcp.CallToolResult{Content: contents}, out, nil
 }
 
-// ---- Tool 3: check_domain ----
+// check_domain tool types and handler.
 
 type checkDomainInput struct {
 	Domain string `json:"domain" jsonschema:"Domain name to check (e.g. doubleclick.net)"`
@@ -355,7 +349,7 @@ func (rt *runtime) handleCheckDomain(ctx context.Context, _ *sdkmcp.CallToolRequ
 	}, nil
 }
 
-// ---- Tool 4: set_timezone ----
+// set_timezone tool types and handler.
 
 type setTimezoneInput struct {
 	Timezone string `json:"timezone" jsonschema:"IANA timezone identifier (e.g. Europe/Berlin, America/New_York, UTC)"`
@@ -383,7 +377,7 @@ func (rt *runtime) handleSetTimezone(ctx context.Context, _ *sdkmcp.CallToolRequ
 	return nil, setTimezoneOutput{Timezone: tz}, nil
 }
 
-// ---- Tool 5: add_device ----
+// add_device tool types and handler.
 
 type addDeviceInput struct {
 	Name string `json:"name" jsonschema:"Unique device name (lowercase alphanumeric and hyphens, 1-32 chars, starting with a letter or digit; cannot be \"all\")"`
@@ -403,7 +397,7 @@ func (rt *runtime) handleAddDevice(ctx context.Context, _ *sdkmcp.CallToolReques
 	return rt.buildDeviceSetupResult(username, name)
 }
 
-// ---- Tool 6: set_list ----
+// set_list tool types and handler.
 
 type setListInput struct {
 	Name   string   `json:"name" jsonschema:"Custom list name (lowercase alphanumeric and hyphens, 1-63 chars, starting with a letter or digit)"`
@@ -454,7 +448,7 @@ func (rt *runtime) handleSetList(ctx context.Context, _ *sdkmcp.CallToolRequest,
 	return nil, setListOutput{Name: name, List: def}, nil
 }
 
-// ---- Tool 7: delete_list ----
+// delete_list tool types and handler.
 
 type deleteListInput struct {
 	Name string `json:"name" jsonschema:"Name of the custom user list to delete"`
@@ -496,7 +490,7 @@ func (rt *runtime) handleDeleteList(ctx context.Context, _ *sdkmcp.CallToolReque
 	return nil, deleteListOutput{Deleted: name}, nil
 }
 
-// ---- Tool 8: set_baseline ----
+// set_baseline tool types and handler.
 
 type setBaselineInput struct {
 	Lists   []string `json:"lists,omitempty" jsonschema:"Ordered list names for your always-on baseline (pass [] to disable baseline blocking)"`
@@ -555,7 +549,7 @@ func (rt *runtime) handleSetBaseline(ctx context.Context, _ *sdkmcp.CallToolRequ
 	}, nil
 }
 
-// ---- Tool 9: set_schedule ----
+// set_schedule tool types and handler.
 
 type setScheduleInput struct {
 	Name    string            `json:"name"`
@@ -570,8 +564,7 @@ type setScheduleOutput struct {
 	Schedule scheduleView `json:"schedule"`
 }
 
-// setScheduleSchema builds the JSON Schema for set_schedule so devices accepts
-// either the literal string "all" or an array of device names.
+// setScheduleSchema builds the JSON Schema for set_schedule ("all" or device name array).
 func setScheduleSchema() *jsonschema.Schema {
 	return &jsonschema.Schema{
 		Type:     "object",
@@ -654,7 +647,7 @@ func (rt *runtime) handleSetSchedule(ctx context.Context, _ *sdkmcp.CallToolRequ
 	}, nil
 }
 
-// ---- Tool 10: delete_schedule ----
+// delete_schedule tool types and handler.
 
 type deleteScheduleInput struct {
 	Name string `json:"name" jsonschema:"Name of the schedule to delete"`
@@ -687,7 +680,7 @@ func (rt *runtime) handleDeleteSchedule(ctx context.Context, _ *sdkmcp.CallToolR
 	return nil, deleteScheduleOutput{Deleted: name}, nil
 }
 
-// ---- Tool 11: get_logs ----
+// get_logs tool types and handler.
 
 type getLogsInput struct {
 	Device  string `json:"device,omitempty" jsonschema:"Optional exact device name filter"`
@@ -735,7 +728,7 @@ func (rt *runtime) handleGetLogs(ctx context.Context, _ *sdkmcp.CallToolRequest,
 	return nil, getLogsOutput{Count: len(entries), Entries: entries}, nil
 }
 
-// ---- Tool 12: get_stats ----
+// get_stats tool types and handler.
 
 type getStatsInput struct {
 	GroupBy     string `json:"group_by" jsonschema:"Grouping dimension: domain, device, hour, or day"`
@@ -778,7 +771,7 @@ func (rt *runtime) handleGetStats(ctx context.Context, _ *sdkmcp.CallToolRequest
 	return nil, res, nil
 }
 
-// ---- Tool 13: query_logs ----
+// query_logs tool types and handler.
 
 type queryLogsInput struct {
 	SQL string `json:"sql" jsonschema:"Single read-only SELECT or WITH SQL query against the logs(ts, device, domain, blocked) view"`
@@ -800,9 +793,7 @@ func (rt *runtime) handleQueryLogs(ctx context.Context, _ *sdkmcp.CallToolReques
 	return nil, res, nil
 }
 
-// ---- Shared Helpers ----
-
-// requireUsername enforces that the request context carries a Bearer-authenticated user.
+// requireUsername extracts the Bearer-authenticated username from ctx.
 func requireUsername(ctx context.Context) (string, error) {
 	username, ok := authenticatedUsername(ctx)
 	if !ok {
@@ -827,8 +818,7 @@ func (rt *runtime) externalURL(path string) string {
 	return rt.cfg.BaseURL + path
 }
 
-// hasPublicHTTPSDomain reports whether the server is configured in standalone
-// HTTPS/DoT/DoQ mode with a public domain (not port mode or localhost).
+// hasPublicHTTPSDomain reports whether standalone HTTPS/DoT/DoQ mode is active.
 func (rt *runtime) hasPublicHTTPSDomain() bool {
 	domain := strings.TrimSpace(rt.cfg.Domain)
 	if strings.TrimSpace(rt.cfg.Port) != "" || domain == "" {
@@ -837,8 +827,7 @@ func (rt *runtime) hasPublicHTTPSDomain() bool {
 	return !strings.EqualFold(strings.TrimSuffix(domain, "."), "localhost")
 }
 
-// deviceDoHURL builds the per-device DNS-over-HTTPS endpoint URL, matching the
-// actual HTTP/HTTPS listener selected by StartHTTP.
+// deviceDoHURL builds the per-device DoH URL matching the active HTTP/HTTPS listener.
 func (rt *runtime) deviceDoHURL(deviceHash string) string {
 	domain := strings.TrimSuffix(rt.effectiveDomain(), ".")
 	if rt.cfg.Port != "" {
@@ -850,8 +839,7 @@ func (rt *runtime) deviceDoHURL(deviceHash string) string {
 	return fmt.Sprintf("https://%s.%s/dns-query", deviceHash, domain)
 }
 
-// deviceSetupInstructions returns concise, actionable OS-specific setup steps
-// tailored to whether standalone HTTPS/DoT/DoQ or local HTTP-only mode is active.
+// deviceSetupInstructions returns OS-specific setup steps for the active listener mode.
 func deviceSetupInstructions(osVal config.OS, out deviceSetupOutput) []string {
 	switch osVal {
 	case config.OSIOS:

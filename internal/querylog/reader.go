@@ -61,8 +61,7 @@ type StatsResult struct {
 	Buckets      []StatsBucket `json:"buckets"`
 }
 
-// GetLogs flushes pending logs for username and returns up to Limit matching
-// entries ordered newest-first across both compacted daily and live batch files.
+// GetLogs flushes pending logs and returns up to Limit matching entries ordered newest-first.
 func (e *Engine) GetLogs(username string, filter LogFilter) ([]Entry, error) {
 	if err := e.FlushUser(username); err != nil {
 		return nil, err
@@ -137,8 +136,7 @@ func (e *Engine) GetLogs(username string, filter LogFilter) ([]Entry, error) {
 	return matched, nil
 }
 
-// GetStats flushes pending logs for username and aggregates query counts by
-// domain, device, hour, or day using the user's configured IANA timezone.
+// GetStats flushes pending logs and aggregates query counts by domain, device, hour, or day.
 func (e *Engine) GetStats(username string, opts StatsOptions) (*StatsResult, error) {
 	groupBy := strings.ToLower(strings.TrimSpace(opts.GroupBy))
 	switch groupBy {
@@ -241,8 +239,7 @@ func (e *Engine) GetStats(username string, opts StatsOptions) (*StatsResult, err
 		buckets = append(buckets, *b)
 	}
 
-	// Time buckets sort chronologically (keeping the most recent Limit buckets if capped);
-	// domain/device buckets sort by descending volume with deterministic key tie-break.
+	// Sort time buckets chronologically; sort domain/device buckets by descending total.
 	if groupBy == "hour" || groupBy == "day" {
 		slices.SortFunc(buckets, func(a, b StatsBucket) int {
 			return strings.Compare(a.Key, b.Key)
@@ -274,9 +271,7 @@ func (e *Engine) GetStats(username string, opts StatsOptions) (*StatsResult, err
 	}, nil
 }
 
-// ExportParquet flushes pending logs for username and writes a single merged,
-// ZSTD-compressed Parquet file covering [from, to] to w while honoring ctx
-// cancellation during scanning, sorting, and encoding.
+// ExportParquet writes a merged ZSTD Parquet file for username over [from, to] to w.
 func (e *Engine) ExportParquet(ctx context.Context, w io.Writer, username string, from, to *time.Time) (int, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -294,8 +289,7 @@ func (e *Engine) ExportParquet(ctx context.Context, w io.Writer, username string
 	fromUnix, hasFrom := timePtrFromUnix(from)
 	toUnix, hasTo := timePtrToUnix(to)
 
-	// Read and merge matching rows under userMu so compaction/deletion cannot race,
-	// checking ctx cancellation between files and chunks so userMu is released promptly.
+	// Scan matching rows under userMu, honoring context cancellation between files.
 	userMu := e.userLock(username)
 	userMu.Lock()
 	files, err := listUserParquetFiles(filepath.Join(e.logsDir, username), from, to)
@@ -357,10 +351,7 @@ func (e *Engine) ExportParquet(ctx context.Context, w io.Writer, username string
 	return len(rows), nil
 }
 
-// listUserParquetFiles discovers all compacted YYYY-MM-DD.parquet files and
-// live YYYY-MM-DD/*.parquet batch files for a user, skipping days strictly
-// outside [from, to] and excluding batch files already recorded in a
-// co-existing daily file's compacted-batch metadata (crash recovery safety).
+// listUserParquetFiles lists daily and uncompacted batch Parquet files in [from, to].
 func listUserParquetFiles(userDir string, from, to *time.Time) ([]string, error) {
 	entries, err := os.ReadDir(userDir)
 	if err != nil {
@@ -378,8 +369,7 @@ func listUserParquetFiles(userDir string, from, to *time.Time) ([]string, error)
 		toDay = time.Unix(toUnix, 0).UTC().Format(dayLayout)
 	}
 
-	// Track which days have compacted YYYY-MM-DD.parquet files so we can skip
-	// any uncleaned batch files already merged into that daily file.
+	// Track compacted daily files so already-merged batch files are skipped.
 	compactedDays := make(map[string]string)
 	var batchDirs []string
 
@@ -453,14 +443,12 @@ func readParquetEntries(path string) ([]Entry, error) {
 	return out, nil
 }
 
-// scanParquetFile streams Entry rows from path in fixed chunks to keep memory
-// usage bounded even on large compacted daily files.
+// scanParquetFile streams Entry rows from path in fixed chunks.
 func scanParquetFile(path string, fn func(Entry)) error {
 	return scanParquetFileCtx(context.Background(), path, fn)
 }
 
-// scanParquetFileCtx streams Entry rows from path in fixed chunks, stopping
-// promptly if ctx is canceled.
+// scanParquetFileCtx streams Entry rows from path in fixed chunks, stopping on ctx cancellation.
 func scanParquetFileCtx(ctx context.Context, path string, fn func(Entry)) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -495,9 +483,7 @@ func scanParquetFileCtx(ctx context.Context, path string, fn func(Entry)) error 
 	}
 }
 
-// timePtrFromUnix converts an optional inclusive lower bound into whole Unix
-// seconds, rounding fractional sub-second bounds UP so rows preceding the
-// requested timestamp are never included.
+// timePtrFromUnix converts an inclusive lower bound to Unix seconds, rounding fractional seconds up.
 func timePtrFromUnix(t *time.Time) (int64, bool) {
 	if t == nil {
 		return 0, false

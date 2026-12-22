@@ -19,8 +19,7 @@ import (
 // maxSetupJSONBytes bounds request bodies accepted by auth and setup endpoints.
 const maxSetupJSONBytes = 1 << 20
 
-// SetupController serves the minimal v0.2 Passkey auth, invite/recovery, and
-// human-only account setup API endpoints.
+// SetupController serves the v0.2 Passkey auth, invite/recovery, and setup API.
 type SetupController interface {
 	// Public invite and passkey login endpoints.
 	GetInvite(w http.ResponseWriter, r *http.Request)
@@ -63,7 +62,7 @@ type setupController struct {
 func NewSetupController(st *store.Store, auth services.AuthService, cfg SetupControllerConfig) SetupController {
 	delLogs := cfg.DeleteLogs
 	if delLogs == nil {
-		// Default direct directory removal until the Parquet querylog engine (Ticket 6) hooks in.
+		// Default to direct directory removal when no querylog hook is provided.
 		delLogs = func(username string) error {
 			return os.RemoveAll(st.Paths().UserLogsDir(username))
 		}
@@ -148,8 +147,7 @@ func (c *setupController) GetInvite(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// BeginInvite validates the invite and optional username, then returns WebAuthn
-// registration options without consuming the invite.
+// BeginInvite validates the invite and returns WebAuthn registration options without consuming it.
 func (c *setupController) BeginInvite(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	hash := chi.URLParam(r, "hash")
@@ -184,9 +182,7 @@ func (c *setupController) BeginInvite(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// FinishInvite verifies the WebAuthn registration response, atomically consumes
-// the invite, creates/recovers the account, sets the session cookie, and returns
-// the newly generated MCP bearer token once.
+// FinishInvite verifies registration, consumes the invite, sets the session cookie, and returns the MCP token once.
 func (c *setupController) FinishInvite(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	hash := chi.URLParam(r, "hash")
@@ -246,8 +242,7 @@ func (c *setupController) BeginLogin(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// FinishLogin validates the Passkey assertion, updates sign_count, and sets the
-// signed HttpOnly session cookie.
+// FinishLogin validates the Passkey assertion and sets the signed session cookie.
 func (c *setupController) FinishLogin(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	username := chi.URLParam(r, "username")
@@ -319,8 +314,7 @@ func (c *setupController) Logout(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-// RegenerateMCPToken rotates the user's MCP bearer token hash immediately and
-// returns the new plaintext token once.
+// RegenerateMCPToken rotates the MCP bearer token hash and returns the new token once.
 func (c *setupController) RegenerateMCPToken(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	username, ok := middleware.SessionUsername(r.Context())
@@ -416,8 +410,7 @@ func (c *setupController) DeletePasskey(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 
-// DeleteDevice removes a device from auth.yml and users/<name>.yml, cleans up
-// schedule references, and triggers an immediate DNS snapshot rebuild.
+// DeleteDevice removes a device from auth/config, cleans schedule refs, and rebuilds the DNS snapshot.
 func (c *setupController) DeleteDevice(w http.ResponseWriter, r *http.Request) {
 	username, ok := middleware.SessionUsername(r.Context())
 	if !ok {
@@ -485,8 +478,7 @@ func (c *setupController) DeleteLogs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 
-// BeginDeleteAccount starts the fresh Passkey re-verification required before
-// permanently deleting the user's account.
+// BeginDeleteAccount starts the fresh Passkey re-verification required for account deletion.
 func (c *setupController) BeginDeleteAccount(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	username, ok := middleware.SessionUsername(r.Context())
@@ -507,8 +499,7 @@ func (c *setupController) BeginDeleteAccount(w http.ResponseWriter, r *http.Requ
 	})
 }
 
-// FinishDeleteAccount verifies the fresh Passkey assertion, deletes all user
-// data and logs (rebuilding the DNS snapshot immediately), and clears the session.
+// FinishDeleteAccount verifies the assertion, deletes all user data/logs, and clears the session.
 func (c *setupController) FinishDeleteAccount(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	username, ok := middleware.SessionUsername(r.Context())
@@ -550,8 +541,7 @@ func (c *setupController) mcpURL() string {
 	return c.baseURL + "/mcp"
 }
 
-// invitePublicMode maps internal store invite modes to the minimal UI contract
-// ("open", "named", or "recovery").
+// invitePublicMode maps internal invite modes to "open", "named", or "recovery".
 func invitePublicMode(inv store.Invite) string {
 	if inv.Mode == store.InviteResetAuth {
 		return "recovery"
@@ -588,8 +578,7 @@ func decodeOptionalJSONBody(w http.ResponseWriter, r *http.Request, dst any) err
 	return nil
 }
 
-// writeAuthError maps service and store errors to clean HTTP status codes without
-// exposing internal paths or stack details.
+// writeAuthError maps service and store errors to HTTP status codes.
 func writeAuthError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrInviteInvalid):

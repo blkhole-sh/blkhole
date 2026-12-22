@@ -10,14 +10,10 @@ import (
 	"syscall"
 )
 
-// ErrDirSync indicates that the atomic rename succeeded on disk, but syncing
-// the parent directory for crash durability failed. Callers must not treat
-// this as an unchanged-file failure.
+// ErrDirSync signals that the atomic rename succeeded, but syncing the parent directory failed.
 var ErrDirSync = errors.New("parent directory sync failed after rename")
 
-// WriteFileAtomic writes data to a temporary sibling file, fsyncs it, sets perm,
-// atomically renames it over path, and syncs the parent directory so concurrent
-// readers never observe partial files and renames survive crashes.
+// WriteFileAtomic writes data to a sibling temp file, fsyncs, renames over path, and syncs the parent dir.
 func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -74,9 +70,7 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
-// syncDir opens dir and calls Sync to persist directory entry updates.
-// Filesystems that do not support directory fsync (EINVAL/ENOTSUP/EOPNOTSUPP)
-// are treated as a no-op.
+// syncDir fsyncs a directory, ignoring filesystems that do not support directory sync.
 func syncDir(dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {

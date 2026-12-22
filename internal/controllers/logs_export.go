@@ -28,8 +28,7 @@ func NewLogsExportController(ql *querylog.Engine) LogsExportController {
 	return &logsExportController{queryLog: ql}
 }
 
-// Export streams a merged Parquet file for the authenticated user over the
-// optional ?from=&to= window (accepting RFC3339, YYYY-MM-DD, or Unix seconds).
+// Export streams a merged Parquet file for the authenticated user over optional ?from=&to=.
 func (c *logsExportController) Export(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -59,8 +58,7 @@ func (c *logsExportController) Export(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Render merged Parquet into a buffer first so read errors can still return JSON 500,
-	// while propagating r.Context() to abort promptly if the client disconnects.
+	// Buffer merged Parquet before writing headers so read errors still return JSON 500.
 	var buf bytes.Buffer
 	if _, err := c.queryLog.ExportParquet(r.Context(), &buf, username, from, to); err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -77,21 +75,20 @@ func (c *logsExportController) Export(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(buf.Bytes())
 }
 
-// parseQueryTime parses an optional time query parameter in RFC3339, YYYY-MM-DD,
-// or Unix seconds format. When endOfDay is true, YYYY-MM-DD maps to 23:59:59Z.
+// parseQueryTime parses an optional RFC3339, YYYY-MM-DD, or Unix seconds timestamp.
 func parseQueryTime(raw string, endOfDay bool) (*time.Time, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil, nil
 	}
 
-	// 1. Try RFC3339 / RFC3339Nano timestamps.
+	// Try RFC3339 / RFC3339Nano timestamps.
 	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
 		utc := t.UTC()
 		return &utc, nil
 	}
 
-	// 2. Try date-only YYYY-MM-DD (UTC start or inclusive end of day).
+	// Try date-only YYYY-MM-DD (UTC start or inclusive end of day).
 	if d, err := time.Parse("2006-01-02", raw); err == nil {
 		utc := d.UTC()
 		if endOfDay {
@@ -100,7 +97,7 @@ func parseQueryTime(raw string, endOfDay bool) (*time.Time, error) {
 		return &utc, nil
 	}
 
-	// 3. Try Unix epoch seconds.
+	// Try Unix epoch seconds.
 	if sec, err := strconv.ParseInt(raw, 10, 64); err == nil {
 		utc := time.Unix(sec, 0).UTC()
 		return &utc, nil
