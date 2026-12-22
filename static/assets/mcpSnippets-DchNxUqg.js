@@ -1,0 +1,1 @@
+function t(t,r){const e=r&&r.length>0?r:"<YOUR_MCP_TOKEN>";return JSON.stringify({url:t,transport:"streamable-http",headers:{Authorization:"Bearer "+e}},null,2)}export{t};
