@@ -1,6 +1,6 @@
 # blkhole
 
-Self-hosted encrypted DNS that blocks ads, trackers, and distractions. One Go binary. Configurable via YAML & MCP. Let's Encrypt for certificates.
+Self-hosted encrypted DNS that blocks ads, trackers, and distractions. One Go binary. Configurable via YAML. Speaks MCP.
 
 ## Overview
 
