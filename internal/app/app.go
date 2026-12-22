@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/blkhole-sh/blkhole/internal/controllers"
 	"github.com/blkhole-sh/blkhole/internal/ipc"
+	"github.com/blkhole-sh/blkhole/internal/mcp"
 	"github.com/blkhole-sh/blkhole/internal/middleware"
 	"github.com/blkhole-sh/blkhole/internal/querylog"
 	"github.com/blkhole-sh/blkhole/internal/routes"
@@ -44,6 +46,7 @@ type App struct {
 	setupController          controllers.SetupController
 	deviceDownloadController controllers.DeviceDownloadController
 	logsExportController     controllers.LogsExportController
+	mcpHandler               http.Handler
 	webController            controllers.WebController
 }
 
@@ -105,6 +108,11 @@ func newApp(cfg *Config, st *store.Store, webSubFS fs.FS, devMode string) (*App,
 		Port:    cfg.Port,
 	})
 	logsExportCtrl := controllers.NewLogsExportController(ql)
+	mcpHandler := mcp.NewHandler(mcp.Config{
+		Domain:  cfg.Domain,
+		Port:    cfg.Port,
+		BaseURL: cfg.BaseURL(),
+	}, st, blocker, ql)
 
 	return &App{
 		cfg:                      cfg,
@@ -121,6 +129,7 @@ func newApp(cfg *Config, st *store.Store, webSubFS fs.FS, devMode string) (*App,
 		setupController:          setupCtrl,
 		deviceDownloadController: dlCtrl,
 		logsExportController:     logsExportCtrl,
+		mcpHandler:               mcpHandler,
 		webController:            controllers.NewWebController(webSubFS, buildRevision()),
 	}, nil
 }
@@ -149,13 +158,13 @@ func (a *App) router() *chi.Mux {
 	r.Use(cors.Handler(cors.Options{
 		AllowedOrigins:   allowedOrigins,
 		AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
-		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-CSRF-Token"},
-		ExposedHeaders:   []string{"Link"},
+		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-CSRF-Token", "Mcp-Session-Id", "MCP-Protocol-Version"},
+		ExposedHeaders:   []string{"Link", "Mcp-Session-Id"},
 		AllowCredentials: true,
 		MaxAge:           300,
 	}))
 
-	routes.InitAPI(r, a.store, a.authService, a.quoteController, a.caController, a.setupController, a.deviceDownloadController, a.logsExportController)
+	routes.InitAPI(r, a.store, a.authService, a.quoteController, a.caController, a.setupController, a.deviceDownloadController, a.logsExportController, a.mcpHandler)
 	routes.InitWeb(r, a.webController, a.webSubFS, a.devMode)
 	routes.InitDoH(r, a.dohController, a.cfg.Domain)
 

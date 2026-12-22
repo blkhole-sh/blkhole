@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -30,6 +31,25 @@ func newListHTTPClient() *http.Client {
 			return validateListURL(req.URL)
 		},
 	}
+}
+
+// ValidateRemoteListURL validates a user-supplied remote blocklist URL before
+// persisting it: requires HTTPS without credentials and rejects local paths,
+// localhost names, and literal non-public IP addresses.
+func ValidateRemoteListURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("invalid blocklist URL: %w", err)
+	}
+	if err := validateListURL(u); err != nil {
+		return err
+	}
+	// Normalize case and optional trailing DNS root dot before checking local names.
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".localhost") {
+		return errors.New("blocklist destination is not public")
+	}
+	return nil
 }
 
 // validateListURL requires HTTPS without embedded credentials and rejects literal non-public IPs.
