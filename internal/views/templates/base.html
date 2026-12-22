@@ -1,0 +1,24 @@
+{{- define "base" -}}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<meta name="theme-color" content="#000000">
+	{{- if .Revision }}
+	<meta name="blkhole-revision" content="{{ .Revision }}">
+	{{- end }}
+	<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+	<title>{{ if .Title }}{{ .Title }} — blkhole{{ else }}blkhole{{ end }}</title>
+	<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@100..900&family=Hedvig+Letters+Serif:opsz@12..24&display=swap">
+	<link rel="stylesheet" href="/assets/app.css">
+	{{- if .NeedsJS }}
+	<script src="/assets/htmx.min.js" defer></script>
+	<script src="/assets/webauthn.js" defer></script>
+	{{- end }}
+</head>
+<body>
+{{ template "content" . }}
+</body>
+</html>
+{{- end -}}

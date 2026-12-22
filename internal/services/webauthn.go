@@ -61,7 +61,6 @@ const (
 type AuthConfig struct {
 	Domain       string
 	Port         string
-	DevMode      bool
 	RPOrigins    []string
 	SessionKey   []byte
 	ChallengeTTL time.Duration
@@ -235,9 +234,6 @@ func resolveWebAuthnRP(cfg AuthConfig) (rpid string, origins []string, secureCoo
 		addOrigin("http://127.0.0.1")
 	} else {
 		addOrigin("https://" + domain)
-	}
-	if cfg.DevMode {
-		addOrigin("http://localhost:5173")
 	}
 
 	return rpid, origins, secureCookie

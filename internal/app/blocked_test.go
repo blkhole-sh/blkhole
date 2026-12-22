@@ -10,18 +10,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"testing/fstest"
 
 	"github.com/blkhole-sh/blkhole/internal/services"
 	"github.com/blkhole-sh/blkhole/internal/store"
 	chimw "github.com/go-chi/chi/v5/middleware"
 )
-
-func testWebFS() fstest.MapFS {
-	return fstest.MapFS{
-		"index.html": {Data: []byte(`<!doctype html><html><body><div id="root"></div></body></html>`)},
-	}
-}
 
 func testStore(t *testing.T) *store.Store {
 	t.Helper()
@@ -40,12 +33,12 @@ func testSessionKey() []byte {
 	return bytes.Repeat([]byte{0x42}, 32)
 }
 
-func mustNewApp(t *testing.T, cfg *Config, st *store.Store, webSubFS fstest.MapFS, devMode string) *App {
+func mustNewApp(t *testing.T, cfg *Config, st *store.Store) *App {
 	t.Helper()
 	if len(cfg.SessionKey) == 0 {
 		cfg.SessionKey = testSessionKey()
 	}
-	a, err := newApp(cfg, st, webSubFS, devMode)
+	a, err := newApp(cfg, st)
 	if err != nil {
 		t.Fatalf("newApp: %v", err)
 	}
@@ -59,7 +52,7 @@ func TestPublicBlockedPageAndHealth(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &Config{Domain: "instance.example", RootCA: ca}
-	router := mustNewApp(t, cfg, st, testWebFS(), "false").router()
+	router := mustNewApp(t, cfg, st).router()
 	request := func(method, path string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, httptest.NewRequest(method, "https://instance.example"+path, nil))
@@ -71,8 +64,11 @@ func TestPublicBlockedPageAndHealth(t *testing.T) {
 		t.Fatalf("GET /health = %d, want 200", w.Code)
 	}
 	w = request(http.MethodGet, "/blocked")
-	if w.Code != http.StatusOK || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/html") || !strings.Contains(w.Body.String(), `id="root"`) {
-		t.Fatalf("expected the public SPA entry point, got %d %s", w.Code, w.Body.String())
+	if w.Code != http.StatusOK || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/html") || !strings.Contains(w.Body.String(), "THIS PAGE HAS BEEN BLOCKED.") {
+		t.Fatalf("expected server-rendered blocked page, got %d %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "<script") {
+		t.Fatalf("blocked page should ship 0 JS, got %s", w.Body.String())
 	}
 	w = request(http.MethodGet, "/api/quote")
 	if w.Code != http.StatusOK || !strings.HasPrefix(w.Header().Get("Content-Type"), "application/json") {
@@ -99,7 +95,7 @@ func TestPublicBlockedPageAndHealth(t *testing.T) {
 	}
 
 	noCACfg := &Config{Domain: "localhost", Port: "8080"}
-	noCARouter := mustNewApp(t, noCACfg, st, testWebFS(), "false").router()
+	noCARouter := mustNewApp(t, noCACfg, st).router()
 	for _, method := range []string{http.MethodGet, http.MethodHead} {
 		rec := httptest.NewRecorder()
 		noCARouter.ServeHTTP(rec, httptest.NewRequest(method, "http://localhost:8080/api/ca.cer", nil))
@@ -121,7 +117,7 @@ func TestRouterForeignHostNotLogged(t *testing.T) {
 	t.Cleanup(func() { chimw.DefaultLogger = prevLogger })
 
 	cfg := &Config{Domain: "instance.example"}
-	router := mustNewApp(t, cfg, st, testWebFS(), "false").router()
+	router := mustNewApp(t, cfg, st).router()
 
 	// Foreign top-level navigation returns 302 and writes nothing to the request log.
 	navReq := httptest.NewRequest(http.MethodGet, "https://www.instagram.com/reels/private?token=secret123", nil)

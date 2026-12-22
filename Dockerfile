@@ -1,22 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # =============================================================================
-# Stage 1: Build Frontend (SolidJS)
-# =============================================================================
-FROM --platform=$BUILDPLATFORM oven/bun:1.5.0 AS web
-
-WORKDIR /app/web
-
-# Copy dependencies first for better layer caching
-COPY web/package.json web/bun.lock ./
-RUN bun install --frozen-lockfile
-
-# Build static frontend assets into /app/static
-COPY web/ ./
-RUN bun run build
-
-# =============================================================================
-# Stage 2: Build Backend (Pure Go, CGO_ENABLED=0)
+# Stage 1: Build Backend & Embedded UI (Pure Go, CGO_ENABLED=0)
 # =============================================================================
 FROM --platform=$BUILDPLATFORM golang:1.26.10 AS builder
 
@@ -29,16 +14,15 @@ WORKDIR /app
 COPY go.mod go.sum ./
 RUN go mod download
 
-# Copy source and built frontend assets
+# Copy source (HTML templates and static assets are embedded via //go:embed)
 COPY . .
-COPY --from=web /app/static ./static
 
-# 100% Pure Go static build (no CGO/SQLite)
+# 100% Pure Go static build (no CGO/SQLite, no Node/Bun)
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go build -ldflags='-s -w' -trimpath -o /app/blkhole .
 
 # =============================================================================
-# Stage 3: Fetch Pinned Standalone DuckDB CLI (for duckdb & full targets)
+# Stage 2: Fetch Pinned Standalone DuckDB CLI (for duckdb & full targets)
 # =============================================================================
 FROM debian:bookworm-slim AS duckdb-fetch
 

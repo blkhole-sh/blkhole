@@ -76,6 +76,33 @@ func SessionOrMCPAuthMiddleware(auth services.AuthService, st *store.Store) func
 	}
 }
 
+// WebSessionMiddleware enforces a valid session cookie for HTML and HTMX routes.
+func WebSessionMiddleware(auth services.AuthService) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if auth == nil {
+				redirectUnauthorized(w, r)
+				return
+			}
+			username, err := auth.VerifySessionRequest(r)
+			if err != nil {
+				redirectUnauthorized(w, r)
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(WithSessionUsername(r.Context(), username)))
+		})
+	}
+}
+
+func redirectUnauthorized(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("HX-Request") == "true" {
+		w.Header().Set("HX-Redirect", "/")
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
 // writeUnauthorized writes a 401 JSON error response.
 func writeUnauthorized(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json")
