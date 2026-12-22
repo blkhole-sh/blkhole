@@ -418,6 +418,15 @@ func TestMCPAllToolsAndTenantIsolation(t *testing.T) {
 		t.Fatal("expected delete_list to reject deletion while referenced by baseline/schedule")
 	}
 
+	// Omitting both lists and inherit must be rejected (must pass lists: [] explicitly to disable).
+	emptyBaseRes, _ := ari.CallTool(context.Background(), &sdkmcp.CallToolParams{
+		Name:      "set_baseline",
+		Arguments: map[string]any{},
+	})
+	if !emptyBaseRes.IsError {
+		t.Fatal("expected set_baseline({}) without lists or inherit to return an error")
+	}
+
 	// Clear baseline to [] then restore inherit: true, delete schedule, then delete_list succeeds.
 	_, disabledBase := callToolJSON[setBaselineOutput](t, ari, "set_baseline", map[string]any{"lists": []string{}})
 	if disabledBase.Inherited || len(disabledBase.EffectiveBaseline) != 0 {
@@ -426,6 +435,21 @@ func TestMCPAllToolsAndTenantIsolation(t *testing.T) {
 	_, inheritedBase := callToolJSON[setBaselineOutput](t, ari, "set_baseline", map[string]any{"inherit": true})
 	if !inheritedBase.Inherited || !slices.Equal(inheritedBase.EffectiveBaseline, []string{"admin-ads"}) {
 		t.Fatalf("expected inherited baseline [admin-ads], got %+v", inheritedBase)
+	}
+
+	// Case-insensitive and trailing-dot local hostnames must be rejected by set_list.
+	for _, badURL := range []string{
+		"https://LOCALHOST/list.txt",
+		"https://foo.local./list.txt",
+		"https://x.localhost./list.txt",
+	} {
+		badListRes, _ := ari.CallTool(context.Background(), &sdkmcp.CallToolParams{
+			Name:      "set_list",
+			Arguments: map[string]any{"name": "bad-local", "source": badURL},
+		})
+		if !badListRes.IsError {
+			t.Fatalf("expected set_list to reject local URL %q", badURL)
+		}
 	}
 
 	_, _ = callToolJSON[deleteScheduleOutput](t, ari, "delete_schedule", map[string]any{"name": "focus"})
@@ -472,5 +496,75 @@ func TestMCPAllToolsAndTenantIsolation(t *testing.T) {
 	_, bobLogs := callToolJSON[getLogsOutput](t, bob, "get_logs", nil)
 	if bobLogs.Count != 1 || bobLogs.Entries[0].Domain != "bob-private.example" {
 		t.Fatalf("bob logs isolation failed: %+v", bobLogs)
+	}
+}
+
+func TestMCPLocalhostAndPortModeSuppressesTLSAndAppleProfiles(t *testing.T) {
+	paths, err := store.ResolvePaths(t.TempDir(), "", "", func(string) (string, bool) { return "", false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(paths, store.Options{AutoSeedConfig: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, _ := st.CreateInvite(store.InviteNew, "ari", time.Hour)
+	if _, _, err := st.CompleteInviteRegistration(inv.Hash, "ari", "", config.PasskeyRecord{
+		ID: "cred-1", Name: "Mac", PublicKey: "pk",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddDevice("ari", "iphone", config.OSIOS); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddDevice("ari", "pixel", config.OSAndroid); err != nil {
+		t.Fatal(err)
+	}
+
+	modes := []struct {
+		name      string
+		cfg       Config
+		wantPrefx string
+	}{
+		{
+			name:      "localhost without port",
+			cfg:       Config{BaseURL: "http://localhost", Domain: "localhost"},
+			wantPrefx: "http://",
+		},
+		{
+			name:      "port mode 8080",
+			cfg:       Config{BaseURL: "http://localhost:8080", Domain: "localhost", Port: "8080"},
+			wantPrefx: "http://",
+		},
+	}
+
+	for _, tc := range modes {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := &runtime{store: st, cfg: tc.cfg}
+
+			// Apple device in local/port mode must NOT emit profile/QR links, PNG image, or DoT/DoQ.
+			res, out, err := rt.buildDeviceSetupResult("ari", "iphone")
+			if err != nil {
+				t.Fatalf("buildDeviceSetupResult(iphone): %v", err)
+			}
+			if !strings.HasPrefix(out.DoHURL, tc.wantPrefx) || strings.HasPrefix(out.DoHURL, "https://") {
+				t.Fatalf("DoHURL = %q, want http:// scheme", out.DoHURL)
+			}
+			if out.ProfileURL != "" || out.QRURL != "" || out.DoTHost != "" || out.DoQHost != "" || out.RootCAURL != "" {
+				t.Fatalf("unexpected standalone-only fields in local mode: %+v", out)
+			}
+			if len(res.Content) != 1 {
+				t.Fatalf("expected only text content (no PNG QR image) in local mode, got %d blocks", len(res.Content))
+			}
+
+			// Android device in local/port mode must NOT advertise DoT port 853.
+			_, androidOut, err := rt.buildDeviceSetupResult("ari", "pixel")
+			if err != nil {
+				t.Fatalf("buildDeviceSetupResult(pixel): %v", err)
+			}
+			if androidOut.DoTHost != "" || androidOut.DoQHost != "" {
+				t.Fatalf("android in local mode advertised DoT/DoQ: %+v", androidOut)
+			}
+		})
 	}
 }

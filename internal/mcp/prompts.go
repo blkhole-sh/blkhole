@@ -50,7 +50,7 @@ Follow these 5 steps in order:
    - Summarize the inherited baseline lists from get_config and confirm whether the user wants to keep inheriting them, customize baseline via set_baseline, add custom lists via set_list, or create time-based schedules via set_schedule.
 
 5. Verify live DNS traffic:
-   - Once the user has configured their first device, call get_logs to confirm live DNS queries are arriving, and optionally test a blocked domain with check_domain.
+   - Once the user has configured their first device, ask them to make a fresh DNS request from that device, then call get_logs filtered by that device name and a recent "from" timestamp to confirm live queries are arriving, and optionally test a blocked domain with check_domain.
 
 Note on account security:
 - Destructive or security-critical actions (removing devices, toggling or deleting query logs, rotating MCP tokens, managing passkeys, deleting the account) are intentionally unavailable over MCP. If the user asks for any of those, direct them to %s.`, setupURL)

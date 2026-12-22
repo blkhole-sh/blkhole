@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -43,8 +44,9 @@ func ValidateRemoteListURL(raw string) error {
 	if err := validateListURL(u); err != nil {
 		return err
 	}
-	host := u.Hostname()
-	if host == "localhost" || host == "localhost." || len(host) > 6 && host[len(host)-6:] == ".local" || len(host) > 10 && host[len(host)-10:] == ".localhost" {
+	// Normalize case and optional trailing DNS root dot before checking local names.
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".localhost") {
 		return errors.New("blocklist destination is not public")
 	}
 	return nil

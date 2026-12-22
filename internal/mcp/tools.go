@@ -238,9 +238,9 @@ type deviceSetupOutput struct {
 	Device           string    `json:"device"`
 	OS               config.OS `json:"os"`
 	DoHURL           string    `json:"doh_url"`
-	DoTHost          string    `json:"dot_host"`
-	DoQHost          string    `json:"doq_host"`
-	RootCAURL        string    `json:"root_ca_url"`
+	DoTHost          string    `json:"dot_host,omitempty"`
+	DoQHost          string    `json:"doq_host,omitempty"`
+	RootCAURL        string    `json:"root_ca_url,omitempty"`
 	ProfileURL       string    `json:"profile_url,omitempty"`
 	QRURL            string    `json:"qr_url,omitempty"`
 	ExpiresInSeconds int       `json:"expires_in_seconds,omitempty"`
@@ -275,22 +275,23 @@ func (rt *runtime) buildDeviceSetupResult(username, deviceName string) (*sdkmcp.
 		return nil, deviceSetupOutput{}, fmt.Errorf("device %q has no endpoint hash", deviceName)
 	}
 
-	dohURL := rt.deviceDoHURL(devHash)
-	dotHost := fmt.Sprintf("%s.%s:853", devHash, rt.effectiveDomain())
-	caURL := rt.externalURL("/api/ca.cer")
-
+	httpsMode := rt.hasPublicHTTPSDomain()
 	out := deviceSetupOutput{
-		Device:    deviceName,
-		OS:        osVal,
-		DoHURL:    dohURL,
-		DoTHost:   dotHost,
-		DoQHost:   dotHost,
-		RootCAURL: caURL,
+		Device: deviceName,
+		OS:     osVal,
+		DoHURL: rt.deviceDoHURL(devHash),
+	}
+	if httpsMode {
+		dotHost := fmt.Sprintf("%s.%s:853", devHash, strings.TrimSuffix(rt.effectiveDomain(), "."))
+		out.DoTHost = dotHost
+		out.DoQHost = dotHost
+		out.RootCAURL = rt.externalURL("/api/ca.cer")
 	}
 
 	var qrPNG []byte
-	// Issue temporary 5-minute Apple .mobileconfig download + QR links for macOS/iOS.
-	if osVal == config.OSMacOS || osVal == config.OSIOS {
+	// Issue temporary 5-minute Apple .mobileconfig download + QR links only when
+	// standalone HTTPS mode is active (matching DeviceDownloadController).
+	if (osVal == config.OSMacOS || osVal == config.OSIOS) && httpsMode {
 		dl, err := rt.store.CreateDownloadToken(username, deviceName, store.DefaultDownloadTokenTTL)
 		if err != nil {
 			return nil, deviceSetupOutput{}, fmt.Errorf("create device profile link: %w", err)
@@ -385,7 +386,7 @@ func (rt *runtime) handleSetTimezone(ctx context.Context, _ *sdkmcp.CallToolRequ
 // ---- Tool 5: add_device ----
 
 type addDeviceInput struct {
-	Name string `json:"name" jsonschema:"Unique device name (lowercase alphanumeric, dots, hyphens, underscores; max 64 chars)"`
+	Name string `json:"name" jsonschema:"Unique device name (lowercase alphanumeric and hyphens, 1-32 chars, starting with a letter or digit; cannot be \"all\")"`
 	OS   string `json:"os" jsonschema:"Operating system: macos, ios, android, linux, windows, or other"`
 }
 
@@ -405,7 +406,7 @@ func (rt *runtime) handleAddDevice(ctx context.Context, _ *sdkmcp.CallToolReques
 // ---- Tool 6: set_list ----
 
 type setListInput struct {
-	Name   string   `json:"name" jsonschema:"Custom list name (lowercase letters, digits, hyphens, underscores)"`
+	Name   string   `json:"name" jsonschema:"Custom list name (lowercase alphanumeric and hyphens, 1-63 chars, starting with a letter or digit)"`
 	Source string   `json:"source,omitempty" jsonschema:"Optional HTTPS URL to a remote blocklist (local file paths are rejected)"`
 	Block  []string `json:"block,omitempty" jsonschema:"Optional inline domains to block"`
 	Allow  []string `json:"allow,omitempty" jsonschema:"Optional inline domains to allow (overrides blocks)"`
@@ -516,6 +517,9 @@ func (rt *runtime) handleSetBaseline(ctx context.Context, _ *sdkmcp.CallToolRequ
 	if in.Inherit && len(in.Lists) > 0 {
 		return nil, setBaselineOutput{}, errors.New("cannot specify both inherit=true and non-empty lists")
 	}
+	if !in.Inherit && in.Lists == nil {
+		return nil, setBaselineOutput{}, errors.New("specify lists (use [] to disable baseline) or inherit=true")
+	}
 
 	if err := rt.store.UpdateUserConfig(username, func(cfg *config.UserConfig) error {
 		if in.Inherit {
@@ -575,7 +579,7 @@ func setScheduleSchema() *jsonschema.Schema {
 		Properties: map[string]*jsonschema.Schema{
 			"name": {
 				Type:        "string",
-				Description: "Schedule name (lowercase letters, digits, hyphens, underscores)",
+				Description: "Schedule name (lowercase alphanumeric and hyphens, 1-63 chars, starting with a letter or digit)",
 			},
 			"devices": {
 				Description: `Target devices: either "all" or an array of device names`,
@@ -823,19 +827,40 @@ func (rt *runtime) externalURL(path string) string {
 	return rt.cfg.BaseURL + path
 }
 
-// deviceDoHURL builds the per-device DNS-over-HTTPS endpoint URL.
+// hasPublicHTTPSDomain reports whether the server is configured in standalone
+// HTTPS/DoT/DoQ mode with a public domain (not port mode or localhost).
+func (rt *runtime) hasPublicHTTPSDomain() bool {
+	domain := strings.TrimSpace(rt.cfg.Domain)
+	if strings.TrimSpace(rt.cfg.Port) != "" || domain == "" {
+		return false
+	}
+	return !strings.EqualFold(strings.TrimSuffix(domain, "."), "localhost")
+}
+
+// deviceDoHURL builds the per-device DNS-over-HTTPS endpoint URL, matching the
+// actual HTTP/HTTPS listener selected by StartHTTP.
 func (rt *runtime) deviceDoHURL(deviceHash string) string {
-	domain := rt.effectiveDomain()
+	domain := strings.TrimSuffix(rt.effectiveDomain(), ".")
 	if rt.cfg.Port != "" {
 		return fmt.Sprintf("http://%s.%s:%s/dns-query", deviceHash, domain, rt.cfg.Port)
+	}
+	if !rt.hasPublicHTTPSDomain() {
+		return fmt.Sprintf("http://%s.%s/dns-query", deviceHash, domain)
 	}
 	return fmt.Sprintf("https://%s.%s/dns-query", deviceHash, domain)
 }
 
-// deviceSetupInstructions returns concise, actionable OS-specific setup steps.
+// deviceSetupInstructions returns concise, actionable OS-specific setup steps
+// tailored to whether standalone HTTPS/DoT/DoQ or local HTTP-only mode is active.
 func deviceSetupInstructions(osVal config.OS, out deviceSetupOutput) []string {
 	switch osVal {
 	case config.OSIOS:
+		if out.ProfileURL == "" {
+			return []string{
+				"Apple .mobileconfig profiles and QR links require standalone HTTPS mode (-d <domain>).",
+				fmt.Sprintf("For local development testing, the HTTP DoH endpoint is: %s", out.DoHURL),
+			}
+		}
 		return []string{
 			fmt.Sprintf("Scan the QR code or open %s (valid for 5 minutes) in Safari on iOS.", out.ProfileURL),
 			fmt.Sprintf("Or open %s on another screen to scan with the iOS camera.", out.QRURL),
@@ -843,28 +868,53 @@ func deviceSetupInstructions(osVal config.OS, out deviceSetupOutput) []string {
 			"To display HTTPS block pages cleanly, enable the blkhole Root CA under Settings -> General -> About -> Certificate Trust Settings.",
 		}
 	case config.OSMacOS:
+		if out.ProfileURL == "" {
+			return []string{
+				"Apple .mobileconfig profiles require standalone HTTPS mode (-d <domain>).",
+				fmt.Sprintf("For local development testing, the HTTP DoH endpoint is: %s", out.DoHURL),
+			}
+		}
 		return []string{
 			fmt.Sprintf("Download and open %s (valid for 5 minutes) on macOS.", out.ProfileURL),
 			"Go to System Settings -> Privacy & Security -> Profiles and install the blkhole profile.",
 			"Trust the installed blkhole Root CA in Keychain Access if you want HTTPS block pages instead of browser TLS warnings.",
 		}
 	case config.OSAndroid:
+		if out.DoTHost == "" {
+			return []string{
+				"Android Private DNS (DoT on port 853) requires standalone HTTPS mode (-d <domain>).",
+				fmt.Sprintf("For local development testing, use a DoH-capable browser or client with: %s", out.DoHURL),
+			}
+		}
 		return []string{
 			"Open Settings -> Network & internet -> Private DNS.",
 			fmt.Sprintf("Select Private DNS provider hostname and enter: %s", strings.TrimSuffix(out.DoTHost, ":853")),
 			fmt.Sprintf("Optional for HTTPS block pages: download and install the Root CA from %s.", out.RootCAURL),
 		}
 	case config.OSWindows:
-		return []string{
+		steps := []string{
 			fmt.Sprintf("Configure DNS-over-HTTPS in Windows Network Settings or your browser using: %s", out.DoHURL),
-			fmt.Sprintf("Optional for HTTPS block pages: download and trust the Root CA from %s.", out.RootCAURL),
 		}
+		if out.RootCAURL != "" {
+			steps = append(steps, fmt.Sprintf("Optional for HTTPS block pages: download and trust the Root CA from %s.", out.RootCAURL))
+		}
+		return steps
 	case config.OSLinux:
+		if out.DoTHost == "" {
+			return []string{
+				fmt.Sprintf("Configure your browser or DNS client with the local DoH endpoint: %s (DoT/DoQ require standalone HTTPS mode -d <domain>).", out.DoHURL),
+			}
+		}
 		return []string{
 			fmt.Sprintf("Configure systemd-resolved or your browser/DNS client with DoH (%s) or DoT/DoQ (%s).", out.DoHURL, out.DoTHost),
 			fmt.Sprintf("Optional for HTTPS block pages: download and trust the Root CA from %s.", out.RootCAURL),
 		}
 	default:
+		if out.DoTHost == "" {
+			return []string{
+				fmt.Sprintf("Configure your DNS client with the local DoH endpoint: %s (DoT/DoQ require standalone HTTPS mode -d <domain>).", out.DoHURL),
+			}
+		}
 		return []string{
 			fmt.Sprintf("Configure DNS-over-HTTPS (%s) or DNS-over-TLS/QUIC (%s).", out.DoHURL, out.DoTHost),
 			fmt.Sprintf("Optional Root CA certificate: %s.", out.RootCAURL),
