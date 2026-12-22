@@ -92,7 +92,6 @@ func NewWebController(st *store.Store, auth services.AuthService, quotes QuoteCo
 }
 
 type basePageData struct {
-	Title           string
 	Revision        string
 	NeedsJS         bool
 	NoExternalFonts bool
@@ -225,7 +224,6 @@ func (c *webController) Blocked(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	c.renderer.RenderPage(w, http.StatusOK, "blocked.html", blockedPageData{
 		basePageData: basePageData{
-			Title:    "Blocked",
 			Revision: c.revision,
 			NeedsJS:  false,
 		},
@@ -239,7 +237,7 @@ func (c *webController) Invite(w http.ResponseWriter, r *http.Request) {
 	hash := chi.URLParam(r, "hash")
 	if c.store == nil {
 		c.renderer.RenderPage(w, http.StatusNotFound, "invite.html", invitePageData{
-			basePageData: basePageData{Title: "Invite", Revision: c.revision, NeedsJS: false},
+			basePageData: basePageData{Revision: c.revision, NeedsJS: false},
 			Expired:      true,
 		})
 		return
@@ -247,7 +245,7 @@ func (c *webController) Invite(w http.ResponseWriter, r *http.Request) {
 	inv, ok := c.store.PeekInvite(hash)
 	if !ok {
 		c.renderer.RenderPage(w, http.StatusNotFound, "invite.html", invitePageData{
-			basePageData: basePageData{Title: "Invite", Revision: c.revision, NeedsJS: false},
+			basePageData: basePageData{Revision: c.revision, NeedsJS: false},
 			Expired:      true,
 		})
 		return
@@ -258,7 +256,7 @@ func (c *webController) Invite(w http.ResponseWriter, r *http.Request) {
 		previewHost = r.Host
 	}
 	c.renderer.RenderPage(w, http.StatusOK, "invite.html", invitePageData{
-		basePageData: basePageData{Title: "Invite", Revision: c.revision, NeedsJS: true},
+		basePageData: basePageData{Revision: c.revision, NeedsJS: true},
 		Hash:         hash,
 		Mode:         invitePublicMode(inv),
 		Username:     inv.Username,
@@ -272,14 +270,14 @@ func (c *webController) Login(w http.ResponseWriter, r *http.Request) {
 	username := chi.URLParam(r, "username")
 	if c.store == nil || !c.store.UserExists(username) {
 		c.renderer.RenderPage(w, http.StatusNotFound, "login.html", loginPageData{
-			basePageData: basePageData{Title: "Not Found", Revision: c.revision, NeedsJS: false},
+			basePageData: basePageData{Revision: c.revision, NeedsJS: false},
 			Username:     username,
 			NotFound:     true,
 		})
 		return
 	}
 	c.renderer.RenderPage(w, http.StatusOK, "login.html", loginPageData{
-		basePageData: basePageData{Title: username, Revision: c.revision, NeedsJS: true},
+		basePageData: basePageData{Revision: c.revision, NeedsJS: true},
 		Username:     username,
 	})
 }

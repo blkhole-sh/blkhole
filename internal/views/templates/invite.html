@@ -1,15 +1,10 @@
 {{- define "content" -}}
 <main>
 	{{- if .Expired }}
-	<p>EXPIRED</p>
-	<h1>Invite no longer valid.</h1>
-	<p>Ask your admin for a new one.</p>
+	<h1>Too late. That invite is gone.</h1>
 	{{- else }}
 	<section data-step="identity">
 		{{- if eq .Mode "open" }}
-		<p>INVITATION</p>
-		<h1>Hello, human.</h1>
-		<p>You've been invited to blkhole.</p>
 		<form
 			data-wa="registration"
 			data-begin="/api/invites/{{ .Hash }}/begin"
@@ -17,48 +12,47 @@
 			data-username-input="#invite-username"
 			data-invite-done
 		>
-			<label for="invite-username">USERNAME</label>
-			<input
-				id="invite-username"
-				type="text"
-				autocomplete="username"
-				placeholder="username"
-				data-preview-target="#invite-url-preview"
-				required
-			>
-			<p id="invite-url-preview" data-preview-host="{{ .PreviewHost }}">{{ .PreviewHost }}/username</p>
+			<h1>Hi. You&rsquo;ve been invited by admin. Pick a username.</h1>
+			<p>
+				<span>{{ .PreviewHost }}/</span><input
+					id="invite-username"
+					type="text"
+					autocomplete="username"
+					aria-label="Username"
+					placeholder="username"
+					required
+				>
+				<button
+					type="submit"
+					class="inline p-0 border-0 bg-transparent underline underline-offset-4 cursor-pointer"
+				>Continue</button>
+			</p>
 			<p role="alert" data-wa-error hidden></p>
-			<button type="submit">CONTINUE WITH PASSKEY</button>
 		</form>
 		{{- else if eq .Mode "named" }}
-		<p>INVITATION</p>
-		<h1>Hello, {{ .Username }}.</h1>
-		<p>You've been invited to blkhole.</p>
-		<p role="alert" data-wa-error hidden></p>
-		<button
+		<h1>Hi, {{ .Username }}. You&rsquo;ve been invited by admin. <button
 			type="button"
+			class="inline p-0 border-0 bg-transparent underline underline-offset-4 cursor-pointer"
 			data-wa="registration"
 			data-begin="/api/invites/{{ .Hash }}/begin"
 			data-finish="/api/invites/{{ .Hash }}/finish"
 			data-invite-done
-		>CONFIRM WITH PASSKEY</button>
+		>Continue</button></h1>
+		<p role="alert" data-wa-error hidden></p>
 		{{- else if eq .Mode "recovery" }}
-		<p>RECOVERY</p>
-		<h1>Welcome back, {{ .Username }}.</h1>
-		<p>Auth was reset. Devices and rules remain.</p>
-		<p role="alert" data-wa-error hidden></p>
-		<button
+		<h1>Welcome back, {{ .Username }}. Your devices and rules are still here. <button
 			type="button"
+			class="inline p-0 border-0 bg-transparent underline underline-offset-4 cursor-pointer"
 			data-wa="registration"
 			data-begin="/api/invites/{{ .Hash }}/begin"
 			data-finish="/api/invites/{{ .Hash }}/finish"
 			data-invite-done
-		>SET NEW PASSKEY</button>
+		>Continue</button></h1>
+		<p role="alert" data-wa-error hidden></p>
 		{{- end }}
 	</section>
 
 	<section data-step="mcp" hidden>
-		<p>MCP SETUP</p>
 		<h1>Connect your agent.</h1>
 		<p>Add a remote Streamable HTTP MCP server in your agent using this URL and Bearer token (shown once).</p>
 		<p>URL: <code id="invite-mcp-url" data-mcp-url></code> <button type="button" data-copy-target="#invite-mcp-url">COPY</button></p>
@@ -67,14 +61,7 @@
 		<pre><code id="invite-mcp-snippet" data-mcp-snippet></code></pre>
 		<p role="alert" data-wa-error hidden></p>
 		<button type="button" data-copy-target="#invite-mcp-snippet">COPY JSON</button>
-		<button type="button" data-step-next="done">DONE</button>
-	</section>
-
-	<section data-step="done" hidden>
-		<p>ALL SET</p>
-		<h1>Run /onboarding in your agent.</h1>
-		<p>Your agent handles everything from here.</p>
-		<a href="/">GO TO SETUP</a>
+		<p>Run <code>/onboarding</code> in your agent, or go to <a href="/" class="underline underline-offset-4">setup</a>.</p>
 	</section>
 	{{- end }}
 </main>

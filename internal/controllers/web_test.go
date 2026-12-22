@@ -145,7 +145,7 @@ func TestWebPublicPagesAndStaticAssets(t *testing.T) {
 	// Invite pages: expired (404) vs open (200).
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/i/expired1", nil))
-	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "Invite no longer valid.") {
+	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "Too late. That invite is gone.") {
 		t.Fatalf("GET /i/expired1 = %d", w.Code)
 	}
 
@@ -166,7 +166,7 @@ func TestWebPublicPagesAndStaticAssets(t *testing.T) {
 	}
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/i/"+namedInv.Hash, nil))
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Hello, maya.") || !strings.Contains(w.Body.String(), "CONFIRM WITH PASSKEY") {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "<h1>Hi, maya. You&rsquo;ve been invited by admin. ") || !strings.Contains(w.Body.String(), ">Continue</button></h1>") {
 		t.Fatalf("GET /i/%s (named) = %d", namedInv.Hash, w.Code)
 	}
 
@@ -184,7 +184,7 @@ func TestWebPublicPagesAndStaticAssets(t *testing.T) {
 	}
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/i/"+recoveryInv.Hash, nil))
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Welcome back, maya.") || !strings.Contains(w.Body.String(), "SET NEW PASSKEY") {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "<h1>Welcome back, maya. Your devices and rules are still here. ") || !strings.Contains(w.Body.String(), ">Continue</button></h1>") {
 		t.Fatalf("GET /i/%s (recovery) = %d", recoveryInv.Hash, w.Code)
 	}
 

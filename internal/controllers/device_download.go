@@ -82,7 +82,6 @@ type mobileconfigData struct {
 }
 
 type qrPageData struct {
-	Title           string
 	Revision        string
 	NeedsJS         bool
 	NoExternalFonts bool
@@ -184,7 +183,6 @@ func (c *deviceDownloadController) QRPage(w http.ResponseWriter, r *http.Request
 
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	c.renderer.RenderPage(w, http.StatusOK, "qr_page.html", qrPageData{
-		Title:           deviceName,
 		Revision:        c.revision,
 		NeedsJS:         false,
 		NoExternalFonts: true,

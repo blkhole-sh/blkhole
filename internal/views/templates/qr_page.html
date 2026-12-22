@@ -1,11 +1,9 @@
 {{- define "content" -}}
 <main class="min-h-dvh flex items-center justify-center p-6 bg-white text-neutral-950">
 	<div class="w-full max-w-sm text-center">
-		<p class="text-xs tracking-widest uppercase text-neutral-500 mb-2">DEVICE PROFILE</p>
 		<h1 class="text-2xl font-semibold tracking-tight mb-6">{{ .DeviceName }}</h1>
 		<div class="inline-block p-4 border border-neutral-200 bg-white [&>svg]:block [&>svg]:w-60 [&>svg]:h-60">{{ .QRSVG }}</div>
-		<p class="mt-5 mb-3 text-sm text-neutral-600">Scan with iPhone or iPad to install the DNS profile.</p>
-		<a class="inline-block text-sm text-neutral-950 underline underline-offset-4" href="{{ .DownloadPath }}">Download .mobileconfig</a>
+		<p class="mt-5 text-sm text-neutral-600">Scan to install, or <a class="text-neutral-950 underline underline-offset-4" href="{{ .DownloadPath }}">download the profile</a>.</p>
 	</div>
 </main>
 {{- end -}}

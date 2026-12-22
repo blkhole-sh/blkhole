@@ -339,29 +339,5 @@ document.addEventListener("click", (event) => {
 		if (!id) return;
 		document.getElementById(id)?.setAttribute("hidden", "");
 		document.querySelector(`[data-confirm-open="${CSS.escape(id)}"]`)?.removeAttribute("hidden");
-		return;
 	}
-
-	const stepBtn = /** @type {HTMLElement | null} */ (target.closest("[data-step-next]"));
-	if (stepBtn) {
-		const next = stepBtn.dataset.stepNext;
-		if (!next) return;
-		for (const el of document.querySelectorAll("[data-step]")) {
-			if (el.getAttribute("data-step") === next) {
-				el.removeAttribute("hidden");
-			} else {
-				el.setAttribute("hidden", "");
-			}
-		}
-	}
-});
-
-document.addEventListener("input", (event) => {
-	const input = /** @type {HTMLInputElement | null} */ (event.target);
-	if (!input || !input.dataset.previewTarget) return;
-	const preview = document.querySelector(input.dataset.previewTarget);
-	if (!preview) return;
-	const host = preview.getAttribute("data-preview-host") || window.location.host;
-	const val = input.value.trim() || "username";
-	preview.textContent = `${host}/${val}`;
 });
