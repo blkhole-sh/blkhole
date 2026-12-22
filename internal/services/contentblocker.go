@@ -44,11 +44,16 @@ type contentBlocker struct {
 	now      func() time.Time
 	snapshot atomic.Pointer[RuntimeSnapshot]
 
-	// remoteMu protects cached remote URL rules so Reload never holds store locks during HTTP I/O.
-	remoteMu    sync.RWMutex
-	remoteCache map[string][]ListRule
+	// remoteMu protects cached remote URL rules and their monotonic fetch generations
+	// so Reload never holds store locks during HTTP I/O and an older slow fetch
+	// cannot overwrite a newer fetch result.
+	remoteMu       sync.RWMutex
+	remoteCache    map[string][]ListRule
+	remoteFetchSeq map[string]uint64
+	fetchCounter   atomic.Uint64
 
-	// reloadMu serializes snapshot compilation and publication so an older build cannot publish last.
+	// reloadMu serializes store re-reads, snapshot compilation, and atomic publication
+	// so an older rebuild can never supersede a newer user or device revocation.
 	reloadMu sync.Mutex
 	stopped  bool
 	cancel   context.CancelFunc
@@ -61,10 +66,11 @@ func NewContentBlocker(st *store.Store, loader *ListLoader) ManagedContentBlocke
 		loader = NewListLoader()
 	}
 	cb := &contentBlocker{
-		store:       st,
-		loader:      loader,
-		now:         time.Now,
-		remoteCache: make(map[string][]ListRule),
+		store:          st,
+		loader:         loader,
+		now:            time.Now,
+		remoteCache:    make(map[string][]ListRule),
+		remoteFetchSeq: make(map[string]uint64),
 	}
 	upstream := config.DefaultUpstream
 	if st != nil {
@@ -167,30 +173,66 @@ func (cb *contentBlocker) Stop() {
 	}
 }
 
-// rebuild gathers store state, fetches needed remote lists off-lock, compiles all
-// global/user lists into immutable radix trees, and atomically publishes the snapshot.
+// rebuild gathers store state, fetches needed remote lists off-lock, re-reads
+// the latest store state under reloadMu so concurrent revocations are never
+// overwritten by a slower rebuild, compiles immutable radix trees, and atomically
+// publishes the snapshot.
 func (cb *contentBlocker) rebuild(ctx context.Context, forceRefreshRemote bool) error {
 	if cb.store == nil {
 		return errors.New("store is nil")
 	}
-
-	// 1. Read cloned config + users snapshot from Store (never hold locks during HTTP I/O).
-	global := cb.store.GlobalConfig()
-	users := cb.store.SnapshotUsers()
 	cfgDir := filepath.Dir(cb.store.Paths().ConfigPath)
+	tried := make(map[string]struct{})
 
-	// 2. Identify all unique remote HTTPS URLs referenced by config.yml or any user.
-	remoteURLs := collectRemoteURLs(global, users)
-	fetched := cb.fetchRemoteURLs(ctx, remoteURLs, forceRefreshRemote)
-
-	// 3. Serialize snapshot compilation & atomic publication under reloadMu.
-	cb.reloadMu.Lock()
-	defer cb.reloadMu.Unlock()
-	if cb.stopped {
-		return errors.New("content blocker stopped")
+	// 1. Pre-fetch remote URLs referenced by the current store snapshot off-lock
+	//    so network I/O never blocks concurrent reloads or store mutations.
+	initialURLs := collectRemoteURLs(cb.store.GlobalConfig(), cb.store.SnapshotUsers())
+	for _, u := range initialURLs {
+		tried[u] = struct{}{}
 	}
+	cb.fetchRemoteURLs(ctx, initialURLs, forceRefreshRemote)
 
-	// 4. Compile shared global lists once so all inheriting users share the same radix trees.
+	// 2. Acquire reloadMu and re-snapshot the store right before compiling.
+	//    If a concurrent config change added a brand-new uncached remote URL
+	//    while step 1 was in flight, fetch that URL off-lock (at most 2 catch-up
+	//    passes) before compiling against the latest store state.
+	var (
+		global  *config.GlobalConfig
+		users   []store.UserSnapshot
+		fetched map[string][]ListRule
+	)
+	for attempt := 0; ; attempt++ {
+		cb.reloadMu.Lock()
+		if cb.stopped {
+			cb.reloadMu.Unlock()
+			return errors.New("content blocker stopped")
+		}
+
+		// Re-read fresh config and users under reloadMu so no older rebuild can
+		// publish pre-revocation user/device state after a newer Reload completes.
+		global = cb.store.GlobalConfig()
+		users = cb.store.SnapshotUsers()
+		activeURLs := collectRemoteURLs(global, users)
+
+		var missing []string
+		fetched, missing = cb.snapshotRemoteCache(activeURLs, tried)
+		if len(missing) > 0 && attempt < 2 {
+			for _, u := range missing {
+				tried[u] = struct{}{}
+			}
+			cb.reloadMu.Unlock()
+			cb.fetchRemoteURLs(ctx, missing, false)
+			continue
+		}
+
+		// Prune obsolete cache entries against the fresh active URL set while
+		// reloadMu is held so a slow refresh cannot evict a newly added URL.
+		cb.pruneRemoteCache(activeURLs)
+		break
+	}
+	defer cb.reloadMu.Unlock()
+
+	// 3. Compile shared global lists once so all inheriting users share the same radix trees.
 	globalCompiled := make(map[string]*CompiledList, len(global.Lists))
 	for name, def := range global.Lists {
 		rules := cb.resolveListRules(ctx, name, def, cfgDir, true, fetched)
@@ -334,28 +376,30 @@ func collectRemoteURLs(global *config.GlobalConfig, users []store.UserSnapshot) 
 }
 
 // fetchRemoteURLs downloads uncached (or all when forceRefresh=true) remote URLs
-// off-lock and updates remoteCache, keeping previous cached rules on transient errors.
-func (cb *contentBlocker) fetchRemoteURLs(ctx context.Context, urls []string, forceRefresh bool) map[string][]ListRule {
-	// Snapshot existing cache entries first.
+// off-lock and commits newer results into remoteCache using a monotonic generation
+// counter, preserving previous cached rules on transient errors.
+func (cb *contentBlocker) fetchRemoteURLs(ctx context.Context, urls []string, forceRefresh bool) {
+	if len(urls) == 0 {
+		return
+	}
+
+	// Determine which URLs need fetching without holding remoteMu during HTTP I/O.
 	cb.remoteMu.RLock()
-	result := make(map[string][]ListRule, len(urls))
 	var toFetch []string
 	for _, u := range urls {
-		if cached, ok := cb.remoteCache[u]; ok && !forceRefresh {
-			result[u] = cached
-		} else {
-			if ok {
-				// Keep fallback rules ready in case the refresh request fails.
-				result[u] = cached
-			}
+		if _, ok := cb.remoteCache[u]; !ok || forceRefresh {
 			toFetch = append(toFetch, u)
 		}
 	}
 	cb.remoteMu.RUnlock()
 
 	if len(toFetch) == 0 {
-		return result
+		return
 	}
+
+	// Assign a monotonic fetch generation before network I/O starts so an older
+	// slow response cannot overwrite a newer fetch that already committed.
+	seq := cb.fetchCounter.Add(1)
 
 	// Fetch missing/stale URLs concurrently off-lock.
 	type fetchOutcome struct {
@@ -375,29 +419,56 @@ func (cb *contentBlocker) fetchRemoteURLs(ctx context.Context, urls []string, fo
 	}
 	wg.Wait()
 
-	// Commit successful fetches into remoteCache; log warnings and preserve old cache on failure.
+	// Commit successful fetches into remoteCache if still the latest generation for each URL.
 	cb.remoteMu.Lock()
 	for _, o := range outcomes {
 		if o.err != nil {
 			log.Printf("contentblocker: failed to fetch remote list %q (keeping previous cache if any): %v", o.url, o.err)
 			continue
 		}
-		cb.remoteCache[o.url] = o.rules
-		result[o.url] = o.rules
-	}
-	// Prune obsolete URLs no longer referenced by any config.
-	activeSet := make(map[string]struct{}, len(urls))
-	for _, u := range urls {
-		activeSet[u] = struct{}{}
-	}
-	for cachedURL := range cb.remoteCache {
-		if _, active := activeSet[cachedURL]; !active {
-			delete(cb.remoteCache, cachedURL)
+		if seq >= cb.remoteFetchSeq[o.url] {
+			cb.remoteCache[o.url] = o.rules
+			cb.remoteFetchSeq[o.url] = seq
 		}
 	}
 	cb.remoteMu.Unlock()
+}
 
-	return result
+// snapshotRemoteCache returns cached rule slices for activeURLs and lists any
+// active remote URLs not yet present in remoteCache that have not already been tried.
+func (cb *contentBlocker) snapshotRemoteCache(activeURLs []string, tried map[string]struct{}) (map[string][]ListRule, []string) {
+	cb.remoteMu.RLock()
+	defer cb.remoteMu.RUnlock()
+
+	result := make(map[string][]ListRule, len(activeURLs))
+	var missing []string
+	for _, u := range activeURLs {
+		if cached, ok := cb.remoteCache[u]; ok {
+			result[u] = cached
+			continue
+		}
+		if _, alreadyTried := tried[u]; !alreadyTried {
+			missing = append(missing, u)
+		}
+	}
+	return result, missing
+}
+
+// pruneRemoteCache removes cached remote URLs that are no longer referenced by any active config.
+func (cb *contentBlocker) pruneRemoteCache(activeURLs []string) {
+	activeSet := make(map[string]struct{}, len(activeURLs))
+	for _, u := range activeURLs {
+		activeSet[u] = struct{}{}
+	}
+
+	cb.remoteMu.Lock()
+	for cachedURL := range cb.remoteCache {
+		if _, active := activeSet[cachedURL]; !active {
+			delete(cb.remoteCache, cachedURL)
+			delete(cb.remoteFetchSeq, cachedURL)
+		}
+	}
+	cb.remoteMu.Unlock()
 }
 
 // resolveListRules combines a ListDef's remote/local source rules with its inline block/allow rules.

@@ -242,3 +242,102 @@ baseline: [remote-ads, local-extra]
 		t.Fatalf("deleted device hash reply: rcode=%v err=%v, want REFUSED", reply.Rcode, err)
 	}
 }
+
+func TestContentBlockerConcurrentRefreshDoesNotResurrectDeletedUser(t *testing.T) {
+	dir := t.TempDir()
+	globalYAML := `
+settings:
+  upstream: 1.1.1.1:53
+lists:
+  remote-ads: https://lists.example.com/ads.hosts
+baseline: [remote-ads]
+`
+	paths, err := store.ResolvePaths(dir, "", "", func(string) (string, bool) { return "", false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteFileAtomic(paths.ConfigPath, []byte(globalYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(paths, store.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Register two active users (ari and bob), both sharing the remote blocklist.
+	invA, _ := st.CreateInvite(store.InviteNew, "ari", time.Hour)
+	if _, _, err := st.CompleteInviteRegistration(invA.Hash, "", "", config.PasskeyRecord{ID: "p1", Name: "Mac", PublicKey: "pk"}); err != nil {
+		t.Fatal(err)
+	}
+	ariHash, err := st.AddDevice("ari", "macbook", config.OSMacOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	invB, _ := st.CreateInvite(store.InviteNew, "bob", time.Hour)
+	if _, _, err := st.CompleteInviteRegistration(invB.Hash, "", "", config.PasskeyRecord{ID: "p2", Name: "Linux", PublicKey: "pk"}); err != nil {
+		t.Fatal(err)
+	}
+	bobHash, err := st.AddDevice("bob", "desktop", config.OSLinux)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Synchronize the second HTTP fetch so we can delete bob mid-refresh.
+	fetchStarted := make(chan struct{})
+	releaseFetch := make(chan struct{})
+	var callNum atomic.Int32
+	loader := NewListLoader()
+	loader.client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		if callNum.Add(1) == 1 {
+			return httpTextResp(200, "0.0.0.0 remote-v1.example.com\n"), nil
+		}
+		close(fetchStarted)
+		<-releaseFetch
+		return httpTextResp(200, "0.0.0.0 remote-v2.example.com\n"), nil
+	})
+
+	blocker := NewContentBlocker(st, loader)
+	if err := blocker.Init(t.Context()); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	defer blocker.Stop()
+
+	// Start a slow periodic refresh that begins while bob still exists.
+	refreshDone := make(chan error, 1)
+	go func() {
+		refreshDone <- blocker.RefreshRemoteLists(t.Context())
+	}()
+
+	// Wait until the slow refresh is mid-HTTP fetch, then delete bob and reload immediately.
+	<-fetchStarted
+	if err := st.DeleteUser("bob"); err != nil {
+		t.Fatalf("DeleteUser(bob): %v", err)
+	}
+	if err := blocker.Reload(t.Context()); err != nil {
+		t.Fatalf("Reload after delete: %v", err)
+	}
+
+	// Bob must be revoked immediately after Reload.
+	res := NewResolver(blocker, nil, BlockIPs{})
+	reply, err := res.Resolve(newTestDNSMsg("remote-v1.example.com"), bobHash)
+	if err != nil || reply.Rcode != dns.RcodeRefused {
+		t.Fatalf("bob before refresh completes: rcode=%v err=%v, want REFUSED", reply.Rcode, err)
+	}
+
+	// Unblock the older slow refresh and wait for it to publish.
+	close(releaseFetch)
+	if err := <-refreshDone; err != nil {
+		t.Fatalf("RefreshRemoteLists: %v", err)
+	}
+
+	// Bob must remain REFUSED (never resurrected by the slower refresh), while ari gets remote-v2.
+	reply, err = res.Resolve(newTestDNSMsg("remote-v2.example.com"), bobHash)
+	if err != nil || reply.Rcode != dns.RcodeRefused {
+		t.Fatalf("bob resurrected after slow refresh: rcode=%v err=%v, want REFUSED", reply.Rcode, err)
+	}
+	if blocked, err := blocker.IsBlocked("remote-v2.example.com", ariHash); err != nil || !blocked {
+		t.Fatalf("ari remote-v2 blocked=%v err=%v, want true", blocked, err)
+	}
+}
