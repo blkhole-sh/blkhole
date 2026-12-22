@@ -1,5 +1,4 @@
-// Package store implements blkhole's single-writer YAML persistence layer,
-// process locking, RAM-only ephemeral tokens, and fsnotify auto-reload.
+// Package store implements blkhole's YAML persistence, locking, ephemeral tokens, and file watching.
 package store
 
 import (
@@ -24,16 +23,13 @@ type Paths struct {
 	SessionKeyPath string
 }
 
-// ResolvePaths determines runtime paths using precedence:
-// explicit flag value > BLKHOLE_* env var > default under UserConfigDir/blkhole.
-// All returned paths are cleaned and converted to absolute paths so later
-// directory-watch comparisons and relative list resolution stay stable.
+// ResolvePaths resolves runtime paths (flags > BLKHOLE_* env > UserConfigDir/blkhole).
 func ResolvePaths(dataDir, configPath, socketPath string, lookupEnv func(string) (string, bool)) (Paths, error) {
 	if lookupEnv == nil {
 		lookupEnv = os.LookupEnv
 	}
 
-	// 1. Resolve DataDir: explicit flag -> BLKHOLE_DATA_DIR -> ~/.config/blkhole.
+	// Resolve DataDir: flag -> BLKHOLE_DATA_DIR -> ~/.config/blkhole.
 	dir := strings.TrimSpace(dataDir)
 	if dir == "" {
 		if v, ok := lookupEnv("BLKHOLE_DATA_DIR"); ok && strings.TrimSpace(v) != "" {
@@ -52,8 +48,7 @@ func ResolvePaths(dataDir, configPath, socketPath string, lookupEnv func(string)
 		return Paths{}, fmt.Errorf("resolve data dir %q: %w", dir, err)
 	}
 
-	// 2. Resolve ConfigPath: explicit flag -> BLKHOLE_CONFIG -> <data-dir>/config.yml.
-	// Keeping ConfigPath independent allows read-only GitOps mounts in Docker.
+	// Resolve ConfigPath: flag -> BLKHOLE_CONFIG -> <data-dir>/config.yml.
 	cfgPath := strings.TrimSpace(configPath)
 	if cfgPath == "" {
 		if v, ok := lookupEnv("BLKHOLE_CONFIG"); ok && strings.TrimSpace(v) != "" {
@@ -68,8 +63,7 @@ func ResolvePaths(dataDir, configPath, socketPath string, lookupEnv func(string)
 		return Paths{}, fmt.Errorf("resolve config path %q: %w", cfgPath, err)
 	}
 
-	// 3. Resolve SocketPath: explicit flag -> BLKHOLE_SOCKET -> <data-dir>/admin.sock.
-	// In Docker, BLKHOLE_SOCKET defaults to /tmp/blkhole.sock to avoid bind-mount socket issues.
+	// Resolve SocketPath: flag -> BLKHOLE_SOCKET -> <data-dir>/admin.sock.
 	sockPath := strings.TrimSpace(socketPath)
 	if sockPath == "" {
 		if v, ok := lookupEnv("BLKHOLE_SOCKET"); ok && strings.TrimSpace(v) != "" {
@@ -111,9 +105,7 @@ func (p Paths) UserLogsDir(username string) string {
 	return filepath.Join(p.LogsDir, username)
 }
 
-// LoadOrCreateSessionKey loads the session signing key from BLKHOLE_SECRET
-// (hex-encoded, 32-64 bytes) or session.key on disk, generating and persisting
-// a fresh 32-byte key with 0600 permissions on first startup.
+// LoadOrCreateSessionKey loads the HMAC session key from BLKHOLE_SECRET or session.key, creating one on first run.
 func LoadOrCreateSessionKey(path string, lookupEnv func(string) (string, bool)) ([]byte, error) {
 	if lookupEnv == nil {
 		lookupEnv = os.LookupEnv

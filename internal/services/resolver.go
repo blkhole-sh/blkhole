@@ -12,12 +12,10 @@ import (
 	"github.com/miekg/dns"
 )
 
-// Short TTL on synthetic block-page answers so schedule transitions stop
-// redirecting shortly after a blocking window ends.
+// Short TTL on block-page answers so schedule transitions take effect quickly.
 const blockedRecordTTL uint32 = 10
 
-// QueryLogSink receives non-blocking DNS query log events (implemented by
-// internal/querylog; nil disables logging cleanly).
+// QueryLogSink receives non-blocking DNS query log events (nil disables logging).
 type QueryLogSink interface {
 	Enqueue(username, device, domain string, blocked bool)
 }
@@ -53,10 +51,9 @@ func ValidateUpstreamDNS(addr string) (string, error) {
 	return addr, nil
 }
 
-// Resolve processes a query for a registered device on any DNS transport.
-// The entire lookup path is lock-free via a single atomic RuntimeSnapshot load.
+// Resolve handles a DNS query for deviceHash via a lock-free snapshot lookup.
 func (r *resolver) Resolve(msg *dns.Msg, deviceHash string) (*dns.Msg, error) {
-	// 1. Load immutable snapshot once; refuse queries for unknown or deleted device hashes.
+	// Load snapshot once and refuse unknown or deleted device hashes.
 	snap := r.contentBlocker.Snapshot()
 	if snap == nil || deviceHash == "" {
 		return new(dns.Msg).SetRcode(msg, dns.RcodeRefused), nil
@@ -66,7 +63,7 @@ func (r *resolver) Resolve(msg *dns.Msg, deviceHash string) (*dns.Msg, error) {
 		return new(dns.Msg).SetRcode(msg, dns.RcodeRefused), nil
 	}
 
-	// 2. Evaluate each question against the device's baseline and active schedules.
+	// Evaluate each question against the device's baseline and active schedules.
 	now := r.now()
 	var logDomain string
 	for _, question := range msg.Question {
@@ -83,12 +80,12 @@ func (r *resolver) Resolve(msg *dns.Msg, deviceHash string) (*dns.Msg, error) {
 		}
 	}
 
-	// 3. Record allowed query only when logging is enabled for this user.
+	// Record allowed query when logging is enabled for this user.
 	if r.queryLog != nil && dev.Logging && logDomain != "" {
 		r.queryLog.Enqueue(dev.Username, dev.DeviceName, logDomain, false)
 	}
 
-	// 4. Forward allowed query to the snapshot's upstream resolver (UDP with TCP fallback on TC).
+	// Forward allowed query to the upstream resolver (UDP with TCP fallback on truncation).
 	query := msg.Copy()
 	for query.Id == msg.Id {
 		query.Id = dns.Id()
@@ -122,10 +119,7 @@ func (r *resolver) Resolve(msg *dns.Msg, deviceHash string) (*dns.Msg, error) {
 	return res, nil
 }
 
-// blockedResponse returns NXDOMAIN when no block IP is configured, or a NOERROR
-// response with synthetic A/AAAA records pointing at the blkhole server.
-// Non-address queries (e.g. HTTPS/SVCB) receive an empty NOERROR answer so
-// browsers do not receive upstream ECH, ALPN h3, or IP hints.
+// blockedResponse returns NXDOMAIN or synthetic A/AAAA records (empty NOERROR for non-address types).
 func (r *resolver) blockedResponse(msg *dns.Msg, q dns.Question) *dns.Msg {
 	if !r.blockIPs.Enabled() {
 		return new(dns.Msg).SetRcode(msg, dns.RcodeNameError)

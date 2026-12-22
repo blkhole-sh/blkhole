@@ -1,5 +1,4 @@
-// Package ipc implements local HTTP-over-Unix-domain-socket communication
-// between the blkhole admin CLI and a running blkhole server.
+// Package ipc implements HTTP-over-Unix-socket communication between the CLI and server.
 package ipc
 
 import (
@@ -75,8 +74,7 @@ type ServerConfig struct {
 	Port       string
 }
 
-// Server exposes internal admin mutations over a 0600 Unix domain socket so the
-// running blkhole process stays the single writer for YAML and RAM state.
+// Server exposes admin mutations over a 0600 Unix socket so the running server stays single-writer.
 type Server struct {
 	cfg       ServerConfig
 	store     *store.Store
@@ -98,16 +96,13 @@ func NewServer(cfg ServerConfig, st *store.Store) *Server {
 	}
 }
 
-// Start binds the Unix socket with 0600 permissions and serves admin requests in the background.
-// It refuses startup if another live instance is already listening at SocketPath or if a non-socket
-// file occupies the path, removing only verified stale sockets before binding.
+// Start binds the 0600 Unix socket after removing any stale socket and serves admin requests.
 func (s *Server) Start() error {
 	if err := os.MkdirAll(filepath.Dir(s.cfg.SocketPath), 0o700); err != nil {
 		return fmt.Errorf("create socket directory: %w", err)
 	}
 
-	// Verify any existing path at SocketPath before removing it so we never
-	// unlink a regular file or hijack a live socket from another instance.
+	// Refuse to unlink regular files or live sockets from another instance.
 	if err := removeStaleSocket(s.cfg.SocketPath); err != nil {
 		return err
 	}
@@ -153,8 +148,7 @@ func (s *Server) Start() error {
 	return nil
 }
 
-// removeStaleSocket inspects an existing path at socketPath and removes it only
-// when it is a Unix domain socket whose listener is confirmed unreachable (ECONNREFUSED/ENOENT).
+// removeStaleSocket removes socketPath only if it is an unreachable Unix socket.
 func removeStaleSocket(socketPath string) error {
 	fi, err := os.Lstat(socketPath)
 	if err != nil {
@@ -187,8 +181,7 @@ func removeStaleSocket(socketPath string) error {
 	return nil
 }
 
-// Close gracefully shuts down the IPC HTTP server and removes the socket file
-// if it still refers to the socket created by this Server instance.
+// Close shuts down the IPC server and unlinks our socket file if still owned by us.
 func (s *Server) Close(ctx context.Context) error {
 	s.mu.Lock()
 	srv := s.httpSrv

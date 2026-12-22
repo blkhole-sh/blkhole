@@ -14,17 +14,13 @@ import (
 
 const (
 	dayLayout = "2006-01-02"
-	// compactedBatchesMetaKey records the comma-separated batch basenames already
-	// merged into a daily YYYY-MM-DD.parquet file so a crash or RemoveAll failure
-	// after atomic rename never replays or duplicates source rows.
+	// Records merged batch basenames in Parquet footer metadata to prevent duplicate replays.
 	compactedBatchesMetaKey = "blkhole.compacted_batches"
-	// staleTempFileAge bounds how old an abandoned hidden .blkhole-*.parquet.tmp
-	// file must be before maintenance removes it.
+	// Age threshold before maintenance sweeps abandoned .parquet.tmp files.
 	staleTempFileAge = time.Hour
 )
 
-// CompactAndPrune compacts completed previous-day batch folders into single
-// daily YYYY-MM-DD.parquet files and deletes files older than log_retention_days.
+// CompactAndPrune compacts past-day batch folders and prunes files past log_retention_days.
 func (e *Engine) CompactAndPrune() error {
 	entries, err := os.ReadDir(e.logsDir)
 	if err != nil {
@@ -47,8 +43,7 @@ func (e *Engine) CompactAndPrune() error {
 	return errors.Join(errs...)
 }
 
-// CompactAndPruneUser compacts completed past days and applies retention pruning
-// for a single user under that user's log lock.
+// CompactAndPruneUser runs compaction, retention pruning, and temp cleanup for one user.
 func (e *Engine) CompactAndPruneUser(username string) error {
 	userMu := e.userLock(username)
 	userMu.Lock()
@@ -73,10 +68,7 @@ func (e *Engine) CompactAndPruneUser(username string) error {
 	return errors.Join(errs...)
 }
 
-// compactUserLocked merges every completed previous-day batch directory under
-// userDir into a single atomic YYYY-MM-DD.parquet file before removing the directory.
-// Source batch filenames are recorded in Parquet KeyValue metadata so retries
-// after a crash or RemoveAll failure never append already-compacted batches twice.
+// compactUserLocked merges past-day batch dirs into daily Parquet files using footer manifests for crash safety.
 func compactUserLocked(userDir, today string) error {
 	entries, err := os.ReadDir(userDir)
 	if err != nil {
@@ -112,8 +104,7 @@ func compactUserLocked(userDir, today string) error {
 			merged        []Entry
 			alreadyMerged = make(map[string]struct{})
 		)
-		// If a compacted file for this day already exists (e.g. late batch or prior retry),
-		// preserve its rows and record which batch filenames it already incorporates.
+		// Preserve existing compacted rows and batch manifest if the daily file already exists.
 		_, statErr := os.Stat(compactedPath)
 		if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
 			return fmt.Errorf("stat compacted file %q: %w", compactedPath, statErr)
@@ -179,8 +170,7 @@ func compactUserLocked(userDir, today string) error {
 	return nil
 }
 
-// cleanStaleTempFilesLocked removes abandoned hidden .blkhole-*.parquet.tmp
-// files older than staleTempFileAge from userDir and its day subdirectories.
+// cleanStaleTempFilesLocked removes abandoned .blkhole-*.parquet.tmp files older than staleTempFileAge.
 func cleanStaleTempFilesLocked(userDir string, now time.Time) {
 	cutoff := now.Add(-staleTempFileAge)
 	sweepDir := func(dir string) {
@@ -213,8 +203,7 @@ func cleanStaleTempFilesLocked(userDir string, now time.Time) {
 	}
 }
 
-// readCompactedBatchSet reads only the Parquet footer metadata of compactedPath
-// and returns the set of source batch basenames already merged into it.
+// readCompactedBatchSet returns the merged source batch basenames from compactedPath's footer metadata.
 func readCompactedBatchSet(compactedPath string) map[string]struct{} {
 	f, err := os.Open(compactedPath)
 	if err != nil {
@@ -243,8 +232,7 @@ func readCompactedBatchSet(compactedPath string) map[string]struct{} {
 	return out
 }
 
-// readParquetWithCompactedMeta reads all rows and the compacted-batch manifest
-// metadata from a daily Parquet file.
+// readParquetWithCompactedMeta reads rows and merged-batch metadata from a daily Parquet file.
 func readParquetWithCompactedMeta(path string) ([]Entry, map[string]struct{}, error) {
 	rows, err := readParquetEntries(path)
 	if err != nil {
@@ -253,8 +241,7 @@ func readParquetWithCompactedMeta(path string) ([]Entry, map[string]struct{}, er
 	return rows, readCompactedBatchSet(path), nil
 }
 
-// pruneUserLocked removes compacted daily files and stale batch directories
-// whose YYYY-MM-DD date is strictly older than cutoff.
+// pruneUserLocked removes daily files and batch directories strictly older than cutoff.
 func pruneUserLocked(userDir, cutoff string) error {
 	entries, err := os.ReadDir(userDir)
 	if err != nil {

@@ -1,5 +1,4 @@
-// Package cli implements blkhole's idiomatic admin CLI subcommands
-// (serve, status, config validate|reload, user|u new|list|remove|reset).
+// Package cli implements blkhole's admin CLI subcommands.
 package cli
 
 import (
@@ -183,7 +182,7 @@ func (r *Runner) runConfigValidate(g globalFlags, args []string) error {
 		return err
 	}
 
-	// 1. Parse and validate global config.yml (or default config if file does not exist yet).
+	// Parse and validate global config.yml (or defaults if missing).
 	var global *config.GlobalConfig
 	data, err := os.ReadFile(paths.ConfigPath)
 	if err != nil {
@@ -204,7 +203,7 @@ func (r *Runner) runConfigValidate(g globalFlags, args []string) error {
 		return fmt.Errorf("%s: %w", paths.ConfigPath, err)
 	}
 
-	// 2. Validate every users/<name>.yml file against the loaded global config.
+	// Validate every users/<name>.yml file against global config.
 	userCount := 0
 	entries, err := os.ReadDir(paths.UsersDir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -499,8 +498,7 @@ func (r *Runner) printInviteOutput(resp *ipc.InviteResponse, showQR bool) error 
 	return nil
 }
 
-// extractGlobalFlags strips --data-dir, --config, and --socket anywhere in args
-// while preserving the remaining subcommand and its flags in original order.
+// extractGlobalFlags strips --data-dir, --config, and --socket anywhere in args.
 func extractGlobalFlags(args []string) (globalFlags, []string, error) {
 	var (
 		g    globalFlags
@@ -555,9 +553,7 @@ func isGlobalFlag(name string) bool {
 	return name == "data-dir" || name == "config" || name == "socket"
 }
 
-// parseInviteTTLSeconds validates an optional --ttl flag and converts it to
-// whole seconds. Positive durations below 1s are rejected rather than truncated
-// to 0 (which the server interprets as "use default invite TTL").
+// parseInviteTTLSeconds parses --ttl into whole seconds, rejecting positive durations below 1s.
 func parseInviteTTLSeconds(raw string) (int64, error) {
 	if raw == "" {
 		return 0, nil
@@ -572,15 +568,13 @@ func parseInviteTTLSeconds(raw string) (int64, error) {
 	return int64(d / time.Second), nil
 }
 
-// reorderFlagsFirst moves flag tokens ahead of positional arguments so Go's stdlib
-// flag.FlagSet accepts idiomatic forms like `blkhole u new ari --qr`.
+// reorderFlagsFirst moves flags before positional args so forms like `u new ari --qr` work.
 func reorderFlagsFirst(args []string, valueFlags map[string]bool) []string {
 	var flags, positionals []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
-			// Preserve the "--" terminator so downstream flag.FlagSet treats all
-			// following dash-prefixed tokens strictly as positional arguments.
+			// Preserve "--" so downstream flag.FlagSet keeps following tokens positional.
 			positionals = append(positionals, "--")
 			positionals = append(positionals, args[i+1:]...)
 			break

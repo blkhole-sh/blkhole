@@ -47,8 +47,7 @@ var (
 	ErrSessionInvalid = errors.New("session is invalid or expired")
 )
 
-// CeremonyKind scopes each in-memory WebAuthn challenge to one specific flow so
-// a challenge from one endpoint cannot be replayed against another.
+// CeremonyKind scopes each WebAuthn challenge to a single ceremony flow.
 type CeremonyKind string
 
 const (
@@ -188,14 +187,12 @@ func NewAuthService(st *store.Store, cfg AuthConfig) (AuthService, error) {
 	}, nil
 }
 
-// isLocalhostRP reports whether domain refers to localhost (case-insensitive,
-// ignoring a trailing DNS root dot) matching app.Config.BaseURL and servers.InitTLS.
+// isLocalhostRP reports whether domain refers to localhost.
 func isLocalhostRP(domain string) bool {
 	return strings.EqualFold(strings.TrimSuffix(strings.TrimSpace(domain), "."), "localhost")
 }
 
-// resolveWebAuthnRP computes the RPID, permitted origins, and cookie Secure flag
-// from domain/port/dev settings while respecting any explicit RPOrigins override.
+// resolveWebAuthnRP computes RPID, allowed origins, and cookie Secure flag from listener settings.
 func resolveWebAuthnRP(cfg AuthConfig) (rpid string, origins []string, secureCookie bool) {
 	domain := strings.TrimSpace(cfg.Domain)
 	port := strings.TrimSpace(cfg.Port)
@@ -246,8 +243,7 @@ func resolveWebAuthnRP(cfg AuthConfig) (rpid string, origins []string, secureCoo
 	return rpid, origins, secureCookie
 }
 
-// BeginInviteRegistration starts a WebAuthn registration ceremony for an active
-// invite without consuming it, so cancelling allows the user to retry.
+// BeginInviteRegistration starts a WebAuthn registration ceremony without consuming the invite.
 func (s *authService) BeginInviteRegistration(inv store.Invite, chosenUsername string) (string, *protocol.CredentialCreation, error) {
 	targetUser := inv.Username
 	if targetUser == "" {
@@ -257,8 +253,7 @@ func (s *authService) BeginInviteRegistration(inv store.Invite, chosenUsername s
 		return "", nil, err
 	}
 
-	// Determine the stable WebAuthn user handle: reuse existing handle during auth
-	// recovery, or generate a fresh 16-byte random handle for a brand-new account.
+	// Reuse existing WebAuthn user handle during recovery, or generate a new 16-byte handle.
 	var userIDHex string
 	if inv.Mode == store.InviteResetAuth {
 		_, auth, err := s.store.GetUser(targetUser)
@@ -302,8 +297,7 @@ func (s *authService) BeginInviteRegistration(inv store.Invite, chosenUsername s
 	return challengeID, creation, nil
 }
 
-// FinishInviteRegistration verifies the WebAuthn attestation, atomically consumes
-// the invite, creates/recovers the user account, and returns the one-time MCP token.
+// FinishInviteRegistration verifies the attestation, consumes the invite, and returns the MCP token.
 func (s *authService) FinishInviteRegistration(inviteHash, challengeID, passkeyName string, rawCredential []byte) (string, string, error) {
 	pending, ok := s.popChallenge(challengeID, CeremonyInviteRegister, inviteHash, "")
 	if !ok {
@@ -334,8 +328,7 @@ func (s *authService) FinishInviteRegistration(inviteHash, challengeID, passkeyN
 	username, mcpToken, err := s.store.CompleteInviteRegistration(inviteHash, pending.username, pending.webauthnUserID, record)
 	if err != nil {
 		if errors.Is(err, store.ErrDirSync) {
-			// Atomic rename already committed on disk; log durability warning and
-			// return the issued credentials so the user does not lose their MCP token.
+			// Rename already succeeded; return credentials so the user does not lose the MCP token.
 			log.Printf("webauthn: registration for %q committed on disk, but parent dir sync failed: %v", username, err)
 			return username, mcpToken, nil
 		}
@@ -367,8 +360,7 @@ func (s *authService) BeginLogin(username string) (string, *protocol.CredentialA
 	return challengeID, assertion, nil
 }
 
-// FinishLogin validates a WebAuthn login assertion and persists updated
-// WebAuthn Level 3 counters/flags (SignCount and BackupState) to auth.yml.
+// FinishLogin validates a login assertion and updates SignCount and BackupState in auth.yml.
 func (s *authService) FinishLogin(username, challengeID string, rawCredential []byte) error {
 	pending, ok := s.popChallenge(challengeID, CeremonyLogin, "", username)
 	if !ok {
@@ -390,8 +382,7 @@ func (s *authService) FinishLogin(username, challengeID string, rawCredential []
 		return fmt.Errorf("verify login response: %w", err)
 	}
 
-	// Persist updated sign_count (monotonically, never downgrading under concurrent
-	// logins while preserving 0-counter authenticators) and backup_state to auth.yml.
+	// Monotonically update sign_count and backup_state in auth.yml.
 	credID := encodeBase64URL(cred.ID)
 	if err := s.store.UpdatePasskeys(username, func(wa *config.WebAuthnAuth) error {
 		for i := range wa.Passkeys {
@@ -413,8 +404,7 @@ func (s *authService) FinishLogin(username, challengeID string, rawCredential []
 	return nil
 }
 
-// BeginAddPasskey starts a WebAuthn registration ceremony to add another passkey
-// to an authenticated user's account, excluding already-registered credential IDs.
+// BeginAddPasskey starts a registration ceremony excluding already-registered credentials.
 func (s *authService) BeginAddPasskey(username string) (string, *protocol.CredentialCreation, error) {
 	_, auth, err := s.store.GetUser(username)
 	if err != nil {
@@ -449,9 +439,7 @@ func (s *authService) BeginAddPasskey(username string) (string, *protocol.Creden
 	return challengeID, creation, nil
 }
 
-// FinishAddPasskey verifies the new passkey attestation and appends it atomically
-// to users/<username>.auth.yml, rejecting commits if the account's auth was reset
-// or replaced after the ceremony began.
+// FinishAddPasskey verifies and appends the new passkey, rejecting commits if auth was reset or replaced.
 func (s *authService) FinishAddPasskey(username, challengeID, passkeyName string, rawCredential []byte) (config.PasskeyRecord, error) {
 	pending, ok := s.popChallenge(challengeID, CeremonyAddPasskey, "", username)
 	if !ok {
@@ -482,8 +470,7 @@ func (s *authService) FinishAddPasskey(username, challengeID, passkeyName string
 
 	var added config.PasskeyRecord
 	if err := s.store.UpdateAuth(username, func(cur *config.UserAuth) error {
-		// Re-verify account identity and auth revision atomically under entry.mu
-		// so a concurrent ResetUserAuth or account replacement blocks this commit.
+		// Re-check identity and auth revision under entry.mu against concurrent resets.
 		if cur.WebAuthn.UserID != pending.webauthnUserID || cur.AuthRevision != pending.authRevision || len(cur.WebAuthn.Passkeys) == 0 {
 			return ErrChallengeInvalid
 		}
@@ -504,8 +491,7 @@ func (s *authService) FinishAddPasskey(username, challengeID, passkeyName string
 	return added, nil
 }
 
-// BeginDeleteAccount initiates a fresh WebAuthn assertion challenge required
-// before permanently deleting the user's account.
+// BeginDeleteAccount starts a fresh WebAuthn assertion challenge for account deletion.
 func (s *authService) BeginDeleteAccount(username string) (string, *protocol.CredentialAssertion, error) {
 	_, auth, err := s.store.GetUser(username)
 	if err != nil {
@@ -537,9 +523,7 @@ func (s *authService) BeginDeleteAccount(username string) (string, *protocol.Cre
 	return challengeID, assertion, nil
 }
 
-// FinishDeleteAccount validates the fresh WebAuthn assertion scoped specifically
-// to account deletion and returns the verified account's WebAuthn user_id so
-// the caller can pass it to Store.DeleteUserIfMatch.
+// FinishDeleteAccount validates the delete assertion and returns the verified WebAuthn user_id.
 func (s *authService) FinishDeleteAccount(username, challengeID string, rawCredential []byte) (string, error) {
 	pending, ok := s.popChallenge(challengeID, CeremonyDeleteAccount, "", username)
 	if !ok {
@@ -613,8 +597,7 @@ func (s *authService) VerifySessionRequest(r *http.Request) (string, error) {
 	return s.VerifySessionToken(cookie.Value)
 }
 
-// VerifySessionToken verifies the HMAC-SHA256 signature, expiry timestamp, and
-// confirms the referenced user still exists with at least one registered passkey.
+// VerifySessionToken verifies the HMAC signature, expiry, account identity, and auth revision.
 func (s *authService) VerifySessionToken(token string) (string, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
@@ -644,8 +627,7 @@ func (s *authService) VerifySessionToken(token string) (string, error) {
 		return "", ErrSessionInvalid
 	}
 
-	// Reject sessions for deleted accounts, accounts whose auth was reset, or
-	// successor accounts created under the same username.
+	// Reject sessions for deleted, reset, or replaced accounts.
 	_, auth, err := s.store.GetUser(payload.Username)
 	if err != nil || len(auth.WebAuthn.Passkeys) == 0 {
 		return "", ErrSessionInvalid
@@ -657,8 +639,7 @@ func (s *authService) VerifySessionToken(token string) (string, error) {
 	return payload.Username, nil
 }
 
-// signSessionToken serializes and signs a session payload bound to the
-// account's current WebAuthn user_id and AuthRevision.
+// signSessionToken signs a session payload bound to the account's user_id and AuthRevision.
 func (s *authService) signSessionToken(username string) (string, error) {
 	_, auth, err := s.store.GetUser(username)
 	if err != nil {
@@ -701,9 +682,7 @@ func (s *authService) saveChallenge(ch pendingChallenge) (string, error) {
 	return id, nil
 }
 
-// popChallenge atomically retrieves and deletes a matching unexpired challenge.
-// Expected inviteHash/username constraints are verified before deletion so a
-// mismatched request cannot consume another ceremony's pending challenge.
+// popChallenge atomically retrieves and deletes an unexpired challenge matching all constraints.
 func (s *authService) popChallenge(id string, expectedKind CeremonyKind, expectedInvite, expectedUser string) (pendingChallenge, bool) {
 	if id == "" {
 		return pendingChallenge{}, false
@@ -768,8 +747,7 @@ func buildWebAuthnUser(username string, auth *config.UserAuth) (*webauthnUser, e
 	}, nil
 }
 
-// credentialToPasskeyRecord converts a verified go-webauthn Credential into the
-// YAML-persisted PasskeyRecord format (preserving WebAuthn Level 3 flags).
+// credentialToPasskeyRecord converts a verified WebAuthn credential into PasskeyRecord YAML format.
 func credentialToPasskeyRecord(cred *webauthn.Credential, name string) config.PasskeyRecord {
 	transports := make([]string, 0, len(cred.Transport))
 	for _, t := range cred.Transport {
@@ -818,8 +796,7 @@ func passkeyRecordToCredential(rec config.PasskeyRecord) (webauthn.Credential, e
 	}, nil
 }
 
-// normalizePasskeyName trims and bounds a user-supplied passkey label, falling
-// back to fallback when empty.
+// normalizePasskeyName trims and bounds a passkey display label.
 func normalizePasskeyName(name, fallback string) string {
 	trimmed := strings.TrimSpace(name)
 	if trimmed == "" {
