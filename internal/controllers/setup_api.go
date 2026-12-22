@@ -527,12 +527,13 @@ func (c *setupController) FinishDeleteAccount(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	if err := c.auth.FinishDeleteAccount(username, req.ChallengeID, req.Credential); err != nil {
+	verifiedUserID, err := c.auth.FinishDeleteAccount(username, req.ChallengeID, req.Credential)
+	if err != nil {
 		writeAuthError(w, err)
 		return
 	}
 
-	if err := c.store.DeleteUser(username); err != nil {
+	if err := c.store.DeleteUserIfMatch(username, verifiedUserID); err != nil {
 		writeAuthError(w, err)
 		return
 	}
@@ -595,7 +596,7 @@ func writeAuthError(w http.ResponseWriter, err error) {
 		writeJSONError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, store.ErrUserNotFound):
 		writeJSONError(w, http.StatusNotFound, err.Error())
-	case errors.Is(err, store.ErrUserExists):
+	case errors.Is(err, store.ErrUserExists), errors.Is(err, store.ErrDeletionInProgress):
 		writeJSONError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, services.ErrDuplicatePasskey):
 		writeJSONError(w, http.StatusConflict, err.Error())

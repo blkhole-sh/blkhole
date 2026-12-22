@@ -37,8 +37,10 @@ type DownloadToken struct {
 	Token      string    `json:"token"`
 	Username   string    `json:"username"`
 	DeviceName string    `json:"device_name"`
+	DeviceHash string    `json:"device_hash,omitempty"`
 	CreatedAt  time.Time `json:"created_at"`
 	ExpiresAt  time.Time `json:"expires_at"`
+	accountGen uint64
 }
 
 // HashMCPToken computes the canonical "sha256:<hex>" digest stored in auth.yml.

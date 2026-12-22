@@ -166,6 +166,13 @@ func (c *deviceDownloadController) DownloadProfile(w http.ResponseWriter, r *htt
 		return
 	}
 
+	// Apple encrypted DNS profiles declare DNSProtocol=HTTPS and require a
+	// real public HTTPS domain (port mode / localhost is local-dev only).
+	if !c.hasPublicHTTPSDomain() {
+		http.Error(w, "Apple .mobileconfig profiles require standalone HTTPS mode (-d <domain>)", http.StatusBadRequest)
+		return
+	}
+
 	// Generate distinct RFC 4122 v4 UUIDs for the top-level profile and sub-payloads.
 	profileUUID, err := newUUIDv4()
 	if err != nil {
@@ -252,38 +259,25 @@ func (c *deviceDownloadController) QRPage(w http.ResponseWriter, r *http.Request
 	_, _ = w.Write(buf.Bytes())
 }
 
-// resolveActiveToken validates the RAM download token and verifies that the
-// owning user and device still exist with a valid DNS hash.
+// resolveActiveToken validates the RAM download token and verifies that both
+// the original account instance and original device hash are still active.
 func (c *deviceDownloadController) resolveActiveToken(token string) (deviceName, deviceHash string, ok bool) {
-	dl, found := c.store.LookupDownloadToken(token)
-	if !found {
-		return "", "", false
-	}
+	_, deviceName, deviceHash, ok = c.store.ResolveDownloadToken(token)
+	return deviceName, deviceHash, ok
+}
 
-	userCfg, userAuth, err := c.store.GetUser(dl.Username)
-	if err != nil {
-		return "", "", false
+// hasPublicHTTPSDomain reports whether the server is configured with a real
+// standalone HTTPS domain (not plain HTTP port mode or localhost).
+func (c *deviceDownloadController) hasPublicHTTPSDomain() bool {
+	if c.port != "" || c.domain == "" {
+		return false
 	}
-	if _, exists := userCfg.Devices[dl.DeviceName]; !exists {
-		return "", "", false
-	}
-	hash := userAuth.Devices[dl.DeviceName]
-	if hash == "" {
-		return "", "", false
-	}
-	return dl.DeviceName, hash, true
+	return !strings.EqualFold(strings.TrimSuffix(c.domain, "."), "localhost")
 }
 
 // deviceDoHURL builds the per-device DNS-over-HTTPS endpoint URL for .mobileconfig.
 func (c *deviceDownloadController) deviceDoHURL(deviceHash string) string {
-	domain := c.domain
-	if domain == "" {
-		domain = "localhost"
-	}
-	if c.port != "" {
-		return fmt.Sprintf("http://%s.%s:%s/dns-query", deviceHash, domain, c.port)
-	}
-	return fmt.Sprintf("https://%s.%s/dns-query", deviceHash, domain)
+	return fmt.Sprintf("https://%s.%s/dns-query", deviceHash, strings.TrimSuffix(c.domain, "."))
 }
 
 // renderQRSVG encodes content into a crisp monochrome inline SVG QR code using

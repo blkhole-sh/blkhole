@@ -869,3 +869,98 @@ func TestWatcherDeferredLocalListDirAndRecreatedDir(t *testing.T) {
 		return onChangeCount.Load() > beforeRecreate
 	}, "edits in recreated local-list directory were not observed")
 }
+
+func TestCompetingRecoveryInvitesAndIdentityGuardedDelete(t *testing.T) {
+	paths := testPaths(t)
+	s, err := Open(paths, Options{AutoSeedConfig: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Register initial user "ari".
+	inv, err := s.CreateInvite(InviteNew, "ari", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.CompleteInviteRegistration(inv.Hash, "", "uid-original", samplePasskey("pk1", "Mac")); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Issuing a second ResetUserAuth retires the first recovery link immediately.
+	rec1, err := s.ResetUserAuth("ari", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec2, err := s.ResetUserAuth("ari", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.PeekInvite(rec1.Hash); ok {
+		t.Fatal("second ResetUserAuth must invalidate earlier recovery link")
+	}
+
+	// Also verify that redeeming one recovery link retires any other manually-created recovery link.
+	extraRec, err := s.CreateInvite(InviteResetAuth, "ari", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.CompleteInviteRegistration(rec2.Hash, "", "", samplePasskey("pk2", "Recovered")); err != nil {
+		t.Fatalf("CompleteInviteRegistration(rec2): %v", err)
+	}
+	if _, ok := s.PeekInvite(extraRec.Hash); ok {
+		t.Fatal("completing recovery must invalidate all other open recovery links for the user")
+	}
+
+	// 2. DeleteUserIfMatch refuses to delete a successor account with a different WebAuthn user_id.
+	if err := s.DeleteUserIfMatch("ari", "uid-wrong"); !errors.Is(err, ErrUserNotFound) {
+		t.Fatalf("DeleteUserIfMatch(wrong uid) = %v, want ErrUserNotFound", err)
+	}
+	if !s.UserExists("ari") {
+		t.Fatal("wrong user_id must not delete active user")
+	}
+	if err := s.DeleteUserIfMatch("ari", "uid-original"); err != nil {
+		t.Fatalf("DeleteUserIfMatch(matching uid): %v", err)
+	}
+	if s.UserExists("ari") {
+		t.Fatal("matching user_id should have deleted ari")
+	}
+}
+
+func TestConcurrentDeleteUserExclusiveCleanupOwnership(t *testing.T) {
+	paths := testPaths(t)
+
+	// Block DeleteUser inside onUserDeleted so a second DeleteUser overlaps in-flight cleanup.
+	inCleanup := make(chan struct{})
+	releaseCleanup := make(chan struct{})
+	s, err := Open(paths, Options{
+		AutoSeedConfig: true,
+		OnUserDeleted: func(string) {
+			close(inCleanup)
+			<-releaseCleanup
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	inv, _ := s.CreateInvite(InviteNew, "ari", time.Hour)
+	if _, _, err := s.CompleteInviteRegistration(inv.Hash, "", "uid-1", samplePasskey("pk1", "Mac")); err != nil {
+		t.Fatal(err)
+	}
+
+	firstDone := make(chan error, 1)
+	go func() {
+		firstDone <- s.DeleteUser("ari")
+	}()
+
+	<-inCleanup
+	// A concurrent DeleteUser while cleanup is owned by another caller must return ErrDeletionInProgress.
+	if err := s.DeleteUser("ari"); !errors.Is(err, ErrDeletionInProgress) {
+		t.Fatalf("overlapping DeleteUser = %v, want ErrDeletionInProgress", err)
+	}
+
+	close(releaseCleanup)
+	if err := <-firstDone; err != nil {
+		t.Fatalf("first DeleteUser: %v", err)
+	}
+}

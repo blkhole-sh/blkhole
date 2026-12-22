@@ -108,7 +108,8 @@ func cloneUserAuth(src *config.UserAuth) *config.UserAuth {
 		return nil
 	}
 	dst := &config.UserAuth{
-		MCPToken: src.MCPToken,
+		AuthRevision: src.AuthRevision,
+		MCPToken:     src.MCPToken,
 		WebAuthn: config.WebAuthnAuth{
 			UserID: src.WebAuthn.UserID,
 		},

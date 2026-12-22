@@ -110,7 +110,8 @@ func (a *App) router() *chi.Mux {
 	// query parameters, and cookies are never written to server logs.
 	r.Use(middleware.BlockedHostRedirect(a.cfg.Domain))
 
-	r.Use(chimw.Logger)
+	// Log requests with invite hashes, download tokens, and query strings redacted.
+	r.Use(chimw.RequestLogger(&redactingLogFormatter{}))
 	r.Use(chimw.Recoverer)
 
 	// Determine allowed CORS origins based on mode.

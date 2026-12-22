@@ -278,9 +278,10 @@ func (s ScheduleDef) IsEnabled() bool {
 
 // UserAuth represents the server-managed users/<name>.auth.yml file.
 type UserAuth struct {
-	Devices  map[string]string `yaml:"devices,omitempty"`
-	MCPToken string            `yaml:"mcp_token,omitempty"`
-	WebAuthn WebAuthnAuth      `yaml:"webauthn,omitempty"`
+	AuthRevision uint64            `yaml:"auth_revision,omitempty"`
+	Devices      map[string]string `yaml:"devices,omitempty"`
+	MCPToken     string            `yaml:"mcp_token,omitempty"`
+	WebAuthn     WebAuthnAuth      `yaml:"webauthn,omitempty"`
 }
 
 // WebAuthnAuth stores a user's WebAuthn handle and registered passkeys.

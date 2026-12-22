@@ -135,7 +135,7 @@ func TestDeviceDownloadProfileAndQR(t *testing.T) {
 		t.Fatalf("expected valid DNS-only mobileconfig without Root CA, status=%d", rec.Code)
 	}
 
-	// 5. Removing the device immediately invalidates an active download token.
+	// 5. Removing and recreating a device under the same name MUST NOT revive the old download token.
 	if err := st.RemoveDevice("ari", "macbook"); err != nil {
 		t.Fatal(err)
 	}
@@ -143,5 +143,31 @@ func TestDeviceDownloadProfileAndQR(t *testing.T) {
 	noCARouter.ServeHTTP(recAfter, httptest.NewRequest(http.MethodGet, "https://blkhole.example/d/"+dl2.Token, nil))
 	if recAfter.Code != http.StatusNotFound {
 		t.Fatalf("GET /d/{token} after device removal = %d, want 404", recAfter.Code)
+	}
+	if _, err := st.AddDevice("ari", "macbook", config.OSMacOS); err != nil {
+		t.Fatal(err)
+	}
+	recRecreated := httptest.NewRecorder()
+	noCARouter.ServeHTTP(recRecreated, httptest.NewRequest(http.MethodGet, "https://blkhole.example/d/"+dl2.Token, nil))
+	if recRecreated.Code != http.StatusNotFound {
+		t.Fatalf("GET /d/{token} after same-name device recreation = %d, want 404", recRecreated.Code)
+	}
+
+	// 6. Local port mode / localhost rejects .mobileconfig generation (requires public HTTPS domain).
+	localCtrl := NewDeviceDownloadController(st, nil, DeviceDownloadConfig{
+		BaseURL: "http://localhost:8080",
+		Domain:  "localhost",
+		Port:    "8080",
+	})
+	localRouter := chi.NewRouter()
+	localRouter.Get("/d/{token}", localCtrl.DownloadProfile)
+	dl3, err := st.CreateDownloadToken("ari", "macbook", 5*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recLocal := httptest.NewRecorder()
+	localRouter.ServeHTTP(recLocal, httptest.NewRequest(http.MethodGet, "http://localhost:8080/d/"+dl3.Token, nil))
+	if recLocal.Code != http.StatusBadRequest {
+		t.Fatalf("GET /d/{token} in local port mode = %d, want 400", recLocal.Code)
 	}
 }

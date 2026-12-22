@@ -423,17 +423,22 @@ func TestAuthServiceAddPasskeyAndDeleteCrossCeremonyIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := auth.FinishDeleteAccount("ari", loginChID, pk1.createAssertionResponse(t, loginAssert.Response.Challenge)); !errors.Is(err, ErrChallengeInvalid) {
+	if _, err := auth.FinishDeleteAccount("ari", loginChID, pk1.createAssertionResponse(t, loginAssert.Response.Challenge)); !errors.Is(err, ErrChallengeInvalid) {
 		t.Fatalf("cross-ceremony delete error = %v, want ErrChallengeInvalid", err)
 	}
 
-	// Fresh delete challenge succeeds with either registered passkey.
+	// Fresh delete challenge succeeds with either registered passkey and returns the verified user_id.
 	delChID, delAssert, err := auth.BeginDeleteAccount("ari")
 	if err != nil {
 		t.Fatalf("BeginDeleteAccount: %v", err)
 	}
-	if err := auth.FinishDeleteAccount("ari", delChID, pk2.createAssertionResponse(t, delAssert.Response.Challenge)); err != nil {
+	verifiedUserID, err := auth.FinishDeleteAccount("ari", delChID, pk2.createAssertionResponse(t, delAssert.Response.Challenge))
+	if err != nil {
 		t.Fatalf("FinishDeleteAccount: %v", err)
+	}
+	_, storedAuth, _ := st.GetUser("ari")
+	if verifiedUserID == "" || verifiedUserID != storedAuth.WebAuthn.UserID {
+		t.Fatalf("FinishDeleteAccount verifiedUserID = %q, want %q", verifiedUserID, storedAuth.WebAuthn.UserID)
 	}
 }
 
@@ -479,12 +484,51 @@ func TestAuthServiceSessionCookies(t *testing.T) {
 		t.Fatalf("tampered token err = %v, want ErrSessionInvalid", err)
 	}
 
-	// Session cookie stops working immediately after admin auth reset.
-	if _, err := st.ResetUserAuth("ari", time.Hour); err != nil {
+	// Session cookie stops working immediately after admin auth reset AND stays
+	// invalid even after recovery enrolls a brand-new passkey.
+	recInv, err := st.ResetUserAuth("ari", time.Hour)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := auth.VerifySessionToken(c.Value); !errors.Is(err, ErrSessionInvalid) {
 		t.Fatalf("session after reset err = %v, want ErrSessionInvalid", err)
+	}
+	recChID, recCreation, err := auth.BeginInviteRegistration(recInv, "")
+	if err != nil {
+		t.Fatalf("BeginInviteRegistration(recovery): %v", err)
+	}
+	pkRec := newSoftwareAuthenticator(t, "blkhole.example", "https://blkhole.example")
+	if _, _, err := auth.FinishInviteRegistration(recInv.Hash, recChID, "Recovered", pkRec.createAttestationResponse(t, recCreation.Response.Challenge, recCreation.Response.User.ID)); err != nil {
+		t.Fatalf("FinishInviteRegistration(recovery): %v", err)
+	}
+	if _, err := auth.VerifySessionToken(c.Value); !errors.Is(err, ErrSessionInvalid) {
+		t.Fatalf("pre-reset session revived after recovery: err=%v, want ErrSessionInvalid", err)
+	}
+
+	// Mint a post-recovery cookie, delete ari, re-register a new ari account, and
+	// confirm the pre-deletion cookie stays rejected for the successor account.
+	recPost := httptest.NewRecorder()
+	if err := auth.SetSessionCookie(recPost, "ari"); err != nil {
+		t.Fatalf("SetSessionCookie(post-recovery): %v", err)
+	}
+	postCookie := recPost.Result().Cookies()[0]
+	if err := st.DeleteUser("ari"); err != nil {
+		t.Fatal(err)
+	}
+	succInv, err := st.CreateInvite(store.InviteNew, "ari", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	succChID, succCreation, err := auth.BeginInviteRegistration(succInv, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkSucc := newSoftwareAuthenticator(t, "blkhole.example", "https://blkhole.example")
+	if _, _, err := auth.FinishInviteRegistration(succInv.Hash, succChID, "Successor", pkSucc.createAttestationResponse(t, succCreation.Response.Challenge, succCreation.Response.User.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := auth.VerifySessionToken(postCookie.Value); !errors.Is(err, ErrSessionInvalid) {
+		t.Fatalf("pre-delete session revived on same-name successor: err=%v, want ErrSessionInvalid", err)
 	}
 
 	// Expired session cookie is rejected even for an active user.
@@ -500,5 +544,75 @@ func TestAuthServiceSessionCookies(t *testing.T) {
 	*now = now.Add(DefaultSessionTTL + time.Minute)
 	if _, err := auth.VerifySessionToken(bobCookie.Value); !errors.Is(err, ErrSessionInvalid) {
 		t.Fatalf("expired token err = %v, want ErrSessionInvalid", err)
+	}
+}
+
+func TestAuthServiceLocalhostRPAndAddPasskeyResetGuard(t *testing.T) {
+	// Domain "localhost" without port must use plain HTTP origins and non-secure cookies.
+	rpid, origins, secure := resolveWebAuthnRP(AuthConfig{Domain: "localhost"})
+	if rpid != "localhost" || secure || len(origins) != 2 || origins[0] != "http://localhost" || origins[1] != "http://127.0.0.1" {
+		t.Fatalf("resolveWebAuthnRP(localhost) = (%q, %v, %v), want localhost http origins + secure=false", rpid, origins, secure)
+	}
+
+	// Pending add-passkey ceremony MUST fail if ResetUserAuth happens before FinishAddPasskey.
+	st, auth, _ := setupTestAuth(t)
+	inv, _ := st.CreateInvite(store.InviteNew, "ari", time.Hour)
+	chID, creation, _ := auth.BeginInviteRegistration(inv, "")
+	pk1 := newSoftwareAuthenticator(t, "blkhole.example", "https://blkhole.example")
+	if _, _, err := auth.FinishInviteRegistration(inv.Hash, chID, "Primary", pk1.createAttestationResponse(t, creation.Response.Challenge, creation.Response.User.ID)); err != nil {
+		t.Fatal(err)
+	}
+
+	addChID, addCreation, err := auth.BeginAddPasskey("ari")
+	if err != nil {
+		t.Fatalf("BeginAddPasskey: %v", err)
+	}
+	if _, err := st.ResetUserAuth("ari", time.Hour); err != nil {
+		t.Fatalf("ResetUserAuth: %v", err)
+	}
+
+	pk2 := newSoftwareAuthenticator(t, "blkhole.example", "https://blkhole.example")
+	if _, err := auth.FinishAddPasskey("ari", addChID, "StaleAdd", pk2.createAttestationResponse(t, addCreation.Response.Challenge, addCreation.Response.User.ID)); !errors.Is(err, ErrChallengeInvalid) {
+		t.Fatalf("FinishAddPasskey after ResetUserAuth = %v, want ErrChallengeInvalid", err)
+	}
+	_, storedAuth, _ := st.GetUser("ari")
+	if len(storedAuth.WebAuthn.Passkeys) != 0 {
+		t.Fatalf("expected 0 passkeys after rejected post-reset FinishAddPasskey, got %d", len(storedAuth.WebAuthn.Passkeys))
+	}
+}
+
+func TestAuthServiceSignCountDoesNotDowngradeOnOutOfOrderLogins(t *testing.T) {
+	st, auth, _ := setupTestAuth(t)
+	inv, _ := st.CreateInvite(store.InviteNew, "ari", time.Hour)
+	chID, creation, _ := auth.BeginInviteRegistration(inv, "")
+	pk := newSoftwareAuthenticator(t, "blkhole.example", "https://blkhole.example")
+	if _, _, err := auth.FinishInviteRegistration(inv.Hash, chID, "Primary", pk.createAttestationResponse(t, creation.Response.Challenge, creation.Response.User.ID)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start two concurrent login ceremonies while stored SignCount is 0.
+	ch1, assert1, err := auth.BeginLogin("ari")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch2, assert2, err := auth.BeginLogin("ari")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Produce assertion 1 (counter=1) and assertion 2 (counter=2), then commit 2 before 1.
+	resp1 := pk.createAssertionResponse(t, assert1.Response.Challenge)
+	resp2 := pk.createAssertionResponse(t, assert2.Response.Challenge)
+
+	if err := auth.FinishLogin("ari", ch2, resp2); err != nil {
+		t.Fatalf("FinishLogin(counter=2): %v", err)
+	}
+	if err := auth.FinishLogin("ari", ch1, resp1); err != nil {
+		t.Fatalf("FinishLogin(counter=1): %v", err)
+	}
+
+	_, storedAuth, _ := st.GetUser("ari")
+	if got := storedAuth.WebAuthn.Passkeys[0].SignCount; got != 2 {
+		t.Fatalf("SignCount after out-of-order login commits = %d, want 2 (no downgrade)", got)
 	}
 }

@@ -19,13 +19,14 @@ import (
 )
 
 var (
-	ErrUserNotFound    = errors.New("user not found")
-	ErrUserExists      = errors.New("user already exists")
-	ErrDeviceNotFound  = errors.New("device not found")
-	ErrDeviceExists    = errors.New("device already exists")
-	ErrInviteInvalid   = errors.New("invite is invalid or expired")
-	ErrPasskeyNotFound = errors.New("passkey not found")
-	ErrLastPasskey     = errors.New("cannot remove the last remaining passkey")
+	ErrUserNotFound       = errors.New("user not found")
+	ErrUserExists         = errors.New("user already exists")
+	ErrDeviceNotFound     = errors.New("device not found")
+	ErrDeviceExists       = errors.New("device already exists")
+	ErrInviteInvalid      = errors.New("invite is invalid or expired")
+	ErrPasskeyNotFound    = errors.New("passkey not found")
+	ErrLastPasskey        = errors.New("cannot remove the last remaining passkey")
+	ErrDeletionInProgress = errors.New("user deletion is already in progress")
 )
 
 // Options controls Store initialization and lifecycle callbacks.
@@ -66,6 +67,7 @@ type userEntry struct {
 	lastConfigHash [sha256.Size]byte
 	deleting       atomic.Bool
 	deleted        bool
+	cleaning       bool
 }
 
 // Store is the single-writer YAML state engine for blkhole.
@@ -505,8 +507,8 @@ func (s *Store) RemoveDevice(username, deviceName string) error {
 	return nil
 }
 
-// UpdatePasskeys mutates a user's WebAuthn credentials atomically on disk.
-func (s *Store) UpdatePasskeys(username string, mutate func(*config.WebAuthnAuth) error) error {
+// UpdateAuth mutates a user's auth record atomically under entry.mu.
+func (s *Store) UpdateAuth(username string, mutate func(*config.UserAuth) error) error {
 	entry, ok := s.lookupEntry(username)
 	if !ok {
 		return ErrUserNotFound
@@ -514,19 +516,31 @@ func (s *Store) UpdatePasskeys(username string, mutate func(*config.WebAuthnAuth
 
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
-	if entry.deleted {
+	if entry.deleted || entry.deleting.Load() {
 		return ErrUserNotFound
 	}
 
 	nextAuth := cloneUserAuth(entry.auth)
-	if err := mutate(&nextAuth.WebAuthn); err != nil {
+	if err := mutate(nextAuth); err != nil {
 		return err
 	}
 	if err := s.writeUserAuthLocked(username, nextAuth); err != nil {
+		if !errors.Is(err, ErrDirSync) {
+			return err
+		}
+		// Atomic rename already committed on disk; keep in-memory state consistent.
+		entry.auth = nextAuth
 		return err
 	}
 	entry.auth = nextAuth
 	return nil
+}
+
+// UpdatePasskeys mutates a user's WebAuthn credentials atomically on disk.
+func (s *Store) UpdatePasskeys(username string, mutate func(*config.WebAuthnAuth) error) error {
+	return s.UpdateAuth(username, func(auth *config.UserAuth) error {
+		return mutate(&auth.WebAuthn)
+	})
 }
 
 // RemovePasskey deletes a passkey by ID, refusing to delete the last remaining passkey.
@@ -770,18 +784,30 @@ func (s *Store) CompleteInviteRegistration(hash, chosenUsername, webauthnUserID 
 			return "", "", ErrInviteInvalid
 		}
 		nextAuth := cloneUserAuth(entry.auth)
+		nextAuth.AuthRevision++
 		nextAuth.MCPToken = HashMCPToken(mcpToken)
 		if nextAuth.WebAuthn.UserID == "" {
 			nextAuth.WebAuthn.UserID = webauthnUserID
 		}
 		nextAuth.WebAuthn.Passkeys = []config.PasskeyRecord{passkey}
-		if err := s.writeUserAuthLocked(targetUser, nextAuth); err != nil {
+
+		writeErr := s.writeUserAuthLocked(targetUser, nextAuth)
+		if writeErr != nil && !errors.Is(writeErr, ErrDirSync) {
 			entry.mu.Unlock()
 			restoreInvite()
-			return "", "", err
+			return "", "", writeErr
 		}
 		entry.auth = nextAuth
 		entry.mu.Unlock()
+
+		// Retire any other outstanding recovery links for this account so an
+		// earlier link cannot overwrite the newly enrolled credentials.
+		s.invalidateRecoveryInvites(targetUser)
+		if writeErr != nil {
+			// Rename already succeeded on disk; keep invite consumed and return
+			// the issued credentials alongside ErrDirSync so callers do not lose the MCP token.
+			return targetUser, mcpToken, writeErr
+		}
 		return targetUser, mcpToken, nil
 	}
 
@@ -794,7 +820,8 @@ func (s *Store) CompleteInviteRegistration(hash, chosenUsername, webauthnUserID 
 		},
 	}
 	newAuth := &config.UserAuth{
-		MCPToken: HashMCPToken(mcpToken),
+		AuthRevision: 1,
+		MCPToken:     HashMCPToken(mcpToken),
 		WebAuthn: config.WebAuthnAuth{
 			UserID:   webauthnUserID,
 			Passkeys: []config.PasskeyRecord{passkey},
@@ -820,23 +847,34 @@ func (s *Store) CompleteInviteRegistration(hash, chosenUsername, webauthnUserID 
 	s.users[targetUser] = newEntry
 	s.usersMu.Unlock()
 
-	// Persist both YAML files atomically; roll back map reservation on any disk error.
+	// Persist both YAML files atomically; roll back map reservation on pre-rename
+	// disk errors, but treat post-rename ErrDirSync as committed so disk and RAM agree.
+	var dirSyncErr error
 	if err := s.writeUserAuthLocked(targetUser, newAuth); err != nil {
-		s.rollbackNewUser(targetUser, newEntry)
-		restoreInvite()
-		return "", "", err
+		if !errors.Is(err, ErrDirSync) {
+			s.rollbackNewUser(targetUser, newEntry)
+			restoreInvite()
+			return "", "", err
+		}
+		dirSyncErr = err
 	}
 	cfgHash, err := s.writeUserConfigLocked(targetUser, newCfg)
 	if err != nil {
-		_ = os.Remove(s.paths.UserAuthPath(targetUser))
-		s.rollbackNewUser(targetUser, newEntry)
-		restoreInvite()
-		return "", "", err
+		if !errors.Is(err, ErrDirSync) {
+			_ = os.Remove(s.paths.UserAuthPath(targetUser))
+			s.rollbackNewUser(targetUser, newEntry)
+			restoreInvite()
+			return "", "", err
+		}
+		dirSyncErr = errors.Join(dirSyncErr, err)
 	}
 	newEntry.lastConfigHash = cfgHash
 	newEntry.mu.Unlock()
 
 	s.notifyChange()
+	if dirSyncErr != nil {
+		return targetUser, mcpToken, dirSyncErr
+	}
 	return targetUser, mcpToken, nil
 }
 
@@ -850,8 +888,11 @@ func (s *Store) rollbackNewUser(username string, entry *userEntry) {
 	entry.mu.Unlock()
 }
 
-// ResetUserAuth clears a user's passkeys and MCP token while preserving device
-// hashes, WebAuthn user_id, and users/<name>.yml, then issues a recovery invite.
+// ResetUserAuth clears a user's passkeys and MCP token while advancing
+// AuthRevision (permanently invalidating existing sessions and pending
+// passkey-add ceremonies), retires any earlier recovery links, preserves
+// device hashes, WebAuthn user_id, and users/<name>.yml, then issues a fresh
+// recovery invite.
 func (s *Store) ResetUserAuth(username string, ttl time.Duration) (Invite, error) {
 	entry, ok := s.lookupEntry(username)
 	if !ok {
@@ -859,20 +900,23 @@ func (s *Store) ResetUserAuth(username string, ttl time.Duration) (Invite, error
 	}
 
 	entry.mu.Lock()
-	if entry.deleted {
+	if entry.deleted || entry.deleting.Load() {
 		entry.mu.Unlock()
 		return Invite{}, ErrUserNotFound
 	}
 	nextAuth := cloneUserAuth(entry.auth)
+	nextAuth.AuthRevision++
 	nextAuth.MCPToken = ""
 	nextAuth.WebAuthn.Passkeys = nil
-	if err := s.writeUserAuthLocked(username, nextAuth); err != nil {
+	if err := s.writeUserAuthLocked(username, nextAuth); err != nil && !errors.Is(err, ErrDirSync) {
 		entry.mu.Unlock()
 		return Invite{}, err
 	}
 	entry.auth = nextAuth
 	entry.mu.Unlock()
 
+	// Retire any previously issued recovery links before issuing the replacement.
+	s.invalidateRecoveryInvites(username)
 	return s.CreateInvite(InviteResetAuth, username, ttl)
 }
 
@@ -892,11 +936,25 @@ func (s *Store) ResetUserAll(username string, ttl time.Duration) (Invite, error)
 // snapshots, lookups, and auth while keeping the username reserved in s.users
 // until disk cleanup succeeds), invalidates open recovery invites, notifies the
 // log-deletion hook, and removes users/<name>.yml, users/<name>.auth.yml, and
-// logs/<name>/. If filesystem cleanup fails, the reserved deletion record stays
-// in s.users so DeleteUser can be safely retried without a replacement account
-// colliding on the same paths.
+// logs/<name>/. Only one caller may own disk cleanup at a time; if cleanup fails,
+// the reserved deletion record stays in s.users so DeleteUser can be safely
+// retried without a replacement account colliding on the same paths.
 func (s *Store) DeleteUser(username string) error {
-	// 1. Locate user entry (including an in-progress/failed deletion for retry).
+	return s.deleteUser(username, "")
+}
+
+// DeleteUserIfMatch deletes username only if the active account's WebAuthn
+// user_id matches expectedUserID, preventing a verified self-service assertion
+// from deleting a replacement account created under the same username.
+func (s *Store) DeleteUserIfMatch(username, expectedUserID string) error {
+	if strings.TrimSpace(expectedUserID) == "" {
+		return ErrUserNotFound
+	}
+	return s.deleteUser(username, expectedUserID)
+}
+
+func (s *Store) deleteUser(username, expectedUserID string) error {
+	// 1. Locate user entry (including an in-progress/failed deletion for operator retry).
 	s.usersMu.RLock()
 	entry, ok := s.users[username]
 	s.usersMu.RUnlock()
@@ -904,11 +962,23 @@ func (s *Store) DeleteUser(username string) error {
 		return ErrUserNotFound
 	}
 
-	// 2. Mark deleting + deleted under entry.mu so concurrent mutations abort
-	//    and all read/lookup paths immediately stop seeing this account.
+	// 2. Claim exclusive cleanup ownership under entry.mu so concurrent browser
+	//    and admin deletions can never both remove username-scoped files or race
+	//    with a successor account.
 	entry.mu.Lock()
+	if expectedUserID != "" {
+		if entry.deleted || entry.deleting.Load() || entry.auth == nil || entry.auth.WebAuthn.UserID != expectedUserID {
+			entry.mu.Unlock()
+			return ErrUserNotFound
+		}
+	}
+	if entry.cleaning {
+		entry.mu.Unlock()
+		return ErrDeletionInProgress
+	}
 	entry.deleting.Store(true)
 	entry.deleted = true
+	entry.cleaning = true
 	entry.mu.Unlock()
 
 	// 3. Invalidate any open recovery invites bound to this user.
@@ -936,7 +1006,10 @@ func (s *Store) DeleteUser(username string) error {
 		errs = append(errs, err)
 	}
 	if len(errs) > 0 {
-		// Retain the deleting entry so DeleteUser can be retried and registration cannot collide.
+		// Release cleanup claim while keeping entry reserved so an operator can retry.
+		entry.mu.Lock()
+		entry.cleaning = false
+		entry.mu.Unlock()
 		return errors.Join(errs...)
 	}
 
@@ -946,19 +1019,39 @@ func (s *Store) DeleteUser(username string) error {
 		delete(s.users, username)
 	}
 	s.usersMu.Unlock()
+
+	entry.mu.Lock()
+	entry.cleaning = false
+	entry.mu.Unlock()
 	return nil
 }
 
-// CreateDownloadToken creates a 5-minute RAM-only token for /d/<token> downloads.
+// CreateDownloadToken creates a 5-minute RAM-only token for /d/<token> downloads,
+// bound to the specific account instance and device hash so deleting and
+// recreating a device or account with the same name cannot hijack the link.
 func (s *Store) CreateDownloadToken(username, deviceName string, ttl time.Duration) (DownloadToken, error) {
 	if ttl <= 0 {
 		ttl = DefaultDownloadTokenTTL
 	}
-	cfg, _, err := s.GetUser(username)
-	if err != nil {
-		return DownloadToken{}, err
+	entry, ok := s.lookupEntry(username)
+	if !ok {
+		return DownloadToken{}, ErrUserNotFound
 	}
-	if _, ok := cfg.Devices[deviceName]; !ok {
+
+	entry.mu.Lock()
+	if entry.deleted || entry.deleting.Load() {
+		entry.mu.Unlock()
+		return DownloadToken{}, ErrUserNotFound
+	}
+	if _, exists := entry.cfg.Devices[deviceName]; !exists {
+		entry.mu.Unlock()
+		return DownloadToken{}, ErrDeviceNotFound
+	}
+	devHash := entry.auth.Devices[deviceName]
+	accountGen := entry.gen
+	entry.mu.Unlock()
+
+	if devHash == "" {
 		return DownloadToken{}, ErrDeviceNotFound
 	}
 
@@ -972,8 +1065,10 @@ func (s *Store) CreateDownloadToken(username, deviceName string, ttl time.Durati
 		Token:      tok,
 		Username:   username,
 		DeviceName: deviceName,
+		DeviceHash: devHash,
 		CreatedAt:  now,
 		ExpiresAt:  now.Add(ttl),
+		accountGen: accountGen,
 	}
 
 	s.invitesMu.Lock()
@@ -992,6 +1087,34 @@ func (s *Store) LookupDownloadToken(token string) (DownloadToken, bool) {
 	s.pruneExpiredDownloadTokensLocked(now)
 	dl, ok := s.dlTokens[token]
 	return dl, ok
+}
+
+// ResolveDownloadToken validates an unexpired /d/<token> without consuming it
+// and verifies that both the owning account instance and the original device
+// hash are still active.
+func (s *Store) ResolveDownloadToken(token string) (username, deviceName, deviceHash string, ok bool) {
+	dl, found := s.LookupDownloadToken(token)
+	if !found || dl.DeviceHash == "" {
+		return "", "", "", false
+	}
+
+	entry, exists := s.lookupEntry(dl.Username)
+	if !exists {
+		return "", "", "", false
+	}
+
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	if entry.deleted || entry.deleting.Load() || entry.gen != dl.accountGen {
+		return "", "", "", false
+	}
+	if _, devExists := entry.cfg.Devices[dl.DeviceName]; !devExists {
+		return "", "", "", false
+	}
+	if entry.auth == nil || entry.auth.Devices[dl.DeviceName] != dl.DeviceHash {
+		return "", "", "", false
+	}
+	return dl.Username, dl.DeviceName, dl.DeviceHash, true
 }
 
 // lookupEntry returns the active userEntry for username, excluding entries
@@ -1020,6 +1143,17 @@ func (s *Store) invalidateUserInvites(username string) {
 	s.invitesMu.Lock()
 	for h, inv := range s.invites {
 		if inv.Username == username {
+			delete(s.invites, h)
+		}
+	}
+	s.invitesMu.Unlock()
+}
+
+// invalidateRecoveryInvites removes any pending auth-reset recovery links for username.
+func (s *Store) invalidateRecoveryInvites(username string) {
+	s.invitesMu.Lock()
+	for h, inv := range s.invites {
+		if inv.Mode == InviteResetAuth && inv.Username == username {
 			delete(s.invites, h)
 		}
 	}
@@ -1055,10 +1189,15 @@ func (s *Store) writeUserConfigLocked(username string, cfg *config.UserConfig) (
 	if err != nil {
 		return [sha256.Size]byte{}, fmt.Errorf("marshal users/%s.yml: %w", username, err)
 	}
+	sum := sha256.Sum256(data)
 	if err := WriteFileAtomic(s.paths.UserConfigPath(username), data, 0o600); err != nil {
+		if errors.Is(err, ErrDirSync) {
+			// Rename already succeeded on disk; return the written hash alongside ErrDirSync.
+			return sum, err
+		}
 		return [sha256.Size]byte{}, err
 	}
-	return sha256.Sum256(data), nil
+	return sum, nil
 }
 
 func (s *Store) writeUserAuthLocked(username string, auth *config.UserAuth) error {

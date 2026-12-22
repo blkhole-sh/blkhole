@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"slices"
 	"strings"
@@ -81,7 +82,7 @@ type AuthService interface {
 	FinishAddPasskey(username, challengeID, passkeyName string, rawCredential []byte) (config.PasskeyRecord, error)
 
 	BeginDeleteAccount(username string) (challengeID string, options *protocol.CredentialAssertion, err error)
-	FinishDeleteAccount(username, challengeID string, rawCredential []byte) error
+	FinishDeleteAccount(username, challengeID string, rawCredential []byte) (verifiedUserID string, err error)
 
 	SetSessionCookie(w http.ResponseWriter, username string) error
 	ClearSessionCookie(w http.ResponseWriter)
@@ -94,14 +95,17 @@ type pendingChallenge struct {
 	inviteHash     string
 	username       string
 	webauthnUserID string
+	authRevision   uint64
 	session        webauthn.SessionData
 	expiresAt      time.Time
 }
 
 type sessionPayload struct {
-	Username  string `json:"u"`
-	IssuedAt  int64  `json:"iat"`
-	ExpiresAt int64  `json:"exp"`
+	Username     string `json:"u"`
+	UserID       string `json:"uid"`
+	AuthRevision uint64 `json:"rev"`
+	IssuedAt     int64  `json:"iat"`
+	ExpiresAt    int64  `json:"exp"`
 }
 
 // webauthnUser adapts a blkhole user record to the go-webauthn User interface.
@@ -184,6 +188,12 @@ func NewAuthService(st *store.Store, cfg AuthConfig) (AuthService, error) {
 	}, nil
 }
 
+// isLocalhostRP reports whether domain refers to localhost (case-insensitive,
+// ignoring a trailing DNS root dot) matching app.Config.BaseURL and servers.InitTLS.
+func isLocalhostRP(domain string) bool {
+	return strings.EqualFold(strings.TrimSuffix(strings.TrimSpace(domain), "."), "localhost")
+}
+
 // resolveWebAuthnRP computes the RPID, permitted origins, and cookie Secure flag
 // from domain/port/dev settings while respecting any explicit RPOrigins override.
 func resolveWebAuthnRP(cfg AuthConfig) (rpid string, origins []string, secureCookie bool) {
@@ -193,10 +203,14 @@ func resolveWebAuthnRP(cfg AuthConfig) (rpid string, origins []string, secureCoo
 	if domain == "" {
 		domain = "localhost"
 	}
+	localhost := isLocalhostRP(domain)
+	if localhost {
+		domain = "localhost"
+	}
 	rpid = domain
 
 	// Standalone HTTPS mode uses Secure cookies; local HTTP/dev mode uses plain HTTP cookies.
-	secureCookie = port == "" && domain != "localhost"
+	secureCookie = port == "" && !localhost
 
 	if len(cfg.RPOrigins) > 0 {
 		return rpid, slices.Clone(cfg.RPOrigins), secureCookie
@@ -215,9 +229,13 @@ func resolveWebAuthnRP(cfg AuthConfig) (rpid string, origins []string, secureCoo
 
 	if port != "" {
 		addOrigin("http://" + domain + ":" + port)
-		if domain == "localhost" {
+		if localhost {
 			addOrigin("http://127.0.0.1:" + port)
 		}
+	} else if localhost {
+		// Domain "localhost" without TLS runs plain HTTP on port 80 (matching Config.BaseURL).
+		addOrigin("http://localhost")
+		addOrigin("http://127.0.0.1")
 	} else {
 		addOrigin("https://" + domain)
 	}
@@ -315,6 +333,12 @@ func (s *authService) FinishInviteRegistration(inviteHash, challengeID, passkeyN
 	record := credentialToPasskeyRecord(cred, normalizePasskeyName(passkeyName, "Passkey"))
 	username, mcpToken, err := s.store.CompleteInviteRegistration(inviteHash, pending.username, pending.webauthnUserID, record)
 	if err != nil {
+		if errors.Is(err, store.ErrDirSync) {
+			// Atomic rename already committed on disk; log durability warning and
+			// return the issued credentials so the user does not lose their MCP token.
+			log.Printf("webauthn: registration for %q committed on disk, but parent dir sync failed: %v", username, err)
+			return username, mcpToken, nil
+		}
 		return "", "", err
 	}
 	return username, mcpToken, nil
@@ -366,12 +390,15 @@ func (s *authService) FinishLogin(username, challengeID string, rawCredential []
 		return fmt.Errorf("verify login response: %w", err)
 	}
 
-	// Persist updated sign_count and backup_state back to users/<username>.auth.yml.
+	// Persist updated sign_count (monotonically, never downgrading under concurrent
+	// logins while preserving 0-counter authenticators) and backup_state to auth.yml.
 	credID := encodeBase64URL(cred.ID)
 	if err := s.store.UpdatePasskeys(username, func(wa *config.WebAuthnAuth) error {
 		for i := range wa.Passkeys {
 			if wa.Passkeys[i].ID == credID {
-				wa.Passkeys[i].SignCount = cred.Authenticator.SignCount
+				if cred.Authenticator.SignCount > wa.Passkeys[i].SignCount {
+					wa.Passkeys[i].SignCount = cred.Authenticator.SignCount
+				}
 				if wa.Passkeys[i].BackupEligible {
 					wa.Passkeys[i].BackupState = cred.Flags.BackupState
 				}
@@ -379,7 +406,7 @@ func (s *authService) FinishLogin(username, challengeID string, rawCredential []
 			}
 		}
 		return store.ErrPasskeyNotFound
-	}); err != nil {
+	}); err != nil && !errors.Is(err, store.ErrDirSync) {
 		return fmt.Errorf("update passkey metadata: %w", err)
 	}
 
@@ -413,6 +440,7 @@ func (s *authService) BeginAddPasskey(username string) (string, *protocol.Creden
 		kind:           CeremonyAddPasskey,
 		username:       username,
 		webauthnUserID: auth.WebAuthn.UserID,
+		authRevision:   auth.AuthRevision,
 		session:        *session,
 	})
 	if err != nil {
@@ -422,7 +450,8 @@ func (s *authService) BeginAddPasskey(username string) (string, *protocol.Creden
 }
 
 // FinishAddPasskey verifies the new passkey attestation and appends it atomically
-// to users/<username>.auth.yml.
+// to users/<username>.auth.yml, rejecting commits if the account's auth was reset
+// or replaced after the ceremony began.
 func (s *authService) FinishAddPasskey(username, challengeID, passkeyName string, rawCredential []byte) (config.PasskeyRecord, error) {
 	pending, ok := s.popChallenge(challengeID, CeremonyAddPasskey, "", username)
 	if !ok {
@@ -432,6 +461,9 @@ func (s *authService) FinishAddPasskey(username, challengeID, passkeyName string
 	_, auth, err := s.store.GetUser(username)
 	if err != nil {
 		return config.PasskeyRecord{}, err
+	}
+	if auth.WebAuthn.UserID != pending.webauthnUserID || auth.AuthRevision != pending.authRevision || len(auth.WebAuthn.Passkeys) == 0 {
+		return config.PasskeyRecord{}, ErrChallengeInvalid
 	}
 	waUser, err := buildWebAuthnUser(username, auth)
 	if err != nil {
@@ -449,18 +481,23 @@ func (s *authService) FinishAddPasskey(username, challengeID, passkeyName string
 	}
 
 	var added config.PasskeyRecord
-	if err := s.store.UpdatePasskeys(username, func(wa *config.WebAuthnAuth) error {
-		defaultName := fmt.Sprintf("Passkey %d", len(wa.Passkeys)+1)
+	if err := s.store.UpdateAuth(username, func(cur *config.UserAuth) error {
+		// Re-verify account identity and auth revision atomically under entry.mu
+		// so a concurrent ResetUserAuth or account replacement blocks this commit.
+		if cur.WebAuthn.UserID != pending.webauthnUserID || cur.AuthRevision != pending.authRevision || len(cur.WebAuthn.Passkeys) == 0 {
+			return ErrChallengeInvalid
+		}
+		defaultName := fmt.Sprintf("Passkey %d", len(cur.WebAuthn.Passkeys)+1)
 		record := credentialToPasskeyRecord(cred, normalizePasskeyName(passkeyName, defaultName))
-		for _, existing := range wa.Passkeys {
+		for _, existing := range cur.WebAuthn.Passkeys {
 			if existing.ID == record.ID {
 				return ErrDuplicatePasskey
 			}
 		}
-		wa.Passkeys = append(wa.Passkeys, record)
+		cur.WebAuthn.Passkeys = append(cur.WebAuthn.Passkeys, record)
 		added = record
 		return nil
-	}); err != nil {
+	}); err != nil && !errors.Is(err, store.ErrDirSync) {
 		return config.PasskeyRecord{}, err
 	}
 
@@ -470,7 +507,14 @@ func (s *authService) FinishAddPasskey(username, challengeID, passkeyName string
 // BeginDeleteAccount initiates a fresh WebAuthn assertion challenge required
 // before permanently deleting the user's account.
 func (s *authService) BeginDeleteAccount(username string) (string, *protocol.CredentialAssertion, error) {
-	waUser, err := s.loadWebAuthnUser(username)
+	_, auth, err := s.store.GetUser(username)
+	if err != nil {
+		return "", nil, err
+	}
+	if len(auth.WebAuthn.Passkeys) == 0 {
+		return "", nil, ErrNoPasskeys
+	}
+	waUser, err := buildWebAuthnUser(username, auth)
 	if err != nil {
 		return "", nil, err
 	}
@@ -481,9 +525,11 @@ func (s *authService) BeginDeleteAccount(username string) (string, *protocol.Cre
 	}
 
 	challengeID, err := s.saveChallenge(pendingChallenge{
-		kind:     CeremonyDeleteAccount,
-		username: username,
-		session:  *session,
+		kind:           CeremonyDeleteAccount,
+		username:       username,
+		webauthnUserID: auth.WebAuthn.UserID,
+		authRevision:   auth.AuthRevision,
+		session:        *session,
 	})
 	if err != nil {
 		return "", nil, err
@@ -492,28 +538,38 @@ func (s *authService) BeginDeleteAccount(username string) (string, *protocol.Cre
 }
 
 // FinishDeleteAccount validates the fresh WebAuthn assertion scoped specifically
-// to account deletion. The caller is responsible for executing DeleteUser and
-// clearing the session cookie once verification succeeds.
-func (s *authService) FinishDeleteAccount(username, challengeID string, rawCredential []byte) error {
+// to account deletion and returns the verified account's WebAuthn user_id so
+// the caller can pass it to Store.DeleteUserIfMatch.
+func (s *authService) FinishDeleteAccount(username, challengeID string, rawCredential []byte) (string, error) {
 	pending, ok := s.popChallenge(challengeID, CeremonyDeleteAccount, "", username)
 	if !ok {
-		return ErrChallengeInvalid
+		return "", ErrChallengeInvalid
 	}
 
-	waUser, err := s.loadWebAuthnUser(username)
+	_, auth, err := s.store.GetUser(username)
 	if err != nil {
-		return err
+		return "", err
+	}
+	if len(auth.WebAuthn.Passkeys) == 0 {
+		return "", ErrNoPasskeys
+	}
+	if auth.WebAuthn.UserID != pending.webauthnUserID || auth.AuthRevision != pending.authRevision {
+		return "", ErrChallengeInvalid
+	}
+	waUser, err := buildWebAuthnUser(username, auth)
+	if err != nil {
+		return "", err
 	}
 
 	parsed, err := protocol.ParseCredentialRequestResponseBytes(rawCredential)
 	if err != nil {
-		return fmt.Errorf("parse delete verification response: %w", err)
+		return "", fmt.Errorf("parse delete verification response: %w", err)
 	}
 
 	if _, err := s.wa.ValidateLogin(waUser, pending.session, parsed); err != nil {
-		return fmt.Errorf("verify delete assertion: %w", err)
+		return "", fmt.Errorf("verify delete assertion: %w", err)
 	}
-	return nil
+	return pending.webauthnUserID, nil
 }
 
 // SetSessionCookie mints an HMAC-SHA256 signed HttpOnly session cookie for username.
@@ -588,22 +644,36 @@ func (s *authService) VerifySessionToken(token string) (string, error) {
 		return "", ErrSessionInvalid
 	}
 
-	// Reject sessions for deleted accounts or accounts whose auth was reset.
+	// Reject sessions for deleted accounts, accounts whose auth was reset, or
+	// successor accounts created under the same username.
 	_, auth, err := s.store.GetUser(payload.Username)
 	if err != nil || len(auth.WebAuthn.Passkeys) == 0 {
+		return "", ErrSessionInvalid
+	}
+	if payload.UserID == "" || auth.WebAuthn.UserID != payload.UserID || auth.AuthRevision != payload.AuthRevision {
 		return "", ErrSessionInvalid
 	}
 
 	return payload.Username, nil
 }
 
-// signSessionToken serializes and signs a session payload for username.
+// signSessionToken serializes and signs a session payload bound to the
+// account's current WebAuthn user_id and AuthRevision.
 func (s *authService) signSessionToken(username string) (string, error) {
+	_, auth, err := s.store.GetUser(username)
+	if err != nil {
+		return "", err
+	}
+	if len(auth.WebAuthn.Passkeys) == 0 || auth.WebAuthn.UserID == "" {
+		return "", ErrNoPasskeys
+	}
 	now := s.now()
 	payload := sessionPayload{
-		Username:  username,
-		IssuedAt:  now.Unix(),
-		ExpiresAt: now.Add(s.sessionTTL).Unix(),
+		Username:     username,
+		UserID:       auth.WebAuthn.UserID,
+		AuthRevision: auth.AuthRevision,
+		IssuedAt:     now.Unix(),
+		ExpiresAt:    now.Add(s.sessionTTL).Unix(),
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
