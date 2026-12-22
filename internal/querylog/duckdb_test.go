@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/parquet-go/parquet-go"
 )
 
 func TestValidateUserSQL(t *testing.T) {
@@ -30,9 +33,9 @@ func TestValidateUserSQL(t *testing.T) {
 			want: "-- top blocked\nWITH b AS (SELECT * FROM logs WHERE blocked) SELECT domain FROM b -- end",
 		},
 		{
-			name: "semicolon inside single and dollar quotes",
-			in:   "SELECT * FROM logs WHERE domain = 'a;b' OR device = $$;$$ /* nested /* ok */ */;",
-			want: "SELECT * FROM logs WHERE domain = 'a;b' OR device = $$;$$ /* nested /* ok */ */",
+			name: "semicolon inside single, dollar quotes, and simple block comment",
+			in:   "SELECT * FROM logs WHERE domain = 'a;b' OR device = $$;$$ /* simple comment */;",
+			want: "SELECT * FROM logs WHERE domain = 'a;b' OR device = $$;$$ /* simple comment */",
 		},
 	}
 
@@ -64,7 +67,11 @@ func TestValidateUserSQL(t *testing.T) {
 		{"unclosed paren", "SELECT (1"},
 		{"unclosed string", "SELECT 'abc"},
 		{"unclosed identifier", `SELECT "domain`},
-		{"unclosed block comment", "SELECT /* /* still open */ 1"},
+		{"nested block comment", "SELECT 1 /* /* nested */ */"},
+		{"nested comment shell injection", "SELECT 1 /* /* x */\n;\n.shell touch /tmp/pwned\n*/"},
+		{"dot command on own line", "SELECT 1\n.shell id"},
+		{"dot command inside multiline string", "SELECT '\n.shell id'"},
+		{"unclosed block comment", "SELECT /* still open 1"},
 		{"unclosed dollar quote", "SELECT $tag$hello"},
 	}
 
@@ -78,7 +85,11 @@ func TestValidateUserSQL(t *testing.T) {
 }
 
 func TestBuildSandboxedSQLScript(t *testing.T) {
-	script := buildSandboxedSQLScript("/data/logs/ari's", "SELECT * FROM logs -- comment")
+	files := []string{
+		"/data/logs/ari's/2026-12-20.parquet",
+		"/data/logs/ari's/2026-12-21/1001.parquet",
+	}
+	script := buildSandboxedSQLScript("/data/logs/ari's", files, "SELECT * FROM logs -- comment")
 	checks := []string{
 		"SET memory_limit = '128MB';",
 		"SET threads = 2;",
@@ -88,13 +99,16 @@ func TestBuildSandboxedSQLScript(t *testing.T) {
 		"SET autoinstall_known_extensions = false;",
 		"SET lock_configuration = true;",
 		"CREATE VIEW logs AS",
-		"read_parquet('/data/logs/ari''s/**/*.parquet', union_by_name=false)",
+		"read_parquet(['/data/logs/ari''s/2026-12-20.parquet', '/data/logs/ari''s/2026-12-21/1001.parquet'], union_by_name=false)",
 		"SELECT * FROM (\nSELECT * FROM logs -- comment\n) AS _blkhole_q LIMIT 501;",
 	}
 	for _, want := range checks {
 		if !strings.Contains(script, want) {
 			t.Errorf("sandboxed script missing %q:\n%s", want, script)
 		}
+	}
+	if strings.Contains(script, "**/*.parquet") {
+		t.Errorf("sandboxed script must use explicit manifest-filtered file list, not recursive glob:\n%s", script)
 	}
 }
 
@@ -231,15 +245,52 @@ cat %q
 		}
 	})
 
-	// 5. Non-zero exit surfaces stderr message cleanly.
-	t.Run("stderr_error", func(t *testing.T) {
-		mock := writeMockBin(t, `echo "Binder Error: column foo not found" >&2; exit 1`)
-		eng := NewEngine(Options{LogsDir: t.TempDir(), DuckDBPath: mock})
-		seedUserLog(t, eng)
+	// 5. Non-zero exit surfaces stderr message cleanly with server paths redacted,
+	//    and verifies -bail is passed and manifest-filtered files exclude compacted batches.
+	t.Run("stderr_error_redaction_and_bail_and_manifest", func(t *testing.T) {
+		logsDir := t.TempDir()
+		capturedArgs := filepath.Join(t.TempDir(), "args.txt")
+		capturedStdin := filepath.Join(t.TempDir(), "stdin.sql")
+		mock := writeMockBin(t, fmt.Sprintf(`
+printf '%%s\n' "$@" > %q
+cat > %q
+echo "Binder Error: file %s/ari/2026-12-20.parquet column foo not found" >&2
+exit 1
+`, capturedArgs, capturedStdin, filepath.ToSlash(logsDir)))
+
+		eng := NewEngine(Options{LogsDir: logsDir, DuckDBPath: mock})
+		// Create a daily file recording 1001.parquet as already merged, plus surviving 1001.parquet and new 1002.parquet.
+		userDir := filepath.Join(logsDir, "ari")
+		batchDir := filepath.Join(userDir, "2026-12-20")
+		e1 := Entry{TS: 1700000000, Device: "mac", Domain: "a.example", Blocked: true}
+		if err := writeParquetAtomic(filepath.Join(batchDir, "1001.parquet"), []Entry{e1}); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeParquetAtomic(filepath.Join(batchDir, "1002.parquet"), []Entry{e1}); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeParquetAtomic(filepath.Join(userDir, "2026-12-20.parquet"), []Entry{e1}, parquet.KeyValueMetadata(compactedBatchesMetaKey, "1001.parquet")); err != nil {
+			t.Fatal(err)
+		}
 
 		_, err := eng.QuerySQL(context.Background(), "ari", "SELECT foo FROM logs")
 		if err == nil || !strings.Contains(err.Error(), "Binder Error") {
 			t.Fatalf("expected stderr error message, got %v", err)
+		}
+		if strings.Contains(err.Error(), filepath.ToSlash(logsDir)) {
+			t.Fatalf("expected server logsDir redacted from error, got %q", err.Error())
+		}
+
+		argsRaw, _ := os.ReadFile(capturedArgs)
+		if !strings.Contains(string(argsRaw), "-bail") {
+			t.Fatalf("expected -bail in duckdb argv, got %q", string(argsRaw))
+		}
+		stdinRaw, _ := os.ReadFile(capturedStdin)
+		if strings.Contains(string(stdinRaw), "1001.parquet") {
+			t.Fatalf("already-compacted batch 1001.parquet must be excluded from DuckDB view:\n%s", string(stdinRaw))
+		}
+		if !strings.Contains(string(stdinRaw), "2026-12-20.parquet") || !strings.Contains(string(stdinRaw), "1002.parquet") {
+			t.Fatalf("expected daily file and unmerged batch 1002.parquet in DuckDB view:\n%s", string(stdinRaw))
 		}
 	})
 }
@@ -298,31 +349,76 @@ func TestDuckDBLiveAnalyticsAndSandboxIsolation(t *testing.T) {
 		t.Fatalf("expected 2 device rows, got %+v", res)
 	}
 
-	// 2. Sandbox isolation checks: cross-user reads, host file reads, writes, config tampering, extensions.
+	// 2. QuerySQL SELECT-level sandbox isolation (reaches real DuckDB engine):
+	//    cross-user reads and host file reads must be denied by DuckDB itself.
 	bobDir, _ := canonicalDirPath(filepath.Join(eng.LogsDir(), "bob"))
-	blockedAttempts := []struct {
+	selectEscapeAttempts := []struct {
 		name string
 		sql  string
 	}{
 		{"relative sibling user parquet", "SELECT * FROM read_parquet('../bob/**/*.parquet')"},
 		{"absolute sibling user parquet", fmt.Sprintf("SELECT * FROM read_parquet('%s/**/*.parquet')", filepath.ToSlash(bobDir))},
 		{"host etc passwd", "SELECT * FROM read_csv('/etc/passwd', header=false)"},
-		{"attach database", "ATTACH '/tmp/escape.duckdb' AS esc"},
-		{"copy to file", "COPY (SELECT * FROM logs) TO '/tmp/leak.csv'"},
-		{"override allowed_directories", "SET allowed_directories = ['/']"},
-		{"install extension", "INSTALL httpfs"},
-		{"load extension", "LOAD httpfs"},
 	}
 
-	for _, tc := range blockedAttempts {
-		t.Run("sandbox/"+tc.name, func(t *testing.T) {
-			if out, err := eng.QuerySQL(context.Background(), "ari", tc.sql); err == nil {
+	for _, tc := range selectEscapeAttempts {
+		t.Run("sandbox_select/"+tc.name, func(t *testing.T) {
+			out, err := eng.QuerySQL(context.Background(), "ari", tc.sql)
+			if err == nil {
 				t.Fatalf("sandbox failed to block %s; got %+v", tc.name, out)
+			}
+			lower := strings.ToLower(err.Error())
+			if !strings.Contains(lower, "permission") && !strings.Contains(lower, "disabled") && !strings.Contains(lower, "external") && !strings.Contains(lower, "denied") {
+				t.Fatalf("sandbox %s failed with unexpected non-security error: %v", tc.name, err)
 			}
 		})
 	}
 
-	// 3. Runaway query hits configured timeout cleanly.
+	// 3. Direct DuckDB preamble enforcement (bypasses validateUserSQL to prove
+	//    lock_configuration, enable_external_access=false, and extension locks
+	//    genuinely block tampering inside DuckDB itself).
+	ariDir, _ := canonicalDirPath(filepath.Join(eng.LogsDir(), "ari"))
+	bin, err := exec.LookPath("duckdb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawBlockedStatements := []struct {
+		name    string
+		stmt    string
+		wantAny []string
+	}{
+		{"set enable_external_access", "SET enable_external_access = true;", []string{"lock", "cannot change", "configuration", "invalid"}},
+		{"set allowed_directories", "SET allowed_directories = ['/'];", []string{"lock", "cannot change", "configuration", "invalid"}},
+		{"attach database", "ATTACH '/tmp/escape.duckdb' AS esc;", []string{"permission", "disabled", "external", "access", "cannot"}},
+		{"copy to file", "COPY (SELECT 1) TO '/tmp/leak.csv';", []string{"permission", "disabled", "external", "access", "cannot"}},
+		{"install extension", "INSTALL httpfs;", []string{"permission", "disabled", "external", "extension", "autoinstall", "cannot"}},
+		{"load extension", "LOAD httpfs;", []string{"permission", "disabled", "external", "extension", "cannot", "not found"}},
+	}
+	for _, tc := range rawBlockedStatements {
+		t.Run("raw_preamble_enforcement/"+tc.name, func(t *testing.T) {
+			script := buildDuckDBSandboxPreamble(ariDir) + tc.stmt + "\nSELECT 1;\n"
+			cmd := exec.Command(bin, "-bail", "-json", ":memory:")
+			cmd.Env = minimalSubprocessEnv()
+			cmd.Stdin = strings.NewReader(script)
+			out, runErr := cmd.CombinedOutput()
+			if runErr == nil {
+				t.Fatalf("raw DuckDB preamble failed to block %q; output=%s", tc.stmt, string(out))
+			}
+			lower := strings.ToLower(string(out))
+			matched := false
+			for _, sub := range tc.wantAny {
+				if strings.Contains(lower, sub) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				t.Fatalf("raw DuckDB %q failed with unexpected output (want one of %v): %s", tc.stmt, tc.wantAny, string(out))
+			}
+		})
+	}
+
+	// 4. Runaway query hits configured timeout cleanly.
 	shortEng := NewEngine(Options{
 		LogsDir:    eng.LogsDir(),
 		SQLTimeout: 300 * time.Millisecond,
