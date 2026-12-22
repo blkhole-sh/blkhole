@@ -1,0 +1,18 @@
+{{- define "partial-danger" -}}
+<section id="section-danger" aria-labelledby="heading-danger">
+	<h2 id="heading-danger">DANGER ZONE</h2>
+	<p role="alert" data-wa-error hidden></p>
+	<button type="button" data-confirm-open="confirm-delete-account">DELETE ACCOUNT</button>
+	<div id="confirm-delete-account" hidden>
+		<p>Deletes your config, devices, passkeys, and logs permanently.</p>
+		<button
+			type="button"
+			data-wa="assertion"
+			data-begin="/api/account/delete/begin"
+			data-finish="/api/account/delete/finish"
+			data-redirect="/"
+		>CONFIRM WITH PASSKEY</button>
+		<button type="button" data-confirm-cancel="confirm-delete-account">CANCEL</button>
+	</div>
+</section>
+{{- end -}}

@@ -1,118 +1,321 @@
 package controllers
 
 import (
+	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
-	"testing/fstest"
+	"time"
+
+	"github.com/blkhole-sh/blkhole/internal/config"
+	"github.com/blkhole-sh/blkhole/internal/middleware"
+	"github.com/blkhole-sh/blkhole/internal/services"
+	"github.com/blkhole-sh/blkhole/internal/store"
+	"github.com/go-chi/chi/v5"
 )
 
-func TestWebController_Serve_ExistingFile(t *testing.T) {
-	mockFS := fstest.MapFS{
-		"index.html":  &fstest.MapFile{Data: []byte("<html>index</html>")},
-		"app.js":      &fstest.MapFile{Data: []byte("console.log('hi')")},
-		"style.css":   &fstest.MapFile{Data: []byte("body{}")},
-		"favicon.svg": &fstest.MapFile{Data: []byte("<svg/>")},
-		"logo.png":    &fstest.MapFile{Data: []byte("png")},
-		"font.woff2":  &fstest.MapFile{Data: []byte("woff2")},
-		"favicon.ico": &fstest.MapFile{Data: []byte("\x00\x00\x01\x00")},
+func newTestWebRouter(t *testing.T) (*store.Store, services.AuthService, *chi.Mux, *bool) {
+	t.Helper()
+	paths, err := store.ResolvePaths(t.TempDir(), "", "", func(string) (string, bool) { return "", false })
+	if err != nil {
+		t.Fatalf("ResolvePaths: %v", err)
 	}
-	controller := NewWebController(mockFS, "")
+	st, err := store.Open(paths, store.Options{})
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	authSvc, err := services.NewAuthService(st, services.AuthConfig{
+		Domain:     "blkhole.example",
+		SessionKey: bytes.Repeat([]byte{0x42}, 32),
+	})
+	if err != nil {
+		t.Fatalf("NewAuthService: %v", err)
+	}
+	var logsDeleted bool
+	wc := NewWebController(st, authSvc, NewQuoteController(), WebControllerConfig{
+		BaseURL:  "https://blkhole.example",
+		Domain:   "blkhole.example",
+		Revision: "abc1234",
+		DeleteLogs: func(username string) error {
+			logsDeleted = true
+			return nil
+		},
+	})
 
-	tests := []struct {
-		path           string
-		expectedStatus int
-		expectedBody   string
-		expectedCT     string
+	r := chi.NewRouter()
+	r.Get("/favicon.svg", wc.Favicon)
+	r.Get("/assets/{file}", wc.Asset)
+	r.Get("/", wc.Home)
+	r.Get("/blocked", wc.Blocked)
+	r.Get("/i/{hash}", wc.Invite)
+	r.Route("/setup", func(r chi.Router) {
+		r.Use(middleware.WebSessionMiddleware(authSvc))
+		r.Post("/logout", wc.Logout)
+		r.Post("/mcp/regenerate", wc.RegenerateMCPToken)
+		r.Get("/passkeys", wc.PasskeysPartial)
+		r.Delete("/passkeys/{id}", wc.DeletePasskey)
+		r.Delete("/devices/{name}", wc.DeleteDevice)
+		r.Put("/logging", wc.SetLogging)
+		r.Delete("/logs", wc.DeleteLogs)
+	})
+	r.Get("/{username}", wc.Login)
+	return st, authSvc, r, &logsDeleted
+}
+
+func seedAuthenticatedUser(t *testing.T, st *store.Store, authSvc services.AuthService, username string) *http.Cookie {
+	t.Helper()
+	inv, err := st.CreateInvite(store.InviteNew, username, time.Hour)
+	if err != nil {
+		t.Fatalf("CreateInvite: %v", err)
+	}
+	pk := config.PasskeyRecord{
+		ID:        "cred-1",
+		Name:      "MacBook Touch ID",
+		PublicKey: "AQID",
+	}
+	if _, _, err := st.CompleteInviteRegistration(inv.Hash, username, "0102030405060708090a0b0c0d0e0f10", pk); err != nil {
+		t.Fatalf("CompleteInviteRegistration: %v", err)
+	}
+	if _, err := st.AddDevice(username, "macbook", config.OSMacOS); err != nil {
+		t.Fatalf("AddDevice: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	if err := authSvc.SetSessionCookie(rec, username); err != nil {
+		t.Fatalf("SetSessionCookie: %v", err)
+	}
+	cookies := rec.Result().Cookies()
+	if len(cookies) == 0 {
+		t.Fatal("expected session cookie")
+	}
+	return cookies[0]
+}
+
+func TestWebPublicPagesAndStaticAssets(t *testing.T) {
+	st, _, r, _ := newTestWebRouter(t)
+
+	// Landing page (unauthenticated, zero JS, login URL hint instead of form).
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "https://blkhole.example/&lt;username&gt;") || strings.Contains(w.Body.String(), "<form") {
+		t.Fatalf("GET / = %d, body=%s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "<script") {
+		t.Fatalf("landing page should not include scripts")
+	}
+	if !strings.Contains(w.Body.String(), `content="abc1234"`) {
+		t.Fatalf("expected revision meta tag in landing page")
+	}
+
+	// Blocked page (server-rendered, zero JS, stoic quote).
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/blocked", nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "THIS PAGE HAS BEEN BLOCKED.") {
+		t.Fatalf("GET /blocked = %d", w.Code)
+	}
+	if strings.Contains(w.Body.String(), "<script") {
+		t.Fatalf("blocked page should not include scripts")
+	}
+
+	// Static assets served from embedded FS.
+	for _, tc := range []struct {
+		path string
+		want string
 	}{
-		{"/app.js", http.StatusOK, "console.log('hi')", "application/javascript"},
-		{"/style.css", http.StatusOK, "body{}", "text/css"},
-		{"/index.html", http.StatusOK, "<html>index</html>", "text/html; charset=utf-8"},
-		{"/favicon.svg", http.StatusOK, "<svg/>", "image/svg+xml"},
-		{"/logo.png", http.StatusOK, "png", "image/png"},
-		{"/font.woff2", http.StatusOK, "woff2", "font/woff2"},
-		{"/favicon.ico", http.StatusOK, "\x00\x00\x01\x00", "image/x-icon"},
+		{"/favicon.svg", "image/svg+xml"},
+		{"/assets/app.css", "text/css"},
+		{"/assets/htmx.min.js", "application/javascript"},
+		{"/assets/webauthn.js", "application/javascript"},
+	} {
+		w = httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if w.Code != http.StatusOK || !strings.HasPrefix(w.Header().Get("Content-Type"), tc.want) || w.Body.Len() == 0 {
+			t.Fatalf("GET %s = %d ct=%q len=%d", tc.path, w.Code, w.Header().Get("Content-Type"), w.Body.Len())
+		}
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.path, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, tt.path, nil)
-			rr := httptest.NewRecorder()
-			controller.Serve(rr, req)
-
-			if rr.Code != tt.expectedStatus {
-				t.Errorf("expected %d, got %d", tt.expectedStatus, rr.Code)
-			}
-			if body := rr.Body.String(); body != tt.expectedBody {
-				t.Errorf("expected body %q, got %q", tt.expectedBody, body)
-			}
-			if ct := rr.Header().Get("Content-Type"); ct != tt.expectedCT {
-				t.Errorf("expected Content-Type %q, got %q", tt.expectedCT, ct)
-			}
-		})
+	// Missing asset returns 404.
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/assets/missing.js", nil))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("GET /assets/missing.js = %d, want 404", w.Code)
 	}
-}
 
-func TestWebController_Serve_RootFallsBackToIndex(t *testing.T) {
-	mockFS := fstest.MapFS{
-		"index.html": &fstest.MapFile{Data: []byte("<html>root</html>")},
+	// Invite pages: expired (404) vs open (200).
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/i/expired1", nil))
+	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "Invite no longer valid.") {
+		t.Fatalf("GET /i/expired1 = %d", w.Code)
 	}
-	controller := NewWebController(mockFS, "")
 
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	rr := httptest.NewRecorder()
-	controller.Serve(rr, req)
-
-	if rr.Code != http.StatusOK {
-		t.Errorf("expected 200, got %d", rr.Code)
+	inv, err := st.CreateInvite(store.InviteNew, "", time.Hour)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if body := rr.Body.String(); body != "<html>root</html>" {
-		t.Errorf("expected index.html content, got %q", body)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/i/"+inv.Hash, nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `data-wa="registration"`) || !strings.Contains(w.Body.String(), "/assets/webauthn.js") || !strings.Contains(w.Body.String(), "Streamable HTTP") {
+		t.Fatalf("GET /i/%s = %d", inv.Hash, w.Code)
 	}
-}
 
-func TestWebController_Serve_UnknownPathFallsBackToIndex(t *testing.T) {
-	mockFS := fstest.MapFS{
-		"index.html": &fstest.MapFile{Data: []byte("<html>spa</html>")},
+	// Named invite renders fixed username without username input.
+	namedInv, err := st.CreateInvite(store.InviteNew, "maya", time.Hour)
+	if err != nil {
+		t.Fatal(err)
 	}
-	controller := NewWebController(mockFS, "")
-
-	req := httptest.NewRequest(http.MethodGet, "/some/spa/route", nil)
-	rr := httptest.NewRecorder()
-	controller.Serve(rr, req)
-
-	if rr.Code != http.StatusOK {
-		t.Errorf("expected 200 for SPA fallback, got %d", rr.Code)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/i/"+namedInv.Hash, nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Hello, maya.") || !strings.Contains(w.Body.String(), "CONFIRM WITH PASSKEY") {
+		t.Fatalf("GET /i/%s (named) = %d", namedInv.Hash, w.Code)
 	}
-	if body := rr.Body.String(); body != "<html>spa</html>" {
-		t.Errorf("expected index.html content, got %q", body)
+
+	// Recovery invite renders recovery copy for an existing user.
+	if _, _, err := st.CompleteInviteRegistration(namedInv.Hash, "maya", "0102030405060708090a0b0c0d0e0f10", config.PasskeyRecord{
+		ID:        "cred-maya",
+		Name:      "Maya Passkey",
+		PublicKey: "AQID",
+	}); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestWebController_Serve_InjectsRevision(t *testing.T) {
-	mockFS := fstest.MapFS{
-		"index.html": &fstest.MapFile{Data: []byte(`<meta content="__BLKHOLE_REVISION__" />`)},
+	recoveryInv, err := st.CreateInvite(store.InviteResetAuth, "maya", time.Hour)
+	if err != nil {
+		t.Fatal(err)
 	}
-	controller := NewWebController(mockFS, "abc1234")
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/i/"+recoveryInv.Hash, nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Welcome back, maya.") || !strings.Contains(w.Body.String(), "SET NEW PASSKEY") {
+		t.Fatalf("GET /i/%s (recovery) = %d", recoveryInv.Hash, w.Code)
+	}
 
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	rr := httptest.NewRecorder()
-	controller.Serve(rr, req)
-
-	if body := rr.Body.String(); body != `<meta content="abc1234" />` {
-		t.Errorf("expected revision injected, got %q", body)
+	// Login page for unknown user returns 404.
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ghost", nil))
+	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "Account not found.") {
+		t.Fatalf("GET /ghost = %d", w.Code)
 	}
 }
 
-func TestWebController_Serve_NoIndexReturns404(t *testing.T) {
-	mockFS := fstest.MapFS{}
-	controller := NewWebController(mockFS, "")
+func TestWebAuthenticatedHomeAndHTMXPartials(t *testing.T) {
+	st, authSvc, r, logsDeleted := newTestWebRouter(t)
+	cookie := seedAuthenticatedUser(t, st, authSvc, "ari")
 
-	req := httptest.NewRequest(http.MethodGet, "/missing", nil)
-	rr := httptest.NewRecorder()
-	controller.Serve(rr, req)
+	// Login page for existing user renders inline link-styled passkey confirm button.
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ari", nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `data-wa="assertion"`) || !strings.Contains(w.Body.String(), ">confirm</button> it&rsquo;s you.") {
+		t.Fatalf("GET /ari = %d body=%s", w.Code, w.Body.String())
+	}
 
-	if rr.Code != http.StatusNotFound {
-		t.Errorf("expected 404, got %d", rr.Code)
+	// Unauthenticated HTMX request receives 401 + HX-Redirect.
+	req := httptest.NewRequest(http.MethodPost, "/setup/mcp/regenerate", nil)
+	req.Header.Set("HX-Request", "true")
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized || w.Header().Get("HX-Redirect") != "/" {
+		t.Fatalf("unauth HTMX = %d HX-Redirect=%q", w.Code, w.Header().Get("HX-Redirect"))
+	}
+
+	// Authenticated GET / renders setup home directly (no /api/me roundtrip).
+	req = httptest.NewRequest(http.MethodGet, "/", nil)
+	req.AddCookie(cookie)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	body := w.Body.String()
+	if w.Code != http.StatusOK || !strings.Contains(body, "macbook (macos)") || !strings.Contains(body, "MacBook Touch ID") || !strings.Contains(body, "https://blkhole.example/mcp") || !strings.Contains(body, "streamable-http") {
+		t.Fatalf("GET / (auth) = %d missing expected setup sections", w.Code)
+	}
+
+	// Regenerate MCP token returns plaintext token once inside partial-mcp.
+	req = httptest.NewRequest(http.MethodPost, "/setup/mcp/regenerate", nil)
+	req.AddCookie(cookie)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Bearer token (shown once):") {
+		t.Fatalf("POST /setup/mcp/regenerate = %d body=%s", w.Code, w.Body.String())
+	}
+
+	// Deleting the last passkey fails gracefully with an inline alert.
+	req = httptest.NewRequest(http.MethodDelete, "/setup/passkeys/cred-1", nil)
+	req.AddCookie(cookie)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `role="alert"`) || !strings.Contains(w.Body.String(), "MacBook Touch ID") {
+		t.Fatalf("DELETE last passkey = %d body=%s", w.Code, w.Body.String())
+	}
+
+	// Add a second passkey and verify GET /setup/passkeys + DELETE work.
+	if err := st.UpdatePasskeys("ari", func(wa *config.WebAuthnAuth) error {
+		wa.Passkeys = append(wa.Passkeys, config.PasskeyRecord{ID: "cred-2", Name: "YubiKey 5C", PublicKey: "BAUG"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/setup/passkeys", nil)
+	req.AddCookie(cookie)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "YubiKey 5C") {
+		t.Fatalf("GET /setup/passkeys = %d", w.Code)
+	}
+	req = httptest.NewRequest(http.MethodDelete, "/setup/passkeys/cred-2", nil)
+	req.AddCookie(cookie)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "YubiKey 5C") || strings.Contains(w.Body.String(), "cred-2") {
+		t.Fatalf("DELETE cred-2 = %d body=%s", w.Code, w.Body.String())
+	}
+
+	// Toggle logging OFF then ON via PUT /setup/logging.
+	req = httptest.NewRequest(http.MethodPut, "/setup/logging", strings.NewReader(""))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(cookie)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "QUERY LOGGING (OFF)") {
+		t.Fatalf("PUT /setup/logging OFF = %d body=%s", w.Code, w.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodPut, "/setup/logging", strings.NewReader("enabled=true"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(cookie)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "QUERY LOGGING (ON)") {
+		t.Fatalf("PUT /setup/logging ON = %d body=%s", w.Code, w.Body.String())
+	}
+
+	// Delete logs via DELETE /setup/logs.
+	req = httptest.NewRequest(http.MethodDelete, "/setup/logs", nil)
+	req.AddCookie(cookie)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !*logsDeleted || !strings.Contains(w.Body.String(), "All stored query logs deleted.") {
+		t.Fatalf("DELETE /setup/logs = %d deleted=%v", w.Code, *logsDeleted)
+	}
+
+	// Remove device via DELETE /setup/devices/macbook.
+	req = httptest.NewRequest(http.MethodDelete, "/setup/devices/macbook", nil)
+	req.AddCookie(cookie)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "No devices yet.") {
+		t.Fatalf("DELETE /setup/devices/macbook = %d body=%s", w.Code, w.Body.String())
+	}
+
+	// Unauthenticated POST /setup/logout does not clear cookies.
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/setup/logout", nil))
+	if w.Code != http.StatusSeeOther || len(w.Result().Cookies()) != 0 {
+		t.Fatalf("unauth POST /setup/logout = %d cookies=%d, want 303 and 0 cookies", w.Code, len(w.Result().Cookies()))
+	}
+
+	// Logout clears cookie and sends HX-Redirect when called via HTMX.
+	req = httptest.NewRequest(http.MethodPost, "/setup/logout", nil)
+	req.Header.Set("HX-Request", "true")
+	req.AddCookie(cookie)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || w.Header().Get("HX-Redirect") != "/" {
+		t.Fatalf("POST /setup/logout = %d HX-Redirect=%q", w.Code, w.Header().Get("HX-Redirect"))
 	}
 }

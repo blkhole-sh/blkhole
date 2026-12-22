@@ -1,0 +1,20 @@
+{{- define "content" -}}
+<main>
+	<header>
+		<span>blkhole</span>
+		<span>{{ .Username }}</span>
+		<form method="post" action="/setup/logout">
+			<button type="submit">SIGN OUT</button>
+		</form>
+	</header>
+
+	<p>Manage devices, lists, schedules, and logs via your agent.</p>
+	<p role="alert" data-wa-error hidden></p>
+
+	{{ template "partial-mcp" .MCP }}
+	{{ template "partial-passkeys" .Passkeys }}
+	{{ template "partial-devices" .Devices }}
+	{{ template "partial-logging" .Logging }}
+	{{ template "partial-danger" . }}
+</main>
+{{- end -}}

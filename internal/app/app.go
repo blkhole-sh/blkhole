@@ -4,7 +4,6 @@ package app
 import (
 	"context"
 	"fmt"
-	"io/fs"
 	"log"
 	"net/http"
 	"os"
@@ -22,6 +21,7 @@ import (
 	"github.com/blkhole-sh/blkhole/internal/servers"
 	"github.com/blkhole-sh/blkhole/internal/services"
 	"github.com/blkhole-sh/blkhole/internal/store"
+	"github.com/blkhole-sh/blkhole/internal/views"
 	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
@@ -30,10 +30,8 @@ import (
 
 // App holds the wired application dependencies for a blkhole server instance.
 type App struct {
-	cfg      *Config
-	store    *store.Store
-	webSubFS fs.FS
-	devMode  string
+	cfg   *Config
+	store *store.Store
 
 	contentBlocker services.ManagedContentBlocker
 	queryLog       *querylog.Engine
@@ -67,9 +65,8 @@ func initBlockIPs(cfg *Config) services.BlockIPs {
 	return ips
 }
 
-// newApp wires blkhole's DNS engine, Parquet query log engine, WebAuthn auth
-// service, and HTTP controllers.
-func newApp(cfg *Config, st *store.Store, webSubFS fs.FS, devMode string) (*App, error) {
+// newApp wires blkhole's DNS engine, Parquet query log engine, WebAuthn auth, and HTTP controllers.
+func newApp(cfg *Config, st *store.Store) (*App, error) {
 	blocker := services.NewContentBlocker(st, nil)
 	ql := querylog.NewEngine(querylog.Options{
 		LogsDir:    cfg.Paths.LogsDir,
@@ -90,12 +87,18 @@ func newApp(cfg *Config, st *store.Store, webSubFS fs.FS, devMode string) (*App,
 	authSvc, err := services.NewAuthService(st, services.AuthConfig{
 		Domain:     cfg.Domain,
 		Port:       cfg.Port,
-		DevMode:    devMode == "true",
 		SessionKey: cfg.SessionKey,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("initialize auth service: %w", err)
 	}
+
+	renderer, err := views.NewRenderer()
+	if err != nil {
+		return nil, fmt.Errorf("initialize views: %w", err)
+	}
+	rev := buildRevision()
+	quoteCtrl := controllers.NewQuoteController()
 
 	setupCtrl := controllers.NewSetupController(st, authSvc, controllers.SetupControllerConfig{
 		BaseURL:    cfg.BaseURL(),
@@ -103,9 +106,19 @@ func newApp(cfg *Config, st *store.Store, webSubFS fs.FS, devMode string) (*App,
 		DeleteLogs: ql.DeleteUserLogs,
 	})
 	dlCtrl := controllers.NewDeviceDownloadController(st, cfg.RootCA, controllers.DeviceDownloadConfig{
-		BaseURL: cfg.BaseURL(),
-		Domain:  cfg.Domain,
-		Port:    cfg.Port,
+		BaseURL:  cfg.BaseURL(),
+		Domain:   cfg.Domain,
+		Port:     cfg.Port,
+		Revision: rev,
+		Renderer: renderer,
+	})
+	webCtrl := controllers.NewWebController(st, authSvc, quoteCtrl, controllers.WebControllerConfig{
+		BaseURL:    cfg.BaseURL(),
+		Domain:     cfg.Domain,
+		Revision:   rev,
+		Renderer:   renderer,
+		StaticFS:   views.StaticFS(),
+		DeleteLogs: ql.DeleteUserLogs,
 	})
 	logsExportCtrl := controllers.NewLogsExportController(ql)
 	mcpHandler := mcp.NewHandler(mcp.Config{
@@ -117,20 +130,18 @@ func newApp(cfg *Config, st *store.Store, webSubFS fs.FS, devMode string) (*App,
 	return &App{
 		cfg:                      cfg,
 		store:                    st,
-		webSubFS:                 webSubFS,
-		devMode:                  devMode,
 		contentBlocker:           blocker,
 		queryLog:                 ql,
 		resolver:                 resolver,
 		authService:              authSvc,
 		dohController:            controllers.NewDoHController(resolver),
 		caController:             controllers.NewCAController(cfg.RootCA),
-		quoteController:          controllers.NewQuoteController(),
+		quoteController:          quoteCtrl,
 		setupController:          setupCtrl,
 		deviceDownloadController: dlCtrl,
 		logsExportController:     logsExportCtrl,
 		mcpHandler:               mcpHandler,
-		webController:            controllers.NewWebController(webSubFS, buildRevision()),
+		webController:            webCtrl,
 	}, nil
 }
 
@@ -147,9 +158,7 @@ func (a *App) router() *chi.Mux {
 
 	// Determine allowed CORS origins based on mode.
 	var allowedOrigins []string
-	if a.devMode == "true" {
-		allowedOrigins = []string{"http://localhost:5173"}
-	} else if a.cfg.Domain != "" && a.cfg.Domain != "localhost" {
+	if a.cfg.Domain != "" && a.cfg.Domain != "localhost" {
 		allowedOrigins = []string{"https://" + a.cfg.Domain}
 	} else if a.cfg.Port != "" {
 		allowedOrigins = []string{"http://localhost:" + a.cfg.Port}
@@ -165,15 +174,15 @@ func (a *App) router() *chi.Mux {
 	}))
 
 	routes.InitAPI(r, a.store, a.authService, a.quoteController, a.caController, a.setupController, a.deviceDownloadController, a.logsExportController, a.mcpHandler)
-	routes.InitWeb(r, a.webController, a.webSubFS, a.devMode)
 	routes.InitDoH(r, a.dohController, a.cfg.Domain)
+	routes.InitWeb(r, a.webController, a.authService)
 
 	return r
 }
 
 // RunServe initializes the process lock, YAML store, admin Unix socket,
 // lock-free DNS engine, and serves HTTP/HTTPS, DoH, DoT, and DoQ until signaled.
-func RunServe(flags ServeFlags, webSubFS fs.FS, devMode string) error {
+func RunServe(flags ServeFlags) error {
 	// Resolve paths and acquire blkhole.lock BEFORE loading the store so an
 	// offline CLI mutation (e.g. `user remove`) cannot race between store load
 	// and lock acquisition and leave stale in-memory state.
@@ -200,7 +209,7 @@ func RunServe(flags ServeFlags, webSubFS fs.FS, devMode string) error {
 	cfg.RootCA = servers.InitRootCA(cfg.Domain, filepath.Join(cfg.Paths.DataDir, "ca"))
 	cfg.HTTPTLSConfig, cfg.DNSTLSConfig = servers.InitTLS(cfg.Domain, cfg.Paths.CertsDir, cfg.RootCA)
 
-	a, err := newApp(cfg, st, webSubFS, devMode)
+	a, err := newApp(cfg, st)
 	if err != nil {
 		return err
 	}

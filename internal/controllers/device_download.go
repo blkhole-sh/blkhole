@@ -14,6 +14,7 @@ import (
 
 	"github.com/blkhole-sh/blkhole/internal/services"
 	"github.com/blkhole-sh/blkhole/internal/store"
+	"github.com/blkhole-sh/blkhole/internal/views"
 	"github.com/go-chi/chi/v5"
 	qrcode "github.com/skip2/go-qrcode"
 )
@@ -27,11 +28,6 @@ var mobileconfigTemplate = texttmpl.Must(
 		Parse(mobileconfigTemplateSource),
 )
 
-//go:embed qr_page.html.tmpl
-var qrPageTemplateSource string
-
-var qrPageTemplate = template.Must(template.New("qrpage").Parse(qrPageTemplateSource))
-
 // DeviceDownloadController serves temporary 5-minute RAM-backed Apple
 // .mobileconfig downloads and scannable SVG QR pages.
 type DeviceDownloadController interface {
@@ -41,27 +37,37 @@ type DeviceDownloadController interface {
 
 // DeviceDownloadConfig provides domain/URL settings for generated profiles and QR links.
 type DeviceDownloadConfig struct {
-	BaseURL string
-	Domain  string
-	Port    string
+	BaseURL  string
+	Domain   string
+	Port     string
+	Revision string
+	Renderer *views.Renderer
 }
 
 type deviceDownloadController struct {
-	store   *store.Store
-	ca      services.RootCAService
-	baseURL string
-	domain  string
-	port    string
+	store    *store.Store
+	ca       services.RootCAService
+	renderer *views.Renderer
+	baseURL  string
+	domain   string
+	port     string
+	revision string
 }
 
 // NewDeviceDownloadController creates a controller for /d/{token} and /d/{token}/qr.
 func NewDeviceDownloadController(st *store.Store, ca services.RootCAService, cfg DeviceDownloadConfig) DeviceDownloadController {
+	renderer := cfg.Renderer
+	if renderer == nil {
+		renderer = views.MustNewRenderer()
+	}
 	return &deviceDownloadController{
-		store:   st,
-		ca:      ca,
-		baseURL: strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
-		domain:  strings.TrimSpace(cfg.Domain),
-		port:    strings.TrimSpace(cfg.Port),
+		store:    st,
+		ca:       ca,
+		renderer: renderer,
+		baseURL:  strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
+		domain:   strings.TrimSpace(cfg.Domain),
+		port:     strings.TrimSpace(cfg.Port),
+		revision: cfg.Revision,
 	}
 }
 
@@ -76,9 +82,13 @@ type mobileconfigData struct {
 }
 
 type qrPageData struct {
-	DeviceName   string
-	DownloadPath string
-	QRSVG        template.HTML
+	Title           string
+	Revision        string
+	NeedsJS         bool
+	NoExternalFonts bool
+	DeviceName      string
+	DownloadPath    string
+	QRSVG           template.HTML
 }
 
 // DownloadProfile serves an Apple .mobileconfig profile (with embedded Root CA
@@ -172,19 +182,16 @@ func (c *deviceDownloadController) QRPage(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	var buf bytes.Buffer
-	if err := qrPageTemplate.Execute(&buf, qrPageData{
-		DeviceName:   deviceName,
-		DownloadPath: downloadPath,
-		QRSVG:        template.HTML(svg),
-	}); err != nil {
-		http.Error(w, "failed to render QR page", http.StatusInternalServerError)
-		return
-	}
-
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(buf.Bytes())
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	c.renderer.RenderPage(w, http.StatusOK, "qr_page.html", qrPageData{
+		Title:           deviceName,
+		Revision:        c.revision,
+		NeedsJS:         false,
+		NoExternalFonts: true,
+		DeviceName:      deviceName,
+		DownloadPath:    downloadPath,
+		QRSVG:           template.HTML(svg),
+	})
 }
 
 // resolveActiveToken validates the RAM download token and verifies that both

@@ -12,9 +12,10 @@ type Quote struct {
 	Author string `json:"author"`
 }
 
-// QuoteController defines the interface for quote operations
+// QuoteController defines the interface for quote operations.
 type QuoteController interface {
 	Random(w http.ResponseWriter, r *http.Request)
+	RandomQuote() Quote
 }
 
 // quoteController implements the QuoteController interface
@@ -65,9 +66,11 @@ var quotes = []Quote{
 	},
 }
 
-func (qc *quoteController) Random(w http.ResponseWriter, r *http.Request) {
-	// Pick a random stoic quote
-	quote := quotes[rand.Intn(len(quotes))]
+// RandomQuote returns a random stoic quote.
+func (qc *quoteController) RandomQuote() Quote {
+	return quotes[rand.Intn(len(quotes))]
+}
 
-	json.NewEncoder(w).Encode(quote)
+func (qc *quoteController) Random(w http.ResponseWriter, r *http.Request) {
+	json.NewEncoder(w).Encode(qc.RandomQuote())
 }

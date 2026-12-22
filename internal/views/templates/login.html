@@ -1,0 +1,21 @@
+{{- define "content" -}}
+<main>
+	<p>blkhole</p>
+	{{- if .NotFound }}
+	<h1>Account not found.</h1>
+	<p>No account exists for &ldquo;{{ .Username }}&rdquo;.</p>
+	<a href="/">BACK</a>
+	{{- else }}
+	<h1>Sign in as {{ .Username }}</h1>
+	<p role="alert" data-wa-error hidden></p>
+	<p>Please <button
+		type="button"
+		class="inline p-0 border-0 bg-transparent underline underline-offset-4 cursor-pointer"
+		data-wa="assertion"
+		data-begin="/api/login/{{ .Username }}/begin"
+		data-finish="/api/login/{{ .Username }}/finish"
+		data-redirect="/"
+	>confirm</button> it&rsquo;s you.</p>
+	{{- end }}
+</main>
+{{- end -}}

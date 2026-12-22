@@ -1,0 +1,25 @@
+{{- define "partial-devices" -}}
+<section id="section-devices" aria-labelledby="heading-devices">
+	<h2 id="heading-devices">DEVICES</h2>
+	{{- if .Error }}
+	<p role="alert">{{ .Error }}</p>
+	{{- end }}
+	{{- if eq (len .Devices) 0 }}
+	<p>No devices yet. Add devices via your agent.</p>
+	{{- else }}
+	<ul>
+		{{- range .Devices }}
+		<li>
+			<span>{{ .Name }} ({{ .OS }})</span>
+			<button type="button" data-confirm-open="confirm-dev-{{ .Name }}">REMOVE</button>
+			<span id="confirm-dev-{{ .Name }}" hidden>
+				<span>DNS stops immediately for {{ .Name }}.</span>
+				<button type="button" hx-delete="/setup/devices/{{ .Name }}" hx-target="#section-devices" hx-swap="outerHTML">CONFIRM REMOVE</button>
+				<button type="button" data-confirm-cancel="confirm-dev-{{ .Name }}">CANCEL</button>
+			</span>
+		</li>
+		{{- end }}
+	</ul>
+	{{- end }}
+</section>
+{{- end -}}

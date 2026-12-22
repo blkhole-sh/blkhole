@@ -1,0 +1,23 @@
+{{- define "partial-mcp" -}}
+<section id="section-mcp" aria-labelledby="heading-mcp">
+	<h2 id="heading-mcp">MCP</h2>
+	<p>Add a remote Streamable HTTP MCP server in your agent using this URL and Bearer token.</p>
+	<p>URL: <code id="mcp-url">{{ .MCPURL }}</code> <button type="button" data-copy-target="#mcp-url">COPY</button></p>
+	<p>Transport: <code>Streamable HTTP</code></p>
+	{{- if .RevealedToken }}
+	<p>Bearer token (shown once): <code id="mcp-token">{{ .RevealedToken }}</code> <button type="button" data-copy-target="#mcp-token">COPY</button></p>
+	{{- end }}
+	<pre><code id="mcp-snippet">{{ .Snippet }}</code></pre>
+	{{- if .Error }}
+	<p role="alert">{{ .Error }}</p>
+	{{- end }}
+	<p role="alert" data-wa-error hidden></p>
+	<button type="button" data-copy-target="#mcp-snippet">COPY JSON</button>
+	<button type="button" data-confirm-open="confirm-regen-mcp">REGENERATE TOKEN</button>
+	<div id="confirm-regen-mcp" hidden>
+		<span>Your current MCP token stops working immediately.</span>
+		<button type="button" hx-post="/setup/mcp/regenerate" hx-target="#section-mcp" hx-swap="outerHTML">CONFIRM REGENERATE</button>
+		<button type="button" data-confirm-cancel="confirm-regen-mcp">CANCEL</button>
+	</div>
+</section>
+{{- end -}}

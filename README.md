@@ -2,8 +2,6 @@
 
 Self-hosted encrypted DNS blocker with YAML config, Passkey login, Parquet query logs, and an embedded MCP server. Ships as a single Pure-Go binary with no C dependencies.
 
-v0.2 replaces SQLite, passwords/TOTP, and the legacy dashboard with YAML files, Passkeys, Parquet logs, and MCP. There is no automated migration from v0.1.
-
 ## Overview
 
 - DNS-over-HTTPS, DNS-over-TLS, and DNS-over-QUIC (port 853 TCP/UDP) with per-device endpoints and automatic Let's Encrypt certificates.
@@ -46,8 +44,6 @@ Requires Go 1.26+.
 go install github.com/blkhole-sh/blkhole@latest
 ```
 
-Published builds on main include prebuilt web assets. When building from a local checkout, run `just build` so the frontend assets in `static/` are compiled before embedding.
-
 Start in standalone HTTPS/DoT/DoQ mode (or `-p 8080` for local HTTP development):
 
 ```sh
@@ -72,17 +68,10 @@ blkhole u new ari --qr
 ## Development
 
 ```sh
-just dev     # frontend dev server + Go backend with hot reload
-just build   # production frontend assets + Go binary
-just test    # Go and frontend unit tests
-```
-
-Browser tests (inside `web/`):
-
-```sh
-bun run build
-bunx playwright install chromium # once
-bunx playwright test
+just dev     # Go server with live reload (air)
+just css     # rebuild embedded UnoCSS stylesheet (internal/views/static/app.css)
+just build   # Pure-Go static binary with embedded templates and assets
+just test    # Go test suite
 ```
 
 ## License
