@@ -49,9 +49,9 @@ func newTestWebRouter(t *testing.T) (*store.Store, services.AuthService, *chi.Mu
 	r.Get("/", wc.Home)
 	r.Get("/blocked", wc.Blocked)
 	r.Get("/i/{hash}", wc.Invite)
-	r.Post("/setup/logout", wc.Logout)
 	r.Route("/setup", func(r chi.Router) {
 		r.Use(middleware.WebSessionMiddleware(authSvc))
+		r.Post("/logout", wc.Logout)
 		r.Post("/mcp/regenerate", wc.RegenerateMCPToken)
 		r.Get("/passkeys", wc.PasskeysPartial)
 		r.Delete("/passkeys/{id}", wc.DeletePasskey)
@@ -300,6 +300,13 @@ func TestWebAuthenticatedHomeAndHTMXPartials(t *testing.T) {
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "No devices yet.") {
 		t.Fatalf("DELETE /setup/devices/macbook = %d body=%s", w.Code, w.Body.String())
+	}
+
+	// Unauthenticated POST /setup/logout does not clear cookies.
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/setup/logout", nil))
+	if w.Code != http.StatusSeeOther || len(w.Result().Cookies()) != 0 {
+		t.Fatalf("unauth POST /setup/logout = %d cookies=%d, want 303 and 0 cookies", w.Code, len(w.Result().Cookies()))
 	}
 
 	// Logout clears cookie and sends HX-Redirect when called via HTMX.

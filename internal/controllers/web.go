@@ -92,9 +92,10 @@ func NewWebController(st *store.Store, auth services.AuthService, quotes QuoteCo
 }
 
 type basePageData struct {
-	Title    string
-	Revision string
-	NeedsJS  bool
+	Title           string
+	Revision        string
+	NeedsJS         bool
+	NoExternalFonts bool
 }
 
 type landingPageData struct {

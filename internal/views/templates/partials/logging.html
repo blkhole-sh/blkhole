@@ -1,5 +1,5 @@
 {{- define "partial-logging" -}}
-<section id="section-logging" aria-labelledby="heading-logging">
+<section id="section-logging" aria-labelledby="heading-logging" hx-sync="#section-logging:drop" hx-disabled-elt="#section-logging input, #section-logging button">
 	<h2 id="heading-logging">QUERY LOGGING</h2>
 	{{- if .Error }}
 	<p role="alert">{{ .Error }}</p>

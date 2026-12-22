@@ -103,9 +103,15 @@ func TestDeviceDownloadProfileAndQR(t *testing.T) {
 	if got := qrRec.Header().Get("Cache-Control"); got != "no-store" {
 		t.Fatalf("QR Cache-Control = %q, want no-store", got)
 	}
+	if got := qrRec.Header().Get("Referrer-Policy"); got != "no-referrer" {
+		t.Fatalf("QR Referrer-Policy = %q, want no-referrer", got)
+	}
 	qrBody := qrRec.Body.String()
 	if !strings.Contains(qrBody, "<svg ") || !strings.Contains(qrBody, "/d/"+dl.Token) || !strings.Contains(qrBody, "macbook") {
 		t.Fatalf("QR page missing expected SVG or download link: %s", qrBody)
+	}
+	if strings.Contains(qrBody, "fonts.googleapis.com") || strings.Contains(qrBody, "<script") {
+		t.Fatalf("QR page should remain self-contained without third-party fonts or JS")
 	}
 
 	// 3. After 5-minute TTL expires, both /d/{token} and /d/{token}/qr return 404.

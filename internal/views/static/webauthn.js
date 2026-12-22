@@ -161,8 +161,9 @@ async function postJSON(url, body) {
  * @param {string} message
  */
 function setCeremonyError(trigger, message) {
-	const scope = trigger.closest("section, main, form") || document;
-	const el = scope.querySelector("[data-wa-error]");
+	const el =
+		trigger.closest("form")?.querySelector("[data-wa-error]") ||
+		(trigger.closest("section, main") || document).querySelector("[data-wa-error]");
 	if (!el) return;
 	el.textContent = message;
 	if (message) {

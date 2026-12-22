@@ -19,10 +19,10 @@ func InitWeb(r *chi.Mux, webController controllers.WebController, authService se
 	r.Get("/i/{hash}", webController.Invite)
 
 	// HTMX setup partials.
-	r.Post("/setup/logout", webController.Logout)
 	r.Route("/setup", func(r chi.Router) {
 		r.Use(middleware.WebSessionMiddleware(authService))
 
+		r.Post("/logout", webController.Logout)
 		r.Post("/mcp/regenerate", webController.RegenerateMCPToken)
 		r.Get("/passkeys", webController.PasskeysPartial)
 		r.Delete("/passkeys/{id}", webController.DeletePasskey)

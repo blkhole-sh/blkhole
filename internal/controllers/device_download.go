@@ -82,12 +82,13 @@ type mobileconfigData struct {
 }
 
 type qrPageData struct {
-	Title        string
-	Revision     string
-	NeedsJS      bool
-	DeviceName   string
-	DownloadPath string
-	QRSVG        template.HTML
+	Title           string
+	Revision        string
+	NeedsJS         bool
+	NoExternalFonts bool
+	DeviceName      string
+	DownloadPath    string
+	QRSVG           template.HTML
 }
 
 // DownloadProfile serves an Apple .mobileconfig profile (with embedded Root CA
@@ -181,13 +182,15 @@ func (c *deviceDownloadController) QRPage(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	c.renderer.RenderPage(w, http.StatusOK, "qr_page.html", qrPageData{
-		Title:        deviceName,
-		Revision:     c.revision,
-		NeedsJS:      false,
-		DeviceName:   deviceName,
-		DownloadPath: downloadPath,
-		QRSVG:        template.HTML(svg),
+		Title:           deviceName,
+		Revision:        c.revision,
+		NeedsJS:         false,
+		NoExternalFonts: true,
+		DeviceName:      deviceName,
+		DownloadPath:    downloadPath,
+		QRSVG:           template.HTML(svg),
 	})
 }
 

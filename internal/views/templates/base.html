@@ -10,7 +10,9 @@
 	{{- end }}
 	<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 	<title>{{ if .Title }}{{ .Title }} — blkhole{{ else }}blkhole{{ end }}</title>
+	{{- if not .NoExternalFonts }}
 	<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@100..900&family=Hedvig+Letters+Serif:opsz@12..24&display=swap">
+	{{- end }}
 	<link rel="stylesheet" href="/assets/app.css">
 	{{- if .NeedsJS }}
 	<script src="/assets/htmx.min.js" defer></script>
