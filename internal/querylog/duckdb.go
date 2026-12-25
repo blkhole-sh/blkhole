@@ -72,17 +72,28 @@ func (e *Engine) QuerySQL(ctx context.Context, username, userSQL string) (*SQLRe
 		return nil, err
 	}
 
-	// Flush pending in-memory batches so live DNS traffic is immediately queryable.
-	if err := e.FlushUser(username); err != nil {
-		return nil, err
+	// Bound aggregate concurrent DuckDB subprocesses before acquiring per-user locks
+	// so queued queries never block flushes or compaction.
+	if e.sqlSem != nil {
+		select {
+		case e.sqlSem <- struct{}{}:
+			defer func() { <-e.sqlSem }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 
-	// Return empty result immediately without spawning duckdb when no Parquet files exist.
+	// Hold us.mu across conditional flush, file listing, and DuckDB execution so current-day
+	// compaction cannot remove listed batch files before DuckDB opens them.
 	userDir := filepath.Join(e.logsDir, username)
-	userMu := e.userLock(username)
-	userMu.Lock()
+	us := e.userState(username)
+	us.mu.Lock()
+	defer us.mu.Unlock()
+
+	if err := e.flushUserIfPendingLocked(username, us); err != nil {
+		return nil, err
+	}
 	files, err := listUserParquetFiles(userDir, nil, nil)
-	userMu.Unlock()
 	if err != nil {
 		return nil, err
 	}
@@ -114,16 +125,6 @@ func (e *Engine) QuerySQL(ctx context.Context, username, userSQL string) (*SQLRe
 			return nil, fmt.Errorf("resolve relative log path: %w", relErr)
 		}
 		absFiles = append(absFiles, filepath.Join(absUserDir, rel))
-	}
-
-	// Bound aggregate concurrent DuckDB subprocesses to protect DNS latency and memory.
-	if e.sqlSem != nil {
-		select {
-		case e.sqlSem <- struct{}{}:
-			defer func() { <-e.sqlSem }()
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
 	}
 
 	script := buildSandboxedSQLScript(absUserDir, absFiles, cleanedSQL)

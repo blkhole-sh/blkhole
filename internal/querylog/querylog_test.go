@@ -72,7 +72,7 @@ func TestEngineFlushUserAndDeletedUserSkipped(t *testing.T) {
 		Now:           func() time.Time { return now },
 	})
 
-	// Freshly enqueued entries become immediately visible via GetLogs (which calls FlushUser).
+	// Freshly enqueued entries become immediately visible via GetLogs (from the in-memory buffer without flushing to disk).
 	eng.Enqueue("ari", "macbook", "ads.example", true, "ads", "baseline", "ads.example")
 	eng.Enqueue("ari", "macbook", "docs.example", false, "", "", "")
 
@@ -139,19 +139,25 @@ func TestEngineDailyCompactionAndRetention(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Today (2026-12-21): live batch folder (must NOT be compacted yet).
+	// Today (2026-12-21): live batch folder (compacted into 2026-12-21.parquet during hourly runs).
 	setNow(time.Date(2026, 12, 21, 8, 0, 0, 0, time.UTC))
 	eng.Enqueue("ari", "iphone", "today.example", false, "", "", "")
 	if err := eng.FlushUser("ari"); err != nil {
 		t.Fatal(err)
 	}
 
-	// First test with retention=0 (unlimited): 2026-12-16 compacted and kept, 2026-12-20 compacted, 2026-12-21 untouched.
+	// Future day (2026-12-22): strictly after today (day > today) must NOT be compacted yet.
+	userDir := filepath.Join(eng.LogsDir(), "ari")
+	futureEntry := Entry{TS: time.Date(2026, 12, 22, 1, 0, 0, 0, time.UTC).Unix(), Device: "iphone", Domain: "future.example"}
+	if err := writeParquetAtomic(filepath.Join(userDir, "2026-12-22", "1001.parquet"), []Entry{futureEntry}); err != nil {
+		t.Fatal(err)
+	}
+
+	// First test with retention=0 (unlimited): 2026-12-16, 2026-12-20, and today (2026-12-21) compacted; 2026-12-22 untouched.
 	retention = 0
 	if err := eng.CompactAndPrune(); err != nil {
 		t.Fatalf("CompactAndPrune unlimited: %v", err)
 	}
-	userDir := filepath.Join(eng.LogsDir(), "ari")
 	if _, err := os.Stat(filepath.Join(userDir, "2026-12-16.parquet")); err != nil {
 		t.Fatalf("expected 2026-12-16.parquet retained when retention=0: %v", err)
 	}
@@ -161,8 +167,14 @@ func TestEngineDailyCompactionAndRetention(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(userDir, "2026-12-20")); !os.IsNotExist(err) {
 		t.Fatalf("expected 2026-12-20 batch dir removed after compaction, err=%v", err)
 	}
-	if info, err := os.Stat(filepath.Join(userDir, "2026-12-21")); err != nil || !info.IsDir() {
-		t.Fatalf("expected today's 2026-12-21 batch dir untouched, err=%v", err)
+	if _, err := os.Stat(filepath.Join(userDir, "2026-12-21.parquet")); err != nil {
+		t.Fatalf("expected today's 2026-12-21.parquet compacted: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(userDir, "2026-12-21")); !os.IsNotExist(err) {
+		t.Fatalf("expected today's 2026-12-21 batch dir removed after compaction, err=%v", err)
+	}
+	if info, err := os.Stat(filepath.Join(userDir, "2026-12-22")); err != nil || !info.IsDir() {
+		t.Fatalf("expected future 2026-12-22 batch dir untouched, err=%v", err)
 	}
 
 	// Verify compacted 2026-12-20.parquet contains both rows without loss or duplication.
@@ -687,4 +699,219 @@ func TestEngineLegacyMixedAndNewParquetSchema(t *testing.T) {
 			t.Fatalf("new unmatched row = %+v", exported[1])
 		}
 	})
+}
+
+func TestEngineRepeatedSameDayCompactionAndDefaultFlushInterval(t *testing.T) {
+	if DefaultFlushInterval != 5*time.Minute {
+		t.Fatalf("DefaultFlushInterval = %s, want 5m", DefaultFlushInterval)
+	}
+
+	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	eng := NewEngine(Options{
+		LogsDir: t.TempDir(),
+		Now:     func() time.Time { return now },
+	})
+	if eng.flushInterval != 5*time.Minute {
+		t.Fatalf("default engine flushInterval = %s, want 5m", eng.flushInterval)
+	}
+
+	userDir := filepath.Join(eng.LogsDir(), "ari")
+	dailyPath := filepath.Join(userDir, "2026-12-21.parquet")
+	batchDir := filepath.Join(userDir, "2026-12-21")
+
+	// Round 1: flush batch 1 on today and compact into 2026-12-21.parquet.
+	eng.Enqueue("ari", "macbook", "hour1.example", true, "ads", "baseline", "hour1.example")
+	if err := eng.FlushUser("ari"); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.CompactAndPrune(); err != nil {
+		t.Fatalf("round 1 CompactAndPrune: %v", err)
+	}
+	if _, err := os.Stat(batchDir); !os.IsNotExist(err) {
+		t.Fatalf("expected batchDir removed after round 1, err=%v", err)
+	}
+
+	// Round 2: new batch arrives later on the same UTC day; readable before and after compaction without duplicates.
+	now = now.Add(time.Hour)
+	eng.Enqueue("ari", "iphone", "hour2.example", false, "", "", "")
+	if err := eng.FlushUser("ari"); err != nil {
+		t.Fatal(err)
+	}
+	beforeRound2, err := eng.GetLogs("ari", LogFilter{})
+	if err != nil || len(beforeRound2) != 2 {
+		t.Fatalf("GetLogs between same-day compactions = (%d, %v), want 2", len(beforeRound2), err)
+	}
+	if err := eng.CompactAndPrune(); err != nil {
+		t.Fatalf("round 2 CompactAndPrune: %v", err)
+	}
+	if _, err := os.Stat(batchDir); !os.IsNotExist(err) {
+		t.Fatalf("expected batchDir removed after round 2, err=%v", err)
+	}
+
+	// Round 3: third batch arrives later on the same day and merges cleanly with rounds 1 & 2.
+	now = now.Add(time.Hour)
+	eng.Enqueue("ari", "macbook", "hour3.example", true, "deep-work", "schedule:focus", "hour3.example")
+	if err := eng.FlushUser("ari"); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.CompactAndPrune(); err != nil {
+		t.Fatalf("round 3 CompactAndPrune: %v", err)
+	}
+	if _, err := os.Stat(batchDir); !os.IsNotExist(err) {
+		t.Fatalf("expected batchDir removed after round 3, err=%v", err)
+	}
+
+	rows, err := parquet.ReadFile[Entry](dailyPath)
+	if err != nil {
+		t.Fatalf("read daily compacted file: %v", err)
+	}
+	if len(rows) != 3 {
+		t.Fatalf("daily compacted row count = %d, want 3: %+v", len(rows), rows)
+	}
+	if rows[0].Domain != "hour1.example" || rows[1].Domain != "hour2.example" || rows[2].Domain != "hour3.example" {
+		t.Fatalf("unexpected row ordering/content after repeated compaction: %+v", rows)
+	}
+}
+
+func TestEnginePureGoReadsDoNotFlushToDisk(t *testing.T) {
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	eng := NewEngine(Options{
+		LogsDir:       t.TempDir(),
+		FlushInterval: time.Hour,
+		Now:           func() time.Time { return now },
+	})
+
+	userDir := filepath.Join(eng.LogsDir(), "ari")
+
+	// 1. Live buffered entries only (nothing on disk yet): GetLogs, GetStats, ExportParquet see them without writing files.
+	eng.Enqueue("ari", "macbook", "live-blocked.example", true, "ads", "baseline", "live-blocked.example")
+	now = now.Add(time.Second)
+	eng.Enqueue("ari", "iphone", "live-ok.example", false, "", "", "")
+
+	logs, err := eng.GetLogs("ari", LogFilter{})
+	if err != nil || len(logs) != 2 {
+		t.Fatalf("GetLogs live-only = (%d, %v), want 2", len(logs), err)
+	}
+	stats, err := eng.GetStats("ari", StatsOptions{GroupBy: "device"})
+	if err != nil || stats.TotalQueries != 2 || stats.BlockedTotal != 1 {
+		t.Fatalf("GetStats live-only = (%+v, %v)", stats, err)
+	}
+	var exportBuf bytes.Buffer
+	exportedCount, err := eng.ExportParquet(t.Context(), &exportBuf, "ari", nil, nil)
+	if err != nil || exportedCount != 2 {
+		t.Fatalf("ExportParquet live-only = (%d, %v), want 2", exportedCount, err)
+	}
+	if _, err := os.Stat(userDir); !os.IsNotExist(err) {
+		t.Fatalf("expected no user log dir on disk after pure-Go reads, stat err=%v", err)
+	}
+
+	// 2. Flush current entries to disk and compact, then enqueue a third live entry and re-read.
+	if err := eng.FlushUser("ari"); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.CompactAndPrune(); err != nil {
+		t.Fatal(err)
+	}
+	filesBefore, err := listUserParquetFiles(userDir, nil, nil)
+	if err != nil || len(filesBefore) != 1 {
+		t.Fatalf("filesBefore = (%v, %v), want 1 compacted file", filesBefore, err)
+	}
+
+	now = now.Add(time.Second)
+	eng.Enqueue("ari", "macbook", "live-after-compact.example", true, "ads", "baseline", "live-after-compact.example")
+
+	logs, err = eng.GetLogs("ari", LogFilter{})
+	if err != nil || len(logs) != 3 || logs[0].Domain != "live-after-compact.example" {
+		t.Fatalf("GetLogs disk+buffer = (%+v, %v), want 3 newest-first", logs, err)
+	}
+	stats, err = eng.GetStats("ari", StatsOptions{GroupBy: "domain"})
+	if err != nil || stats.TotalQueries != 3 || stats.BlockedTotal != 2 {
+		t.Fatalf("GetStats disk+buffer = (%+v, %v)", stats, err)
+	}
+	exportBuf.Reset()
+	exportedCount, err = eng.ExportParquet(t.Context(), &exportBuf, "ari", nil, nil)
+	if err != nil || exportedCount != 3 {
+		t.Fatalf("ExportParquet disk+buffer = (%d, %v), want 3", exportedCount, err)
+	}
+
+	filesAfter, err := listUserParquetFiles(userDir, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(filesAfter) != len(filesBefore) || filesAfter[0] != filesBefore[0] {
+		t.Fatalf("pure-Go reads created unexpected disk files: before=%v after=%v", filesBefore, filesAfter)
+	}
+
+	// 3. Stop() still drains and flushes the remaining buffered entry to disk.
+	eng.Stop()
+	filesFinal, err := listUserParquetFiles(userDir, nil, nil)
+	if err != nil || len(filesFinal) != 2 {
+		t.Fatalf("expected Stop() to flush buffered entry to disk, files=%v err=%v", filesFinal, err)
+	}
+}
+
+func TestReadCompactedBatchSetPropagatesErrors(t *testing.T) {
+	dir := t.TempDir()
+
+	// Missing file and corrupt Parquet file must return errors instead of nil.
+	if _, err := readCompactedBatchSet(filepath.Join(dir, "missing.parquet")); err == nil {
+		t.Fatal("expected error for missing compacted file")
+	}
+	corrupt := filepath.Join(dir, "corrupt.parquet")
+	if err := os.WriteFile(corrupt, []byte("not-parquet"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readCompactedBatchSet(corrupt); err == nil {
+		t.Fatal("expected error for corrupt compacted file")
+	}
+
+	// Valid Parquet file without manifest key returns (nil, nil).
+	noMeta := filepath.Join(dir, "nometa.parquet")
+	if err := writeParquetAtomic(noMeta, []Entry{{TS: 1, Device: "d", Domain: "a.example"}}); err != nil {
+		t.Fatal(err)
+	}
+	set, err := readCompactedBatchSet(noMeta)
+	if err != nil || set != nil {
+		t.Fatalf("readCompactedBatchSet(noMeta) = (%v, %v), want (nil, nil)", set, err)
+	}
+}
+
+func TestSnapshotDrainNotifiesWorkerAtMaxBatchSize(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	logsDir := t.TempDir()
+	eng := NewEngine(Options{
+		LogsDir:             logsDir,
+		FlushInterval:       time.Hour,
+		MaintenanceInterval: time.Hour,
+		MaxBatchSize:        2,
+		Now:                 func() time.Time { return now },
+	})
+
+	// Enqueue MaxBatchSize entries and drain them via GetLogs before Start().
+	eng.Enqueue("ari", "iphone", "one.example", false, "", "", "")
+	eng.Enqueue("ari", "iphone", "two.example", true, "ads", "baseline", "two.example")
+	logs, err := eng.GetLogs("ari", LogFilter{})
+	if err != nil || len(logs) != 2 {
+		t.Fatalf("GetLogs = (%d, %v), want 2", len(logs), err)
+	}
+
+	userDir := filepath.Join(logsDir, "ari")
+	files, err := listUserParquetFiles(userDir, nil, nil)
+	if err != nil || len(files) != 0 {
+		t.Fatalf("expected 0 files before worker starts, got (%v, %v)", files, err)
+	}
+
+	// Starting the worker must consume the queued flushNotifyCh signal and persist the batch.
+	eng.Start(t.Context())
+	defer eng.Stop()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		files, err = listUserParquetFiles(userDir, nil, nil)
+		if err == nil && len(files) == 1 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("worker did not flush full buffer after snapshot drain, files=%v err=%v", files, err)
 }
