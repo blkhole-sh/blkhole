@@ -40,6 +40,33 @@ func samplePasskey(id, name string) config.PasskeyRecord {
 
 func TestPathsAndSessionKey(t *testing.T) {
 	dir := t.TempDir()
+
+	// Verify default layout paths and per-user helpers.
+	def, err := ResolvePaths(dir, "", "", func(string) (string, bool) { return "", false })
+	if err != nil {
+		t.Fatalf("ResolvePaths(default): %v", err)
+	}
+	if def.ConfigDir != filepath.Join(dir, "config") ||
+		def.ConfigPath != filepath.Join(dir, "config", "config.yml") ||
+		def.ListsDir != filepath.Join(dir, "config", "lists") ||
+		def.UsersDir != filepath.Join(dir, "config", "users") ||
+		def.LogsDir != filepath.Join(dir, "logs") ||
+		def.TLSACMEDir != filepath.Join(dir, "tls", "acme") ||
+		def.TLSCADir != filepath.Join(dir, "tls", "ca") ||
+		def.SocketPath != filepath.Join(dir, "admin.sock") ||
+		def.LockPath != filepath.Join(dir, "blkhole.lock") ||
+		def.SessionKeyPath != filepath.Join(dir, "session.key") {
+		t.Fatalf("unexpected default resolved paths: %+v", def)
+	}
+	if def.UserDir("ari") != filepath.Join(dir, "config", "users", "ari") ||
+		def.UserConfigPath("ari") != filepath.Join(dir, "config", "users", "ari", "config.yml") ||
+		def.UserAuthPath("ari") != filepath.Join(dir, "config", "users", "ari", "auth.yml") ||
+		def.UserListsDir("ari") != filepath.Join(dir, "config", "users", "ari", "lists") ||
+		def.UserLogsDir("ari") != filepath.Join(dir, "logs", "ari") {
+		t.Fatalf("unexpected user helper paths for ari: dir=%q cfg=%q auth=%q lists=%q logs=%q",
+			def.UserDir("ari"), def.UserConfigPath("ari"), def.UserAuthPath("ari"), def.UserListsDir("ari"), def.UserLogsDir("ari"))
+	}
+
 	env := map[string]string{
 		"BLKHOLE_DATA_DIR": dir,
 		"BLKHOLE_CONFIG":   filepath.Join(dir, "custom", "config.yml"),
@@ -146,16 +173,22 @@ func TestBootstrapAutoSeedAndRestart(t *testing.T) {
 		t.Fatalf("AddDevice: hash=%q err=%v", devHash, err)
 	}
 
-	// Verify auth.yml header and 0600 perms.
+	// Verify user directory, auth.yml header, and 0600 perms on auth.yml and config.yml.
+	if info, err := os.Stat(paths.UserDir("ari")); err != nil || !info.IsDir() {
+		t.Fatalf("config/users/ari dir missing: info=%v err=%v", info, err)
+	}
 	authBytes, err := os.ReadFile(paths.UserAuthPath("ari"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasPrefix(string(authBytes), config.AuthFileHeader) {
-		t.Fatalf("missing AuthFileHeader in ari.auth.yml")
+		t.Fatalf("missing AuthFileHeader in config/users/ari/auth.yml")
 	}
 	if info, err := os.Stat(paths.UserAuthPath("ari")); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("ari.auth.yml perms = %v, err = %v", info.Mode().Perm(), err)
+		t.Fatalf("config/users/ari/auth.yml perms = %v, err = %v", info.Mode().Perm(), err)
+	}
+	if info, err := os.Stat(paths.UserConfigPath("ari")); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("config/users/ari/config.yml perms = %v, err = %v", info.Mode().Perm(), err)
 	}
 
 	// Reopen a fresh Store against the same directory and confirm state persisted cleanly.
@@ -321,7 +354,13 @@ func TestResetAuthAndResetAll(t *testing.T) {
 		t.Fatal("new MCP token did not authenticate")
 	}
 
-	// Seed a dummy log file and verify ResetUserAll wipes config, auth, and logs.
+	// Seed a dummy log file and user lists dir and verify ResetUserAll wipes config/users/<name>/ and logs/<name>/.
+	if err := os.MkdirAll(paths.UserListsDir("ari"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(paths.UserListsDir("ari"), "custom.hosts"), []byte("0.0.0.0 a.test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(paths.UserLogsDir("ari"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -340,6 +379,9 @@ func TestResetAuthAndResetAll(t *testing.T) {
 	}
 	if deletedHookUser != "ari" || s.UserExists("ari") {
 		t.Fatalf("expected user ari deleted and hook called (hook=%q)", deletedHookUser)
+	}
+	if _, err := os.Stat(paths.UserDir("ari")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected config/users/ari dir removed, err=%v", err)
 	}
 	if _, err := os.Stat(paths.UserLogsDir("ari")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected user logs dir removed, err=%v", err)
@@ -517,8 +559,8 @@ func TestConcurrentReadsWritesAndDeletesRace(t *testing.T) {
 func TestWatcherAtomicRenameReloadAndSelfWriteDedup(t *testing.T) {
 	paths := testPaths(t)
 
-	// Prepare a local list directory referenced from config.yml.
-	listsDir := filepath.Join(paths.DataDir, "lists")
+	// Prepare a local list directory referenced from config/config.yml.
+	listsDir := paths.ListsDir
 	if err := os.MkdirAll(listsDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -591,7 +633,7 @@ func TestWatcherAtomicRenameReloadAndSelfWriteDedup(t *testing.T) {
 		return onChangeCount.Load() > beforeListChange
 	}, "local list file change did not trigger OnChange")
 
-	// 4. External edit to users/ari.yml reloads and generates a hash for a newly added device.
+	// 4. External edit to config/users/ari/config.yml reloads and generates a hash for a newly added device.
 	beforeExt := onChangeCount.Load()
 	extUserYAML := "settings:\n  timezone: America/New_York\n  logging: true\ndevices:\n  laptop: linux\n"
 	if err := WriteFileAtomic(paths.UserConfigPath("ari"), []byte(extUserYAML), 0o600); err != nil {
@@ -603,7 +645,7 @@ func TestWatcherAtomicRenameReloadAndSelfWriteDedup(t *testing.T) {
 			cfg.Settings.EffectiveTimezone() == "America/New_York" &&
 			auth.Devices["laptop"] != "" &&
 			onChangeCount.Load() > beforeExt
-	}, "external edit to users/ari.yml did not reload and notify")
+	}, "external edit to config/users/ari/config.yml did not reload and notify")
 
 	// 5. Server self-write via UpdateUserConfig triggers exactly 1 OnChange (no fsnotify loop!).
 	beforeSelf := onChangeCount.Load()
@@ -617,6 +659,39 @@ func TestWatcherAtomicRenameReloadAndSelfWriteDedup(t *testing.T) {
 	if got := onChangeCount.Load() - beforeSelf; got != 1 {
 		t.Fatalf("self-write triggered %d OnChange calls, want exactly 1 (no reload loop)", got)
 	}
+
+	// 6. Writing config/users/ari/auth.yml (via RegenerateMCPToken atomic rename) triggers 0 OnChange calls.
+	beforeAuth := onChangeCount.Load()
+	if _, err := s.RegenerateMCPToken("ari"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if got := onChangeCount.Load() - beforeAuth; got != 0 {
+		t.Fatalf("auth.yml update triggered %d OnChange calls, want 0", got)
+	}
+
+	// 7. Newly created user directory after Watcher.Start is watched and reloads external edits.
+	invBob, err := s.CreateInvite(InviteNew, "bob", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.CompleteInviteRegistration(invBob.Hash, "", "", samplePasskey("pk-bob", "Mac")); err != nil {
+		t.Fatal(err)
+	}
+	// Allow watcher resync debounce to add config/users/bob/.
+	time.Sleep(150 * time.Millisecond)
+
+	beforeBobExt := onChangeCount.Load()
+	bobExtYAML := "settings:\n  timezone: Asia/Tokyo\n  logging: true\n"
+	if err := WriteFileAtomic(paths.UserConfigPath("bob"), []byte(bobExtYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		cfg, _, err := s.GetUser("bob")
+		return err == nil &&
+			cfg.Settings.EffectiveTimezone() == "Asia/Tokyo" &&
+			onChangeCount.Load() > beforeBobExt
+	}, "external edit to newly created config/users/bob/config.yml did not reload and notify")
 }
 
 func waitUntil(t *testing.T, timeout time.Duration, cond func() bool, msg string) {
@@ -827,7 +902,7 @@ func TestWatcherDeferredLocalListDirAndRecreatedDir(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 
 	// 1. Creating ./lists and custom.hosts after startup must register the watch and notify.
-	listsDir := filepath.Join(paths.DataDir, "lists")
+	listsDir := paths.ListsDir
 	localListPath := filepath.Join(listsDir, "custom.hosts")
 	beforeCreate := onChangeCount.Load()
 	if err := os.MkdirAll(listsDir, 0o755); err != nil {
@@ -990,5 +1065,227 @@ func TestCompleteInviteRegistrationClearsOrphanedLogsDir(t *testing.T) {
 	}
 	if _, err := os.Stat(orphanFile); !os.IsNotExist(err) {
 		t.Fatalf("expected orphaned log file removed on fresh registration, err=%v", err)
+	}
+}
+
+func TestDetectLegacyLayoutAndGitOpsOverride(t *testing.T) {
+	// Each legacy top-level path causes Open (with AutoSeedConfig) to fail fast without seeding config/config.yml.
+	cases := []struct {
+		name     string
+		setup    func(t *testing.T, dataDir string)
+		wantHint string
+	}{
+		{
+			name: "top-level config.yml",
+			setup: func(t *testing.T, dir string) {
+				if err := os.WriteFile(filepath.Join(dir, "config.yml"), config.DefaultConfigYAML(), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantHint: "mv config.yml config/config.yml",
+		},
+		{
+			name: "top-level users dir",
+			setup: func(t *testing.T, dir string) {
+				if err := os.MkdirAll(filepath.Join(dir, "users"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantHint: "config/users/<name>/config.yml",
+		},
+		{
+			name: "top-level certs dir",
+			setup: func(t *testing.T, dir string) {
+				if err := os.MkdirAll(filepath.Join(dir, "certs"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantHint: "mv certs tls/acme",
+		},
+		{
+			name: "top-level ca dir",
+			setup: func(t *testing.T, dir string) {
+				if err := os.MkdirAll(filepath.Join(dir, "ca"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantHint: "mv ca tls/ca",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			tc.setup(t, dir)
+			paths, err := ResolvePaths(dir, "", "", func(string) (string, bool) { return "", false })
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = Open(paths, Options{AutoSeedConfig: true})
+			if !errors.Is(err, ErrLegacyLayout) {
+				t.Fatalf("Open() error = %v, want ErrLegacyLayout", err)
+			}
+			if !strings.Contains(err.Error(), tc.wantHint) {
+				t.Fatalf("error missing migration hint %q:\n%v", tc.wantHint, err)
+			}
+			// Must not silently seed config/config.yml on legacy layout failure.
+			if _, statErr := os.Stat(paths.ConfigPath); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("config/config.yml should not have been seeded on legacy layout error, statErr=%v", statErr)
+			}
+		})
+	}
+
+	// Explicit --config / BLKHOLE_CONFIG pointing to <data-dir>/config.yml must NOT trigger false positive.
+	t.Run("explicit config at data-dir root allowed", func(t *testing.T) {
+		dir := t.TempDir()
+		explicitCfg := filepath.Join(dir, "config.yml")
+		if err := os.WriteFile(explicitCfg, config.DefaultConfigYAML(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		paths, err := ResolvePaths(dir, explicitCfg, "", func(string) (string, bool) { return "", false })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(paths, Options{AutoSeedConfig: true}); err != nil {
+			t.Fatalf("Open with explicit --config at <data-dir>/config.yml failed: %v", err)
+		}
+	})
+
+	// Symlink override resolving to <data-dir>/config.yml must also be accepted via os.SameFile.
+	t.Run("symlink override to data-dir config.yml allowed", func(t *testing.T) {
+		dir := t.TempDir()
+		rootCfg := filepath.Join(dir, "config.yml")
+		if err := os.WriteFile(rootCfg, config.DefaultConfigYAML(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		linkCfg := filepath.Join(t.TempDir(), "linked-config.yml")
+		if err := os.Symlink(rootCfg, linkCfg); err != nil {
+			t.Fatal(err)
+		}
+		paths, err := ResolvePaths(dir, linkCfg, "", func(string) (string, bool) { return "", false })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(paths, Options{AutoSeedConfig: true}); err != nil {
+			t.Fatalf("Open with symlink --config resolving to <data-dir>/config.yml failed: %v", err)
+		}
+	})
+
+	// When config.yml stays at root via --config and another legacy dir (ca/) triggers the error,
+	// do not recommend moving lists/ away from the root config, and keep shell hints valid.
+	t.Run("migration hints omit lists move when config stays at root", func(t *testing.T) {
+		dir := t.TempDir()
+		rootCfg := filepath.Join(dir, "config.yml")
+		if err := os.WriteFile(rootCfg, config.DefaultConfigYAML(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, "ca"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, "users"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		paths, err := ResolvePaths(dir, rootCfg, "", func(string) (string, bool) { return "", false })
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = DetectLegacyLayout(paths)
+		if !errors.Is(err, ErrLegacyLayout) {
+			t.Fatalf("DetectLegacyLayout() = %v, want ErrLegacyLayout", err)
+		}
+		msg := err.Error()
+		if strings.Contains(msg, "mv lists config/lists") {
+			t.Fatalf("should not suggest moving lists/ when root config is retained:\n%s", msg)
+		}
+		if strings.Contains(msg, "(then rmdir users)") {
+			t.Fatalf("users migration hint must not contain invalid shell syntax:\n%s", msg)
+		}
+		if !strings.Contains(msg, "test ! -e tls/ca && mv ca tls/ca") {
+			t.Fatalf("ca migration hint should guard against existing tls/ca:\n%s", msg)
+		}
+	})
+
+	// Explicit read-only GitOps config directory continues to work cleanly.
+	t.Run("read-only external config mount", func(t *testing.T) {
+		roDir := t.TempDir()
+		roCfg := filepath.Join(roDir, "config.yml")
+		if err := os.WriteFile(roCfg, config.DefaultConfigYAML(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(roDir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(roDir, 0o755) })
+
+		dataDir := t.TempDir()
+		paths, err := ResolvePaths(dataDir, roCfg, "", func(string) (string, bool) { return "", false })
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, err := Open(paths, Options{AutoSeedConfig: true})
+		if err != nil {
+			t.Fatalf("Open with read-only external config failed: %v", err)
+		}
+		if len(st.GlobalConfig().Lists) != 5 {
+			t.Fatalf("expected 5 lists from external config, got %d", len(st.GlobalConfig().Lists))
+		}
+	})
+}
+
+func TestCompleteInviteRegistrationRollbackRemovesUserDir(t *testing.T) {
+	paths := testPaths(t)
+	s, err := Open(paths, Options{AutoSeedConfig: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	inv, err := s.CreateInvite(InviteNew, "ari", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Pre-create a non-empty directory at config/users/ari/ so atomic publish (os.Rename) fails.
+	if err := os.MkdirAll(paths.UserConfigPath("ari"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := s.CompleteInviteRegistration(inv.Hash, "", "", samplePasskey("pk1", "Mac")); err == nil {
+		t.Fatal("expected CompleteInviteRegistration to fail when target user dir is non-empty")
+	}
+	if s.UserExists("ari") {
+		t.Fatal("user ari must not exist in memory after rollback")
+	}
+	// Staging dotdir must be cleaned up on rollback.
+	entries, err := os.ReadDir(paths.UsersDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, de := range entries {
+		if strings.HasPrefix(de.Name(), ".ari.tmp-") {
+			t.Fatalf("expected staging directory cleaned up on rollback, found %q", de.Name())
+		}
+	}
+	if _, ok := s.PeekInvite(inv.Hash); !ok {
+		t.Fatal("invite should be restored after rollback")
+	}
+
+	// Simulate crash remnants (.tmp-* / .deleting-*) alongside a real user: Store.Open must still succeed.
+	if err := os.RemoveAll(paths.UserDir("ari")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.CompleteInviteRegistration(inv.Hash, "", "", samplePasskey("pk1", "Mac")); err != nil {
+		t.Fatalf("CompleteInviteRegistration after clearing blocker: %v", err)
+	}
+	for _, remnant := range []string{".bob.tmp-crash", ".carol.deleting-crash"} {
+		if err := os.MkdirAll(filepath.Join(paths.UsersDir, remnant), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reopened, err := Open(paths, Options{})
+	if err != nil {
+		t.Fatalf("Store.Open must ignore leftover staging/deleting dotdirs, got: %v", err)
+	}
+	if !reopened.UserExists("ari") {
+		t.Fatal("expected committed user ari to load cleanly alongside dotdir remnants")
 	}
 }

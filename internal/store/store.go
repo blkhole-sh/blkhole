@@ -94,7 +94,7 @@ type Store struct {
 	rebuildMu sync.Mutex
 }
 
-// Open initializes data directories and loads config.yml and all users.
+// Open initializes data directories and loads config/config.yml and all users.
 func Open(paths Paths, opts Options) (*Store, error) {
 	if opts.LookupEnv == nil {
 		opts.LookupEnv = os.LookupEnv
@@ -103,8 +103,13 @@ func Open(paths Paths, opts Options) (*Store, error) {
 		opts.Now = time.Now
 	}
 
+	// Fail fast on legacy top-level layout before creating directories or auto-seeding config/config.yml.
+	if err := DetectLegacyLayout(paths); err != nil {
+		return nil, err
+	}
+
 	// Ensure core runtime directories exist.
-	for _, dir := range []string{paths.DataDir, paths.UsersDir, paths.LogsDir} {
+	for _, dir := range []string{paths.DataDir, paths.ConfigDir, paths.UsersDir, paths.LogsDir} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return nil, fmt.Errorf("create directory %q: %w", dir, err)
 		}
@@ -129,7 +134,7 @@ func Open(paths Paths, opts Options) (*Store, error) {
 	s.global = global
 	s.lastReload = s.now()
 
-	// Load every existing users/<name>.yml + users/<name>.auth.yml pair.
+	// Load every existing config/users/<name>/{config.yml,auth.yml} pair.
 	if err := s.loadAllUsersFromDisk(global); err != nil {
 		return nil, err
 	}
@@ -192,7 +197,7 @@ func (s *Store) ReloadConfig() error {
 	return nil
 }
 
-// ReloadUserFromDisk reloads users/<name>.yml after external edits, skipping self-writes via hash.
+// ReloadUserFromDisk reloads config/users/<name>/config.yml after external edits, skipping self-writes via hash.
 func (s *Store) ReloadUserFromDisk(username string) (bool, error) {
 	entry, ok := s.lookupEntry(username)
 	if !ok {
@@ -221,12 +226,12 @@ func (s *Store) ReloadUserFromDisk(username string) (bool, error) {
 	parsed, err := config.ParseUserConfig(data)
 	if err != nil {
 		entry.mu.Unlock()
-		return false, fmt.Errorf("parse users/%s.yml: %w", username, err)
+		return false, fmt.Errorf("parse config/users/%s/config.yml: %w", username, err)
 	}
 	global := s.GlobalConfig()
 	if err := config.ValidateUserConfig(parsed, global); err != nil {
 		entry.mu.Unlock()
-		return false, fmt.Errorf("validate users/%s.yml: %w", username, err)
+		return false, fmt.Errorf("validate config/users/%s/config.yml: %w", username, err)
 	}
 
 	// Sync device hashes in auth.yml if the admin manually added or removed devices.
@@ -411,7 +416,7 @@ func (s *Store) AddDevice(username, deviceName string, osVal config.OS) (string,
 	if err != nil {
 		// Roll back auth.yml on partial failure so files stay consistent, surfacing any rollback error.
 		if rbErr := s.writeUserAuthLocked(username, entry.auth); rbErr != nil {
-			err = errors.Join(err, fmt.Errorf("rollback users/%s.auth.yml: %w", username, rbErr))
+			err = errors.Join(err, fmt.Errorf("rollback config/users/%s/auth.yml: %w", username, rbErr))
 		}
 		entry.mu.Unlock()
 		return "", err
@@ -477,7 +482,7 @@ func (s *Store) RemoveDevice(username, deviceName string) error {
 	}
 	if err := s.writeUserAuthLocked(username, nextAuth); err != nil {
 		if _, rbErr := s.writeUserConfigLocked(username, entry.cfg); rbErr != nil {
-			err = errors.Join(err, fmt.Errorf("rollback users/%s.yml: %w", username, rbErr))
+			err = errors.Join(err, fmt.Errorf("rollback config/users/%s/config.yml: %w", username, rbErr))
 		}
 		entry.mu.Unlock()
 		return err
@@ -829,25 +834,64 @@ func (s *Store) CompleteInviteRegistration(hash, chosenUsername, webauthnUserID 
 		return "", "", fmt.Errorf("clean orphaned logs for %q: %w", targetUser, err)
 	}
 
-	// Persist both files atomically; roll back on pre-rename errors, commit on ErrDirSync.
+	// Stage auth.yml (0600) + config.yml (0600) in a hidden sibling directory and rename atomically
+	// into config/users/<name>/ so an interrupted registration never leaves a visible partial account.
+	if err := os.MkdirAll(s.paths.UsersDir, 0o755); err != nil {
+		s.rollbackNewUser(targetUser, newEntry)
+		restoreInvite()
+		return "", "", fmt.Errorf("create users directory %q: %w", s.paths.UsersDir, err)
+	}
+	stagingDir, err := os.MkdirTemp(s.paths.UsersDir, "."+targetUser+".tmp-")
+	if err != nil {
+		s.rollbackNewUser(targetUser, newEntry)
+		restoreInvite()
+		return "", "", fmt.Errorf("create staging directory for %q: %w", targetUser, err)
+	}
+	rollbackStage := func() {
+		_ = os.RemoveAll(stagingDir)
+		s.rollbackNewUser(targetUser, newEntry)
+		restoreInvite()
+	}
+	if err := os.Chmod(stagingDir, 0o755); err != nil {
+		rollbackStage()
+		return "", "", fmt.Errorf("chmod staging directory %q: %w", stagingDir, err)
+	}
+
+	authData, err := config.MarshalUserAuth(newAuth)
+	if err != nil {
+		rollbackStage()
+		return "", "", fmt.Errorf("marshal config/users/%s/auth.yml: %w", targetUser, err)
+	}
+	cfgData, err := config.MarshalUserConfig(newCfg)
+	if err != nil {
+		rollbackStage()
+		return "", "", fmt.Errorf("marshal config/users/%s/config.yml: %w", targetUser, err)
+	}
+	cfgHash := sha256.Sum256(cfgData)
+
 	var dirSyncErr error
-	if err := s.writeUserAuthLocked(targetUser, newAuth); err != nil {
+	if err := WriteFileAtomic(filepath.Join(stagingDir, "auth.yml"), authData, 0o600); err != nil {
 		if !errors.Is(err, ErrDirSync) {
-			s.rollbackNewUser(targetUser, newEntry)
-			restoreInvite()
+			rollbackStage()
 			return "", "", err
 		}
 		dirSyncErr = err
 	}
-	cfgHash, err := s.writeUserConfigLocked(targetUser, newCfg)
-	if err != nil {
+	if err := WriteFileAtomic(filepath.Join(stagingDir, "config.yml"), cfgData, 0o600); err != nil {
 		if !errors.Is(err, ErrDirSync) {
-			_ = os.Remove(s.paths.UserAuthPath(targetUser))
-			s.rollbackNewUser(targetUser, newEntry)
-			restoreInvite()
+			rollbackStage()
 			return "", "", err
 		}
 		dirSyncErr = errors.Join(dirSyncErr, err)
+	}
+
+	userDir := s.paths.UserDir(targetUser)
+	if err := os.Rename(stagingDir, userDir); err != nil {
+		rollbackStage()
+		return "", "", fmt.Errorf("publish user directory %q: %w", userDir, err)
+	}
+	if err := syncDir(s.paths.UsersDir); err != nil {
+		dirSyncErr = errors.Join(dirSyncErr, fmt.Errorf("%w (%q): %w", ErrDirSync, s.paths.UsersDir, err))
 	}
 	newEntry.lastConfigHash = cfgHash
 	newEntry.mu.Unlock()
@@ -961,12 +1005,12 @@ func (s *Store) deleteUser(username, expectedUserID string) error {
 		delHook(username)
 	}
 
-	// Remove config, auth, and log directory while keeping the username reserved.
+	// Remove user directory (config, auth, lists) and log directory while keeping the username reserved.
+	// Rename config/users/<name>/ to a hidden sibling before recursive removal so a crash mid-delete
+	// never leaves a visible partial user directory that would block subsequent Store.Open calls.
 	var errs []error
-	for _, p := range []string{s.paths.UserConfigPath(username), s.paths.UserAuthPath(username)} {
-		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-			errs = append(errs, err)
-		}
+	if err := removeDirAtomic(s.paths.UserDir(username)); err != nil {
+		errs = append(errs, err)
 	}
 	if err := os.RemoveAll(s.paths.UserLogsDir(username)); err != nil {
 		errs = append(errs, err)
@@ -1147,7 +1191,7 @@ func (s *Store) pruneExpiredDownloadTokensLocked(now time.Time) {
 func (s *Store) writeUserConfigLocked(username string, cfg *config.UserConfig) ([sha256.Size]byte, error) {
 	data, err := config.MarshalUserConfig(cfg)
 	if err != nil {
-		return [sha256.Size]byte{}, fmt.Errorf("marshal users/%s.yml: %w", username, err)
+		return [sha256.Size]byte{}, fmt.Errorf("marshal config/users/%s/config.yml: %w", username, err)
 	}
 	sum := sha256.Sum256(data)
 	if err := WriteFileAtomic(s.paths.UserConfigPath(username), data, 0o600); err != nil {
@@ -1163,7 +1207,7 @@ func (s *Store) writeUserConfigLocked(username string, cfg *config.UserConfig) (
 func (s *Store) writeUserAuthLocked(username string, auth *config.UserAuth) error {
 	data, err := config.MarshalUserAuth(auth)
 	if err != nil {
-		return fmt.Errorf("marshal users/%s.auth.yml: %w", username, err)
+		return fmt.Errorf("marshal config/users/%s/auth.yml: %w", username, err)
 	}
 	return WriteFileAtomic(s.paths.UserAuthPath(username), data, 0o600)
 }
@@ -1215,44 +1259,44 @@ func (s *Store) loadAllUsersFromDisk(global *config.GlobalConfig) error {
 
 	for _, de := range entries {
 		name := de.Name()
-		// Skip subdirectories, temp files, and auth files (loaded alongside their <name>.yml).
-		if de.IsDir() || strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".auth.yml") || !strings.HasSuffix(name, ".yml") {
+		// Each user lives in its own config/users/<name>/ directory; skip dotfiles and stray files.
+		if !de.IsDir() || strings.HasPrefix(name, ".") {
 			continue
 		}
 
-		username := strings.TrimSuffix(name, ".yml")
+		username := name
 		if err := config.ValidateUsername(username); err != nil {
-			return fmt.Errorf("invalid user filename %q: %w", name, err)
+			return fmt.Errorf("invalid user directory %q: %w", name, err)
 		}
 
-		// Parse and validate users/<name>.yml.
-		cfgData, err := os.ReadFile(filepath.Join(s.paths.UsersDir, name))
+		// Parse and validate config/users/<name>/config.yml.
+		cfgData, err := os.ReadFile(s.paths.UserConfigPath(username))
 		if err != nil {
-			return fmt.Errorf("read users/%s: %w", name, err)
+			return fmt.Errorf("read config/users/%s/config.yml: %w", username, err)
 		}
 		userCfg, err := config.ParseUserConfig(cfgData)
 		if err != nil {
-			return fmt.Errorf("parse users/%s: %w", name, err)
+			return fmt.Errorf("parse config/users/%s/config.yml: %w", username, err)
 		}
 		if err := config.ValidateUserConfig(userCfg, global); err != nil {
-			return fmt.Errorf("validate users/%s: %w", name, err)
+			return fmt.Errorf("validate config/users/%s/config.yml: %w", username, err)
 		}
 
-		// Load companion users/<name>.auth.yml (or initialize empty if missing).
+		// Load companion config/users/<name>/auth.yml (or initialize empty if missing).
 		authPath := s.paths.UserAuthPath(username)
 		var userAuth *config.UserAuth
 		if authData, err := os.ReadFile(authPath); err == nil {
 			userAuth, err = config.ParseUserAuth(authData)
 			if err != nil {
-				return fmt.Errorf("parse users/%s.auth.yml: %w", username, err)
+				return fmt.Errorf("parse config/users/%s/auth.yml: %w", username, err)
 			}
 		} else if errors.Is(err, os.ErrNotExist) {
 			userAuth = &config.UserAuth{}
 		} else {
-			return fmt.Errorf("read users/%s.auth.yml: %w", username, err)
+			return fmt.Errorf("read config/users/%s/auth.yml: %w", username, err)
 		}
 
-		// Ensure every device declared in users/<name>.yml has a hash in auth.yml.
+		// Ensure every device declared in config/users/<name>/config.yml has a hash in auth.yml.
 		changed, err := syncAuthDevices(userAuth, userCfg.Devices)
 		if err != nil {
 			return err
@@ -1275,14 +1319,14 @@ func (s *Store) loadAllUsersFromDisk(global *config.GlobalConfig) error {
 	return nil
 }
 
-// syncAuthDevices reconciles auth.Devices hashes with users/<name>.yml devices.
+// syncAuthDevices reconciles auth.Devices hashes with config/users/<name>/config.yml devices.
 func syncAuthDevices(auth *config.UserAuth, devices map[string]config.OS) (bool, error) {
 	changed := false
 	if len(devices) > 0 && auth.Devices == nil {
 		auth.Devices = make(map[string]string, len(devices))
 	}
 
-	// Remove hashes for devices no longer present in users/<name>.yml.
+	// Remove hashes for devices no longer present in config/users/<name>/config.yml.
 	for name := range auth.Devices {
 		if _, exists := devices[name]; !exists {
 			delete(auth.Devices, name)
@@ -1290,7 +1334,7 @@ func syncAuthDevices(auth *config.UserAuth, devices map[string]config.OS) (bool,
 		}
 	}
 
-	// Generate fresh hashes for devices added externally to users/<name>.yml.
+	// Generate fresh hashes for devices added externally to config/users/<name>/config.yml.
 	for name := range devices {
 		if auth.Devices[name] == "" {
 			h, err := generateDeviceHash()

@@ -122,11 +122,14 @@ func TestSnapshotPrecedenceSchedulesAndDiagnostics(t *testing.T) {
 
 func TestContentBlockerStoreIntegrationAndRemoteFallback(t *testing.T) {
 	dir := t.TempDir()
-	listsDir := filepath.Join(dir, "lists")
-	if err := os.MkdirAll(listsDir, 0o755); err != nil {
+	paths, err := store.ResolvePaths(dir, "", "", func(string) (string, bool) { return "", false })
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(listsDir, "local.yml"), []byte("block:\n  - local-blocked.example.com\n"), 0o644); err != nil {
+	if err := os.MkdirAll(paths.ListsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(paths.ListsDir, "local.yml"), []byte("block:\n  - local-blocked.example.com\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -138,10 +141,6 @@ lists:
   local-extra: ./lists/local.yml
 baseline: [remote-ads, local-extra]
 `
-	paths, err := store.ResolvePaths(dir, "", "", func(string) (string, bool) { return "", false })
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := store.WriteFileAtomic(paths.ConfigPath, []byte(globalYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}

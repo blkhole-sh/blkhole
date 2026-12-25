@@ -52,10 +52,10 @@ func newMCPTestEnv(t *testing.T) *mcpTestEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(dataDir, "lists"), 0o755); err != nil {
+	if err := os.MkdirAll(paths.ListsDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	localListPath := filepath.Join(dataDir, "lists", "local-secret.hosts")
+	localListPath := filepath.Join(paths.ListsDir, "local-secret.hosts")
 	if err := os.WriteFile(localListPath, []byte("0.0.0.0 local-blocked.example\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

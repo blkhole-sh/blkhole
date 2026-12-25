@@ -11,15 +11,21 @@ import (
 	"strings"
 )
 
+// ErrLegacyLayout indicates legacy top-level paths were found in <data-dir>.
+var ErrLegacyLayout = errors.New("legacy data directory layout detected")
+
 // Paths holds the resolved filesystem locations used by a blkhole instance.
 type Paths struct {
 	DataDir        string
+	ConfigDir      string
 	ConfigPath     string
-	SocketPath     string
-	LockPath       string
+	ListsDir       string
 	UsersDir       string
 	LogsDir        string
-	CertsDir       string
+	TLSACMEDir     string
+	TLSCADir       string
+	SocketPath     string
+	LockPath       string
 	SessionKeyPath string
 }
 
@@ -48,7 +54,9 @@ func ResolvePaths(dataDir, configPath, socketPath string, lookupEnv func(string)
 		return Paths{}, fmt.Errorf("resolve data dir %q: %w", dir, err)
 	}
 
-	// Resolve ConfigPath: flag -> BLKHOLE_CONFIG -> <data-dir>/config.yml.
+	configDir := filepath.Join(absDir, "config")
+
+	// Resolve ConfigPath: flag -> BLKHOLE_CONFIG -> <data-dir>/config/config.yml.
 	cfgPath := strings.TrimSpace(configPath)
 	if cfgPath == "" {
 		if v, ok := lookupEnv("BLKHOLE_CONFIG"); ok && strings.TrimSpace(v) != "" {
@@ -56,7 +64,7 @@ func ResolvePaths(dataDir, configPath, socketPath string, lookupEnv func(string)
 		}
 	}
 	if cfgPath == "" {
-		cfgPath = filepath.Join(absDir, "config.yml")
+		cfgPath = filepath.Join(configDir, "config.yml")
 	}
 	absCfg, err := filepath.Abs(cfgPath)
 	if err != nil {
@@ -80,29 +88,138 @@ func ResolvePaths(dataDir, configPath, socketPath string, lookupEnv func(string)
 
 	return Paths{
 		DataDir:        absDir,
+		ConfigDir:      configDir,
 		ConfigPath:     absCfg,
+		ListsDir:       filepath.Join(configDir, "lists"),
+		UsersDir:       filepath.Join(configDir, "users"),
+		LogsDir:        filepath.Join(absDir, "logs"),
+		TLSACMEDir:     filepath.Join(absDir, "tls", "acme"),
+		TLSCADir:       filepath.Join(absDir, "tls", "ca"),
 		SocketPath:     absSock,
 		LockPath:       filepath.Join(absDir, "blkhole.lock"),
-		UsersDir:       filepath.Join(absDir, "users"),
-		LogsDir:        filepath.Join(absDir, "logs"),
-		CertsDir:       filepath.Join(absDir, "certs"),
 		SessionKeyPath: filepath.Join(absDir, "session.key"),
 	}, nil
 }
 
-// UserConfigPath returns the path to users/<username>.yml.
-func (p Paths) UserConfigPath(username string) string {
-	return filepath.Join(p.UsersDir, username+".yml")
+// UserDir returns the path to config/users/<username>.
+func (p Paths) UserDir(username string) string {
+	return filepath.Join(p.UsersDir, username)
 }
 
-// UserAuthPath returns the path to users/<username>.auth.yml.
+// UserConfigPath returns the path to config/users/<username>/config.yml.
+func (p Paths) UserConfigPath(username string) string {
+	return filepath.Join(p.UserDir(username), "config.yml")
+}
+
+// UserAuthPath returns the path to config/users/<username>/auth.yml.
 func (p Paths) UserAuthPath(username string) string {
-	return filepath.Join(p.UsersDir, username+".auth.yml")
+	return filepath.Join(p.UserDir(username), "auth.yml")
+}
+
+// UserListsDir returns the path to config/users/<username>/lists.
+func (p Paths) UserListsDir(username string) string {
+	return filepath.Join(p.UserDir(username), "lists")
 }
 
 // UserLogsDir returns the path to logs/<username>.
 func (p Paths) UserLogsDir(username string) string {
 	return filepath.Join(p.LogsDir, username)
+}
+
+// DetectLegacyLayout fails fast if legacy top-level paths exist in paths.DataDir,
+// printing actionable manual migration steps instead of silently seeding a fresh config.
+func DetectLegacyLayout(paths Paths) error {
+	if strings.TrimSpace(paths.DataDir) == "" {
+		return nil
+	}
+
+	dataDir := filepath.Clean(paths.DataDir)
+	cfgPath := filepath.Clean(paths.ConfigPath)
+
+	type legacyCheck struct {
+		rel     string
+		wantDir bool
+		target  string
+		hint    string
+	}
+	checks := []legacyCheck{
+		{
+			rel:     "config.yml",
+			wantDir: false,
+			target:  "config/config.yml",
+			hint:    "mkdir -p config && mv config.yml config/config.yml",
+		},
+		{
+			rel:     "users",
+			wantDir: true,
+			target:  "config/users/<name>/{config.yml,auth.yml}",
+			hint:    "mkdir -p config/users/<name> && mv users/<name>.yml config/users/<name>/config.yml && mv users/<name>.auth.yml config/users/<name>/auth.yml\n  # After migrating all users: rmdir users",
+		},
+		{
+			rel:     "certs",
+			wantDir: true,
+			target:  "tls/acme/",
+			hint:    "mkdir -p tls && test ! -e tls/acme && mv certs tls/acme",
+		},
+		{
+			rel:     "ca",
+			wantDir: true,
+			target:  "tls/ca/",
+			hint:    "mkdir -p tls && test ! -e tls/ca && mv ca tls/ca",
+		},
+	}
+
+	var found, steps []string
+	movingConfig := false
+	for _, c := range checks {
+		full := filepath.Join(dataDir, c.rel)
+		// Do not falsely trigger on <data-dir>/config.yml when --config/BLKHOLE_CONFIG explicitly targets it.
+		if c.rel == "config.yml" && cfgPath == full {
+			continue
+		}
+		info, err := os.Stat(full)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return fmt.Errorf("check legacy path %q: %w", full, err)
+		}
+		if info.IsDir() != c.wantDir {
+			continue
+		}
+		// Also treat symlink/path-alias overrides resolving to <data-dir>/config.yml as explicit targets.
+		if c.rel == "config.yml" {
+			if cfgInfo, err := os.Stat(cfgPath); err == nil && os.SameFile(cfgInfo, info) {
+				continue
+			}
+			movingConfig = true
+		}
+		label := c.rel
+		if c.wantDir {
+			label += "/"
+		}
+		found = append(found, fmt.Sprintf("%s -> %s", label, c.target))
+		steps = append(steps, "  "+c.hint)
+	}
+
+	if len(found) == 0 {
+		return nil
+	}
+
+	listsNote := ""
+	if movingConfig {
+		listsNote = " (if you also have lists/, run: mv lists config/lists)"
+	}
+
+	return fmt.Errorf(
+		"%w in %q (%s)\nMove legacy files manually inside %s%s:\n%s",
+		ErrLegacyLayout,
+		dataDir,
+		strings.Join(found, ", "),
+		dataDir,
+		listsNote,
+		strings.Join(steps, "\n"),
+	)
 }
 
 // LoadOrCreateSessionKey loads the HMAC session key from BLKHOLE_SECRET or session.key, creating one on first run.

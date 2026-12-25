@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 	"time"
 
@@ -206,8 +205,8 @@ func RunServe(flags ServeFlags) error {
 
 	// Resolve block-page IPs, Root CA, and TLS configs before serving.
 	cfg.BlockIPs = initBlockIPs(cfg)
-	cfg.RootCA = servers.InitRootCA(cfg.Domain, filepath.Join(cfg.Paths.DataDir, "ca"))
-	cfg.HTTPTLSConfig, cfg.DNSTLSConfig = servers.InitTLS(cfg.Domain, cfg.Paths.CertsDir, cfg.RootCA)
+	cfg.RootCA = servers.InitRootCA(cfg.Domain, cfg.Paths.TLSCADir)
+	cfg.HTTPTLSConfig, cfg.DNSTLSConfig = servers.InitTLS(cfg.Domain, cfg.Paths.TLSACMEDir, cfg.RootCA)
 
 	a, err := newApp(cfg, st)
 	if err != nil {

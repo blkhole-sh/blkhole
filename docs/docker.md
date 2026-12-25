@@ -26,7 +26,7 @@ Every target sets `BLKHOLE_DATA_DIR=/data`, puts the admin socket at `BLKHOLE_SO
 
 ### Single Bind-Mount
 
-Mount one host directory to `/data`. On first start blkhole creates `./blkhole/config.yml`; edits on the host reload automatically.
+Mount one host directory to `/data`. On first start blkhole creates `./blkhole/config/config.yml`; edits on the host reload automatically.
 
 ```yaml
 services:
@@ -49,7 +49,7 @@ services:
 
 ### Read-Only GitOps Config Split
 
-Keep `config.yml` and local lists read-only in a mounted directory while runtime state (`users/`, `logs/`, `certs/`, `ca/`, `session.key`) lives in a named volume:
+Keep `config.yml` and local lists read-only in a mounted directory while runtime state (`config/users/`, `logs/`, `tls/acme/`, `tls/ca/`, `session.key`) lives in a named volume:
 
 ```yaml
 services:
