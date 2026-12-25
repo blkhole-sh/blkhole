@@ -319,3 +319,92 @@ func TestWebAuthenticatedHomeAndHTMXPartials(t *testing.T) {
 		t.Fatalf("POST /setup/logout = %d HX-Redirect=%q", w.Code, w.Header().Get("HX-Redirect"))
 	}
 }
+
+func TestWebLoginSessionRedirect(t *testing.T) {
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	paths, err := store.ResolvePaths(t.TempDir(), "", "", func(string) (string, bool) { return "", false })
+	if err != nil {
+		t.Fatalf("ResolvePaths: %v", err)
+	}
+	st, err := store.Open(paths, store.Options{})
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	authSvc, err := services.NewAuthService(st, services.AuthConfig{
+		Domain:     "blkhole.example",
+		SessionKey: bytes.Repeat([]byte{0x42}, 32),
+		SessionTTL: time.Hour,
+		Now:        func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewAuthService: %v", err)
+	}
+	wc := NewWebController(st, authSvc, NewQuoteController(), WebControllerConfig{
+		BaseURL:  "https://blkhole.example",
+		Domain:   "blkhole.example",
+		Revision: "abc1234",
+	})
+	r := chi.NewRouter()
+	r.Get("/{username}", wc.Login)
+
+	ariCookie := seedAuthenticatedUser(t, st, authSvc, "ari")
+	_ = seedAuthenticatedUser(t, st, authSvc, "maya")
+
+	// Signed-in user visiting own /{username} redirects to / with 303 and no-store.
+	req := httptest.NewRequest(http.MethodGet, "/ari", nil)
+	req.AddCookie(ariCookie)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("GET /ari (own session) = %d location=%q cache-control=%q, want 303 / no-store",
+			w.Code, w.Header().Get("Location"), w.Header().Get("Cache-Control"))
+	}
+
+	// Signed-in user visiting another existing user's /{username} still renders 200 login page.
+	req = httptest.NewRequest(http.MethodGet, "/maya", nil)
+	req.AddCookie(ariCookie)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Body.String(), "<h1>Hi, maya. Please ") || !strings.Contains(w.Body.String(), `data-wa="assertion"`) {
+		t.Fatalf("GET /maya (ari session) = %d cache-control=%q body=%s",
+			w.Code, w.Header().Get("Cache-Control"), w.Body.String())
+	}
+
+	// Unknown username returns 404 even when signed in.
+	req = httptest.NewRequest(http.MethodGet, "/ghost", nil)
+	req.AddCookie(ariCookie)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusNotFound || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Body.String(), "Sorry. I don&rsquo;t know you.") {
+		t.Fatalf("GET /ghost (ari session) = %d cache-control=%q body=%s",
+			w.Code, w.Header().Get("Cache-Control"), w.Body.String())
+	}
+
+	// Unauthenticated request renders 200 login page.
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ari", nil))
+	if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Body.String(), "<h1>Hi, ari. Please ") {
+		t.Fatalf("GET /ari (unauth) = %d cache-control=%q", w.Code, w.Header().Get("Cache-Control"))
+	}
+
+	// Tampered session cookie renders 200 login page.
+	tampered := *ariCookie
+	tampered.Value += "tampered"
+	req = httptest.NewRequest(http.MethodGet, "/ari", nil)
+	req.AddCookie(&tampered)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Body.String(), "<h1>Hi, ari. Please ") {
+		t.Fatalf("GET /ari (tampered) = %d cache-control=%q", w.Code, w.Header().Get("Cache-Control"))
+	}
+
+	// Expired session cookie renders 200 login page.
+	now = now.Add(2 * time.Hour)
+	req = httptest.NewRequest(http.MethodGet, "/ari", nil)
+	req.AddCookie(ariCookie)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Body.String(), "<h1>Hi, ari. Please ") {
+		t.Fatalf("GET /ari (expired) = %d cache-control=%q", w.Code, w.Header().Get("Cache-Control"))
+	}
+}
