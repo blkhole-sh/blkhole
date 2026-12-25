@@ -128,6 +128,53 @@ func WriteFileAtomicInRoot(dir, name string, data []byte, perm os.FileMode) erro
 	return nil
 }
 
+// backupFileInRoot creates a hidden hardlink backup of name inside dir using os.OpenRoot
+// so rollback can restore the original inode by atomic rename without allocating new blocks.
+func backupFileInRoot(dir, name string) (backupName string, hadFile bool, err error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("open root %q: %w", dir, err)
+	}
+	defer root.Close()
+
+	if _, err := root.Stat(name); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("stat %q in %q: %w", name, dir, err)
+	}
+
+	suffix := make([]byte, 6)
+	if _, err := rand.Read(suffix); err != nil {
+		return "", false, fmt.Errorf("generate backup suffix: %w", err)
+	}
+	backupName = "." + name + ".bak." + hex.EncodeToString(suffix)
+	if err := root.Link(name, backupName); err != nil {
+		return "", false, fmt.Errorf("link backup %q -> %q in %q: %w", name, backupName, dir, err)
+	}
+	return backupName, true, nil
+}
+
+// restoreBackupInRoot atomically renames backupName back over name inside dir.
+func restoreBackupInRoot(dir, backupName, name string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return fmt.Errorf("open root %q: %w", dir, err)
+	}
+	defer root.Close()
+
+	if err := root.Rename(backupName, name); err != nil {
+		return fmt.Errorf("restore backup %q -> %q in %q: %w", backupName, name, dir, err)
+	}
+	if err := syncDir(dir); err != nil {
+		return fmt.Errorf("%w (%q): %w", ErrDirSync, dir, err)
+	}
+	return nil
+}
+
 // removeFileInRoot removes name inside dir using os.OpenRoot, ignoring missing dir/file.
 func removeFileInRoot(dir, name string) error {
 	root, err := os.OpenRoot(dir)

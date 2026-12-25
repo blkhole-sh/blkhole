@@ -407,7 +407,21 @@ func (s *Store) SetUserList(username, name string, def config.ListDef, fileRules
 			entry.mu.Unlock()
 			return fmt.Errorf("marshal config/users/%s/lists/%s.yml: %w", username, name, err)
 		}
+		if int64(len(fileData)) > maxUserListFileBytes {
+			entry.mu.Unlock()
+			return fmt.Errorf("list file %q exceeds maximum size of %d bytes", name+".yml", maxUserListFileBytes)
+		}
 		filename = name + ".yml"
+		// Refuse overwriting a file referenced by another list in the same account.
+		for otherName, otherDef := range entry.cfg.Lists {
+			if otherName == name {
+				continue
+			}
+			if otherFile, ok := config.ParseUserListSource(otherDef.Source); ok && otherFile == filename {
+				entry.mu.Unlock()
+				return fmt.Errorf("list file %q is already referenced by list %q", config.UserListSource(name), otherName)
+			}
+		}
 		candidate.Lists[name] = config.ListDef{
 			Source: config.UserListSource(name),
 			Block:  slices.Clone(def.Block),
@@ -428,18 +442,22 @@ func (s *Store) SetUserList(username, name string, def config.ListDef, fileRules
 	}
 
 	listsDir := s.paths.UserListsDir(username)
-	var dirSyncErr error
+	var dirSyncErr, cleanupErr error
 
 	if fileRules != nil {
-		// Snapshot existing file bytes for rollback if config.yml write fails.
-		prevBytes, hadPrevFile, readErr := readFileInRoot(listsDir, filename, maxUserListFileBytes)
-		if readErr != nil {
+		// Retain a confined hardlink backup of the original inode until config.yml commits so
+		// rollback restores by rename without needing new disk blocks.
+		backupName, hadPrevFile, backupErr := backupFileInRoot(listsDir, filename)
+		if backupErr != nil {
 			entry.mu.Unlock()
-			return fmt.Errorf("read existing list file %q: %w", filename, readErr)
+			return fmt.Errorf("backup existing list file %q: %w", filename, backupErr)
 		}
 
 		if err := WriteFileAtomicInRoot(listsDir, filename, fileData, 0o600); err != nil {
 			if !errors.Is(err, ErrDirSync) {
+				if hadPrevFile {
+					_ = removeFileInRoot(listsDir, backupName)
+				}
 				entry.mu.Unlock()
 				return err
 			}
@@ -448,16 +466,20 @@ func (s *Store) SetUserList(username, name string, def config.ListDef, fileRules
 
 		cfgHash, cfgErr := s.writeUserConfigLocked(username, candidate)
 		if cfgErr != nil && !errors.Is(cfgErr, ErrDirSync) {
+			var rollbackErr error
 			if hadPrevFile {
-				_ = WriteFileAtomicInRoot(listsDir, filename, prevBytes, 0o600)
+				rollbackErr = restoreBackupInRoot(listsDir, backupName, filename)
 			} else {
-				_ = removeFileInRoot(listsDir, filename)
+				rollbackErr = removeFileInRoot(listsDir, filename)
 			}
 			entry.mu.Unlock()
-			return cfgErr
+			return errors.Join(cfgErr, rollbackErr)
 		}
 		if cfgErr != nil {
 			dirSyncErr = errors.Join(dirSyncErr, cfgErr)
+		}
+		if hadPrevFile {
+			cleanupErr = errors.Join(cleanupErr, removeFileInRoot(listsDir, backupName))
 		}
 
 		entry.cfg = candidate
@@ -470,7 +492,9 @@ func (s *Store) SetUserList(username, name string, def config.ListDef, fileRules
 		// Clean up a differently named previous list file if no longer referenced.
 		if hadPrev {
 			if prevFile, ok := config.ParseUserListSource(prevDef.Source); ok && prevFile != filename && !isUserListFileReferenced(candidate, prevFile) {
-				_ = removeFileInRoot(listsDir, prevFile)
+				if rmErr := removeFileInRoot(listsDir, prevFile); rmErr != nil {
+					cleanupErr = errors.Join(cleanupErr, rmErr)
+				}
 				delete(entry.lastListHashes, prevFile)
 			}
 		}
@@ -488,7 +512,9 @@ func (s *Store) SetUserList(username, name string, def config.ListDef, fileRules
 		// Clean up previously managed YAML file if no longer referenced by any list.
 		if hadPrev {
 			if prevFile, ok := config.ParseUserListSource(prevDef.Source); ok && !isUserListFileReferenced(candidate, prevFile) {
-				_ = removeFileInRoot(listsDir, prevFile)
+				if rmErr := removeFileInRoot(listsDir, prevFile); rmErr != nil {
+					cleanupErr = errors.Join(cleanupErr, rmErr)
+				}
 				delete(entry.lastListHashes, prevFile)
 			}
 		}
@@ -496,7 +522,7 @@ func (s *Store) SetUserList(username, name string, def config.ListDef, fileRules
 
 	entry.mu.Unlock()
 	s.notifyChange()
-	return dirSyncErr
+	return errors.Join(dirSyncErr, cleanupErr)
 }
 
 // DeleteUserList removes a user list from config.yml and cleans up its managed
@@ -560,6 +586,42 @@ func (s *Store) DeleteUserList(username, name string) error {
 	entry.mu.Unlock()
 	s.notifyChange()
 	return errors.Join(cfgErr, rmErr)
+}
+
+// GetUserWithListFiles returns a cloned UserConfig and parsed YAML files for all
+// user-local list sources read atomically under the same entry lock.
+func (s *Store) GetUserWithListFiles(username string) (*config.UserConfig, map[string]*config.ListFile, error) {
+	entry, exists := s.lookupEntry(username)
+	if !exists {
+		return nil, nil, ErrUserNotFound
+	}
+
+	entry.mu.Lock()
+	if entry.deleted {
+		entry.mu.Unlock()
+		return nil, nil, ErrUserNotFound
+	}
+	cfg := cloneUserConfig(entry.cfg)
+	listsDir := s.paths.UserListsDir(username)
+	rawFiles := make(map[string][]byte)
+	for name, def := range cfg.Lists {
+		filename, ok := config.ParseUserListSource(strings.TrimSpace(def.Source))
+		if !ok {
+			continue
+		}
+		if data, found, err := readFileInRoot(listsDir, filename, maxUserListFileBytes); err == nil && found {
+			rawFiles[name] = data
+		}
+	}
+	entry.mu.Unlock()
+
+	parsed := make(map[string]*config.ListFile, len(rawFiles))
+	for name, data := range rawFiles {
+		if lf, err := config.ParseListFile(data); err == nil && lf != nil {
+			parsed[name] = lf
+		}
+	}
+	return cfg, parsed, nil
 }
 
 // ReadUserListFile reads and parses a user-scoped YAML list file confined to

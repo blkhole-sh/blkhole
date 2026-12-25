@@ -17,7 +17,7 @@ import (
 )
 
 // MaxListEntries caps the number of parsed rules accepted from a single blocklist source.
-const MaxListEntries = 500_000
+const MaxListEntries = config.MaxListEntries
 
 // ListRule is a repository-independent parsed domain rule.
 type ListRule struct {

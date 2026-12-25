@@ -608,3 +608,17 @@ func TestApplyEnvOverrides(t *testing.T) {
 		t.Fatal("expected mutual-exclusion error when both BLKHOLE_DOMAIN and BLKHOLE_PORT are set")
 	}
 }
+
+func TestValidateListFileMaxEntries(t *testing.T) {
+	over := make([]string, MaxListEntries+1)
+	for i := range over {
+		over[i] = "a.co"
+	}
+	if err := ValidateListFile(&ListFile{Block: over}); err == nil {
+		t.Fatalf("expected ValidateListFile to reject %d entries", len(over))
+	}
+	exact := over[:MaxListEntries]
+	if err := ValidateListFile(&ListFile{Block: exact[:MaxListEntries-1], Allow: exact[MaxListEntries-1:]}); err != nil {
+		t.Fatalf("expected ValidateListFile to accept %d combined entries, got: %v", MaxListEntries, err)
+	}
+}

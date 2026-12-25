@@ -147,7 +147,7 @@ func (rt *runtime) handleGetConfig(ctx context.Context, _ *sdkmcp.CallToolReques
 		return nil, getConfigOutput{}, err
 	}
 
-	userCfg, _, err := rt.store.GetUser(username)
+	userCfg, listFiles, err := rt.store.GetUserWithListFiles(username)
 	if err != nil {
 		return nil, getConfigOutput{}, err
 	}
@@ -191,7 +191,7 @@ func (rt *runtime) handleGetConfig(ctx context.Context, _ *sdkmcp.CallToolReques
 	// Render user lists with explicit storage type and file-backed rules without leaking host paths.
 	lists := make(map[string]userListView, len(userCfg.Lists))
 	for name, def := range userCfg.Lists {
-		lists[name] = rt.buildUserListView(username, def)
+		lists[name] = buildUserListView(def, listFiles[name])
 	}
 
 	inherited := userCfg.Baseline == nil
@@ -234,7 +234,7 @@ func (rt *runtime) handleGetConfig(ctx context.Context, _ *sdkmcp.CallToolReques
 	return nil, out, nil
 }
 
-func (rt *runtime) buildUserListView(username string, def config.ListDef) userListView {
+func buildUserListView(def config.ListDef, lf *config.ListFile) userListView {
 	if config.IsRemoteSource(def.Source) {
 		return userListView{
 			Storage: "remote",
@@ -245,7 +245,7 @@ func (rt *runtime) buildUserListView(username string, def config.ListDef) userLi
 	}
 	if _, ok := config.ParseUserListSource(def.Source); ok {
 		var block, allow []string
-		if lf, err := rt.store.ReadUserListFile(username, def.Source); err == nil && lf != nil {
+		if lf != nil {
 			block = slices.Clone(lf.Block)
 			allow = slices.Clone(lf.Allow)
 		}

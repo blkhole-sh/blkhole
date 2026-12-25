@@ -1350,7 +1350,25 @@ func TestUserYAMLListsCRUDRollbackAndWatcher(t *testing.T) {
 		t.Fatalf("expected guarded.yml removed after switching to inline, err=%v", err)
 	}
 
-	// 7. Rollback: if config.yml write fails, newly written list file is rolled back cleanly.
+	// 7. Refuse overwriting a file referenced by another list in the same account.
+	if err := s.SetUserList("ari", "shared-base", config.ListDef{}, &config.ListFile{Block: []string{"keep.example"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateUserConfig("ari", func(c *config.UserConfig) error {
+		c.Lists["alias"] = config.ListDef{Source: "./lists/shared-base.yml"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetUserList("ari", "shared-base", config.ListDef{}, &config.ListFile{Block: []string{"overwrite.example"}}); err == nil {
+		t.Fatal("expected SetUserList to refuse overwriting file referenced by another list")
+	}
+	// Clean up alias so shared-base is single-owner again.
+	if err := s.DeleteUserList("ari", "alias"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 8. Rollback: if config.yml write fails, both new files and overwritten files restore cleanly via backup rename.
 	if err := os.Remove(paths.UserConfigPath("ari")); err != nil {
 		t.Fatal(err)
 	}
@@ -1362,5 +1380,59 @@ func TestUserYAMLListsCRUDRollbackAndWatcher(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(paths.UserListsDir("ari"), "rollback-me.yml")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected rollback-me.yml removed on config.yml write failure, err=%v", err)
+	}
+	if err := s.SetUserList("ari", "shared-base", config.ListDef{}, &config.ListFile{Block: []string{"replaced.example"}}); err == nil {
+		t.Fatal("expected SetUserList overwrite to fail when config.yml target is a directory")
+	}
+	restored, err := os.ReadFile(filepath.Join(paths.UserListsDir("ari"), "shared-base.yml"))
+	if err != nil || !strings.Contains(string(restored), "keep.example") || strings.Contains(string(restored), "replaced.example") {
+		t.Fatalf("expected original shared-base.yml restored on rollback, got (%q, %v)", string(restored), err)
+	}
+	// Confirm no leftover hidden backup files remain.
+	listEntries, err := os.ReadDir(paths.UserListsDir("ari"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, de := range listEntries {
+		if strings.Contains(de.Name(), ".bak.") {
+			t.Fatalf("unexpected leftover backup file %q", de.Name())
+		}
+	}
+}
+
+func TestNewWatcherReconcilesUserListChangesBeforeStart(t *testing.T) {
+	paths := testPaths(t)
+	s, err := Open(paths, Options{AutoSeedConfig: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, err := s.CreateInvite(InviteNew, "ari", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.CompleteInviteRegistration(inv.Hash, "", "", samplePasskey("pk1", "Mac")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetUserList("ari", "custom", config.ListDef{}, &config.ListFile{Block: []string{"before.example"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	var notifications atomic.Int32
+	s.SetOnChange(func() { notifications.Add(1) })
+
+	// Modify lists/custom.yml externally BEFORE NewWatcher installs watches.
+	listPath := filepath.Join(paths.UserListsDir("ari"), "custom.yml")
+	if err := os.WriteFile(listPath, []byte("block:\n  - edited-before-watch.example\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	w, err := NewWatcher(s, 20*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = w.Close() }()
+
+	if notifications.Load() != 1 {
+		t.Fatalf("expected NewWatcher to notify on pre-watch user list edit, notifications=%d", notifications.Load())
 	}
 }

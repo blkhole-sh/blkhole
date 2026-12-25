@@ -68,6 +68,17 @@ func NewWatcher(store *Store, debounce time.Duration) (*Watcher, error) {
 		_ = fsw.Close()
 		return nil, err
 	}
+
+	// Reconcile user list files edited between initial snapshot build and watch registration.
+	userListsChanged := false
+	for _, u := range store.ListUsers() {
+		if store.SyncUserListHashes(u.Username) {
+			userListsChanged = true
+		}
+	}
+	if userListsChanged {
+		store.notifyChange()
+	}
 	return w, nil
 }
 
@@ -300,7 +311,7 @@ func (w *Watcher) loop(ctx context.Context) {
 				}
 			}
 
-			if (localChanged || userListsChanged) && !globalReloaded && !userReloaded {
+			if userListsChanged || (localChanged && !globalReloaded && !userReloaded) {
 				w.store.notifyChange()
 			}
 		}

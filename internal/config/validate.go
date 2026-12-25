@@ -123,10 +123,16 @@ func UserListSource(name string) string {
 	return "./lists/" + name + ".yml"
 }
 
+// MaxListEntries caps the combined block/allow rules accepted in a single list source.
+const MaxListEntries = 500_000
+
 // ValidateListFile checks that a standalone YAML list file defines at least one valid block or allow domain.
 func ValidateListFile(lf *ListFile) error {
 	if lf == nil || (len(lf.Block) == 0 && len(lf.Allow) == 0) {
 		return fmt.Errorf("list file must define at least one block or allow domain")
+	}
+	if len(lf.Block)+len(lf.Allow) > MaxListEntries {
+		return fmt.Errorf("list file exceeds maximum of %d rules", MaxListEntries)
 	}
 	for _, raw := range lf.Block {
 		if _, ok := NormalizeDomain(raw); !ok {
