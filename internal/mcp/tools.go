@@ -87,7 +87,7 @@ func (rt *runtime) registerTools(srv *sdkmcp.Server) {
 
 	sdkmcp.AddTool(srv, &sdkmcp.Tool{
 		Name:        "query_logs",
-		Description: "Execute a read-only SELECT or WITH SQL query against the user's Parquet logs view logs(ts, device, domain, blocked) inside a sandboxed duckdb subprocess (capped at 500 rows).",
+		Description: "Execute a read-only SELECT or WITH SQL query against the user's Parquet logs view logs(ts, device, domain, blocked, list, source, rule) inside a sandboxed duckdb subprocess (capped at 500 rows).",
 	}, rt.handleQueryLogs)
 }
 
@@ -774,7 +774,7 @@ func (rt *runtime) handleGetStats(ctx context.Context, _ *sdkmcp.CallToolRequest
 // query_logs tool types and handler.
 
 type queryLogsInput struct {
-	SQL string `json:"sql" jsonschema:"Single read-only SELECT or WITH SQL query against the logs(ts, device, domain, blocked) view"`
+	SQL string `json:"sql" jsonschema:"Single read-only SELECT or WITH SQL query against the logs(ts, device, domain, blocked, list, source, rule) view"`
 }
 
 func (rt *runtime) handleQueryLogs(ctx context.Context, _ *sdkmcp.CallToolRequest, in queryLogsInput) (*sdkmcp.CallToolResult, *querylog.SQLResult, error) {

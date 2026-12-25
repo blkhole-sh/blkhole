@@ -99,7 +99,15 @@ func TestBuildSandboxedSQLScript(t *testing.T) {
 		"SET autoinstall_known_extensions = false;",
 		"SET lock_configuration = true;",
 		"CREATE VIEW logs AS",
-		"read_parquet(['/data/logs/ari''s/2026-12-20.parquet', '/data/logs/ari''s/2026-12-21/1001.parquet'], union_by_name=false)",
+		"COALESCE(list, '') AS list,",
+		"COALESCE(source, '') AS source,",
+		"COALESCE(rule, '') AS rule",
+		"CAST(NULL AS VARCHAR) AS list,",
+		"CAST(NULL AS VARCHAR) AS source,",
+		"CAST(NULL AS VARCHAR) AS rule",
+		"WHERE false",
+		"UNION ALL BY NAME",
+		"SELECT * FROM read_parquet(['/data/logs/ari''s/2026-12-20.parquet', '/data/logs/ari''s/2026-12-21/1001.parquet'], union_by_name=true)",
 		"SELECT * FROM (\nSELECT * FROM logs -- comment\n) AS _blkhole_q LIMIT 501;",
 	}
 	for _, want := range checks {
@@ -132,7 +140,7 @@ func TestQuerySQLEmptyLogsAndMissingBinary(t *testing.T) {
 	}
 
 	// Once at least one Parquet file exists, missing duckdb binary returns ErrDuckDBUnavailable.
-	eng.Enqueue("ari", "macbook", "example.com", false)
+	eng.Enqueue("ari", "macbook", "example.com", false, "", "", "")
 	_, err = eng.QuerySQL(context.Background(), "ari", "SELECT * FROM logs")
 	if !errors.Is(err, ErrDuckDBUnavailable) {
 		t.Fatalf("QuerySQL with missing binary error = %v, want ErrDuckDBUnavailable", err)
@@ -155,7 +163,7 @@ func TestQuerySQLSubprocessControls(t *testing.T) {
 
 	seedUserLog := func(t *testing.T, eng *Engine) {
 		t.Helper()
-		eng.Enqueue("ari", "macbook", "example.com", true)
+		eng.Enqueue("ari", "macbook", "example.com", true, "ads", "baseline", "example.com")
 		if err := eng.FlushUser("ari"); err != nil {
 			t.Fatal(err)
 		}
@@ -310,9 +318,9 @@ func TestDuckDBLiveAnalyticsAndSandboxIsolation(t *testing.T) {
 	})
 
 	// Seed compacted yesterday file + live today batch for ari, plus sibling user bob.
-	eng.Enqueue("ari", "macbook", "ads.example.com", true)
-	eng.Enqueue("ari", "macbook", "ads.example.com", true)
-	eng.Enqueue("bob", "linux", "bob-only.secret", false)
+	eng.Enqueue("ari", "macbook", "ads.example.com", true, "ads", "baseline", "example.com")
+	eng.Enqueue("ari", "macbook", "ads.example.com", true, "ads", "baseline", "example.com")
+	eng.Enqueue("bob", "linux", "bob-only.secret", false, "", "", "")
 	if err := eng.FlushAll(); err != nil {
 		t.Fatal(err)
 	}
@@ -321,8 +329,8 @@ func TestDuckDBLiveAnalyticsAndSandboxIsolation(t *testing.T) {
 	if err := eng.CompactAndPrune(); err != nil {
 		t.Fatal(err)
 	}
-	eng.Enqueue("ari", "iphone", "docs.example.com", false)
-	eng.Enqueue("ari", "iphone", "tracker.example.com", true)
+	eng.Enqueue("ari", "iphone", "docs.example.com", false, "", "", "")
+	eng.Enqueue("ari", "iphone", "tracker.example.com", true, "trackers", "schedule:focus", "tracker.example.com")
 
 	// 1. Complex CTE + GROUP BY + window function across compacted + live batch files.
 	res, err := eng.QuerySQL(context.Background(), "ari", `
@@ -426,4 +434,74 @@ func TestDuckDBLiveAnalyticsAndSandboxIsolation(t *testing.T) {
 	if _, err := shortEng.QuerySQL(context.Background(), "ari", "SELECT count(*) FROM range(1000000000) a, range(1000) b"); !errors.Is(err, ErrSQLTimeout) {
 		t.Fatalf("runaway live DuckDB query error = %v, want ErrSQLTimeout", err)
 	}
+}
+
+func TestDuckDBLiveSchemaCompatibility(t *testing.T) {
+	if !DuckDBAvailable() {
+		t.Skip("duckdb binary not found on PATH")
+	}
+
+	dayOld := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	dayNow := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	query := "SELECT domain, blocked, list, source, rule FROM logs ORDER BY domain"
+
+	t.Run("legacy_only", func(t *testing.T) {
+		logsDir := t.TempDir()
+		eng := NewEngine(Options{LogsDir: logsDir, Now: func() time.Time { return dayNow }})
+		writeLegacyParquet(t, filepath.Join(logsDir, "ari", "2026-12-20.parquet"), []legacyEntry{
+			{TS: dayOld.Unix(), Device: "macbook", Domain: "legacy.example", Blocked: true},
+		})
+		res, err := eng.QuerySQL(context.Background(), "ari", query)
+		if err != nil {
+			t.Fatalf("QuerySQL legacy_only: %v", err)
+		}
+		if res.RowCount != 1 {
+			t.Fatalf("RowCount = %d, want 1", res.RowCount)
+		}
+		row := res.Rows[0]
+		if row["list"] != "" || row["source"] != "" || row["rule"] != "" {
+			t.Fatalf("legacy row should coalesce rule columns to empty strings: %+v", row)
+		}
+	})
+
+	t.Run("mixed_legacy_and_new", func(t *testing.T) {
+		logsDir := t.TempDir()
+		eng := NewEngine(Options{LogsDir: logsDir, Now: func() time.Time { return dayNow }})
+		writeLegacyParquet(t, filepath.Join(logsDir, "ari", "2026-12-20.parquet"), []legacyEntry{
+			{TS: dayOld.Unix(), Device: "macbook", Domain: "a-legacy.example", Blocked: true},
+		})
+		eng.Enqueue("ari", "iphone", "b-new.example", true, "deep-work", "schedule:focus", "new.example")
+		res, err := eng.QuerySQL(context.Background(), "ari", query)
+		if err != nil {
+			t.Fatalf("QuerySQL mixed: %v", err)
+		}
+		if res.RowCount != 2 {
+			t.Fatalf("RowCount = %d, want 2", res.RowCount)
+		}
+		if res.Rows[0]["list"] != "" || res.Rows[0]["source"] != "" || res.Rows[0]["rule"] != "" {
+			t.Fatalf("mixed legacy row = %+v", res.Rows[0])
+		}
+		if res.Rows[1]["list"] != "deep-work" || res.Rows[1]["source"] != "schedule:focus" || res.Rows[1]["rule"] != "new.example" {
+			t.Fatalf("mixed new row = %+v", res.Rows[1])
+		}
+	})
+
+	t.Run("new_only", func(t *testing.T) {
+		eng := NewEngine(Options{LogsDir: t.TempDir(), Now: func() time.Time { return dayNow }})
+		eng.Enqueue("ari", "iphone", "a-allowed.example", false, "", "", "")
+		eng.Enqueue("ari", "iphone", "b-blocked.example", true, "ads", "baseline", "blocked.example")
+		res, err := eng.QuerySQL(context.Background(), "ari", query)
+		if err != nil {
+			t.Fatalf("QuerySQL new_only: %v", err)
+		}
+		if res.RowCount != 2 {
+			t.Fatalf("RowCount = %d, want 2", res.RowCount)
+		}
+		if res.Rows[0]["list"] != "" || res.Rows[0]["source"] != "" || res.Rows[0]["rule"] != "" {
+			t.Fatalf("new unmatched row = %+v", res.Rows[0])
+		}
+		if res.Rows[1]["list"] != "ads" || res.Rows[1]["source"] != "baseline" || res.Rows[1]["rule"] != "blocked.example" {
+			t.Fatalf("new blocked row = %+v", res.Rows[1])
+		}
+	})
 }
