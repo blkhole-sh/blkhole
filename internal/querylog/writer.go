@@ -3,6 +3,7 @@ package querylog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/parquet-go/parquet-go"
@@ -83,9 +85,10 @@ type Engine struct {
 	userTimezone        func(string) string
 	now                 func() time.Time
 
-	enqMu   sync.Mutex
-	ch      chan queuedEvent
-	dropped atomic.Int64
+	enqMu         sync.Mutex
+	ch            chan queuedEvent
+	flushNotifyCh chan struct{}
+	dropped       atomic.Int64
 
 	bufMu   sync.Mutex
 	buffers map[string][]Entry
@@ -147,6 +150,7 @@ func NewEngine(opts Options) *Engine {
 		userTimezone:        opts.UserTimezone,
 		now:                 opts.Now,
 		ch:                  make(chan queuedEvent, opts.QueueSize),
+		flushNotifyCh:       make(chan struct{}, 1),
 		buffers:             make(map[string][]Entry),
 		userStates:          make(map[string]*userLogState),
 	}
@@ -224,15 +228,33 @@ func (e *Engine) Stop() {
 	<-doneCh
 }
 
-// run drives background event ingestion, periodic flushes, and daily maintenance.
+// run drives background event ingestion and periodic flushes while running maintenance in a
+// separate goroutine so hourly compaction never stalls channel ingestion for other accounts.
 func (e *Engine) run(ctx context.Context, stopCh <-chan struct{}, doneCh chan<- struct{}) {
 	defer close(doneCh)
 
+	maintDone := make(chan struct{})
+	go func() {
+		defer close(maintDone)
+		maintTicker := time.NewTicker(e.maintenanceInterval)
+		defer maintTicker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-stopCh:
+				return
+			case <-maintTicker.C:
+				if err := e.CompactAndPrune(); err != nil {
+					log.Printf("querylog: maintenance error: %v", err)
+				}
+			}
+		}
+	}()
+	defer func() { <-maintDone }()
+
 	flushTicker := time.NewTicker(e.flushInterval)
 	defer flushTicker.Stop()
-
-	maintTicker := time.NewTicker(e.maintenanceInterval)
-	defer maintTicker.Stop()
 
 	for {
 		select {
@@ -261,14 +283,30 @@ func (e *Engine) run(ctx context.Context, stopCh <-chan struct{}, doneCh chan<- 
 					log.Printf("querylog: batch flush for %q failed: %v", ev.username, err)
 				}
 			}
+		case <-e.flushNotifyCh:
+			e.flushFullBuffers()
 		case <-flushTicker.C:
 			if err := e.FlushAll(); err != nil {
 				log.Printf("querylog: periodic flush error: %v", err)
 			}
-		case <-maintTicker.C:
-			if err := e.CompactAndPrune(); err != nil {
-				log.Printf("querylog: maintenance error: %v", err)
-			}
+		}
+	}
+}
+
+// flushFullBuffers flushes any user whose in-memory buffer has reached maxBatchSize.
+func (e *Engine) flushFullBuffers() {
+	var ready []string
+	e.bufMu.Lock()
+	for username, entries := range e.buffers {
+		if len(entries) >= e.maxBatchSize {
+			ready = append(ready, username)
+		}
+	}
+	e.bufMu.Unlock()
+
+	for _, username := range ready {
+		if err := e.FlushUser(username); err != nil {
+			log.Printf("querylog: batch flush for %q failed: %v", username, err)
 		}
 	}
 }
@@ -296,7 +334,15 @@ func (e *Engine) snapshotUserBufferLocked(username string, us *userLogState) []E
 
 	e.bufMu.Lock()
 	entries := slices.Clone(e.buffers[username])
+	shouldNotify := len(entries) >= e.maxBatchSize
 	e.bufMu.Unlock()
+
+	if shouldNotify {
+		select {
+		case e.flushNotifyCh <- struct{}{}:
+		default:
+		}
+	}
 	return entries
 }
 
@@ -555,5 +601,25 @@ func writeParquetAtomic(targetPath string, entries []Entry, extraOpts ...parquet
 		return fmt.Errorf("rename parquet file: %w", err)
 	}
 	cleanup = false
+	if err := syncDir(filepath.Dir(targetPath)); err != nil {
+		return fmt.Errorf("sync parquet dir: %w", err)
+	}
 	return nil
+}
+
+// syncDir fsyncs a directory, ignoring filesystems that do not support directory sync.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	syncErr := d.Sync()
+	closeErr := d.Close()
+	if syncErr != nil {
+		if errors.Is(syncErr, syscall.EINVAL) || errors.Is(syncErr, syscall.ENOTSUP) || errors.Is(syncErr, syscall.EOPNOTSUPP) {
+			return closeErr
+		}
+		return syncErr
+	}
+	return closeErr
 }

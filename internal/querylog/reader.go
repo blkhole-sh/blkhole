@@ -429,7 +429,10 @@ func listUserParquetFiles(userDir string, from, to *time.Time) ([]string, error)
 		}
 		var alreadyMerged map[string]struct{}
 		if compactedPath, hasCompacted := compactedDays[day]; hasCompacted {
-			alreadyMerged = readCompactedBatchSet(compactedPath)
+			alreadyMerged, err = readCompactedBatchSet(compactedPath)
+			if err != nil {
+				return nil, fmt.Errorf("read compacted manifest %q: %w", compactedPath, err)
+			}
 		}
 		for _, bf := range batchFiles {
 			if _, done := alreadyMerged[filepath.Base(bf)]; done {

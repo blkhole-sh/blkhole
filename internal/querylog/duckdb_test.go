@@ -353,6 +353,50 @@ exit 1
 			t.Fatalf("files after 2nd pending QuerySQL = (%v, %v), want 2", filesAfter2, err)
 		}
 	})
+
+	// 8. Concurrent current-day compaction cannot remove listed batch files while DuckDB runs.
+	t.Run("compaction_waits_for_active_query", func(t *testing.T) {
+		startedMarker := filepath.Join(t.TempDir(), "started")
+		now := time.Date(2026, 12, 23, 14, 0, 0, 0, time.UTC)
+		logsDir := t.TempDir()
+		batchDir := filepath.Join(logsDir, "ari", "2026-12-23")
+		mock := writeMockBin(t, fmt.Sprintf(`
+touch %q
+sleep 0.15
+if [ ! -d %q ]; then
+  echo "BATCH_DIR_REMOVED_DURING_QUERY" >&2
+  exit 3
+fi
+printf '[]\n'
+`, startedMarker, batchDir))
+
+		eng := NewEngine(Options{
+			LogsDir:    logsDir,
+			DuckDBPath: mock,
+			Now:        func() time.Time { return now },
+		})
+		eng.Enqueue("ari", "iphone", "live.example", false, "", "", "")
+
+		queryErrCh := make(chan error, 1)
+		go func() {
+			_, err := eng.QuerySQL(context.Background(), "ari", "SELECT count(*) AS c FROM logs")
+			queryErrCh <- err
+		}()
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(startedMarker); err == nil {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if err := eng.CompactAndPrune(); err != nil {
+			t.Fatalf("CompactAndPrune during QuerySQL: %v", err)
+		}
+		if err := <-queryErrCh; err != nil {
+			t.Fatalf("QuerySQL failed due to concurrent compaction: %v", err)
+		}
+	})
 }
 
 // TestDuckDBLiveAnalyticsAndSandboxIsolation runs automatically whenever the

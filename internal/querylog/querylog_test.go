@@ -849,3 +849,69 @@ func TestEnginePureGoReadsDoNotFlushToDisk(t *testing.T) {
 		t.Fatalf("expected Stop() to flush buffered entry to disk, files=%v err=%v", filesFinal, err)
 	}
 }
+
+func TestReadCompactedBatchSetPropagatesErrors(t *testing.T) {
+	dir := t.TempDir()
+
+	// Missing file and corrupt Parquet file must return errors instead of nil.
+	if _, err := readCompactedBatchSet(filepath.Join(dir, "missing.parquet")); err == nil {
+		t.Fatal("expected error for missing compacted file")
+	}
+	corrupt := filepath.Join(dir, "corrupt.parquet")
+	if err := os.WriteFile(corrupt, []byte("not-parquet"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readCompactedBatchSet(corrupt); err == nil {
+		t.Fatal("expected error for corrupt compacted file")
+	}
+
+	// Valid Parquet file without manifest key returns (nil, nil).
+	noMeta := filepath.Join(dir, "nometa.parquet")
+	if err := writeParquetAtomic(noMeta, []Entry{{TS: 1, Device: "d", Domain: "a.example"}}); err != nil {
+		t.Fatal(err)
+	}
+	set, err := readCompactedBatchSet(noMeta)
+	if err != nil || set != nil {
+		t.Fatalf("readCompactedBatchSet(noMeta) = (%v, %v), want (nil, nil)", set, err)
+	}
+}
+
+func TestSnapshotDrainNotifiesWorkerAtMaxBatchSize(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	logsDir := t.TempDir()
+	eng := NewEngine(Options{
+		LogsDir:             logsDir,
+		FlushInterval:       time.Hour,
+		MaintenanceInterval: time.Hour,
+		MaxBatchSize:        2,
+		Now:                 func() time.Time { return now },
+	})
+
+	// Enqueue MaxBatchSize entries and drain them via GetLogs before Start().
+	eng.Enqueue("ari", "iphone", "one.example", false, "", "", "")
+	eng.Enqueue("ari", "iphone", "two.example", true, "ads", "baseline", "two.example")
+	logs, err := eng.GetLogs("ari", LogFilter{})
+	if err != nil || len(logs) != 2 {
+		t.Fatalf("GetLogs = (%d, %v), want 2", len(logs), err)
+	}
+
+	userDir := filepath.Join(logsDir, "ari")
+	files, err := listUserParquetFiles(userDir, nil, nil)
+	if err != nil || len(files) != 0 {
+		t.Fatalf("expected 0 files before worker starts, got (%v, %v)", files, err)
+	}
+
+	// Starting the worker must consume the queued flushNotifyCh signal and persist the batch.
+	eng.Start(t.Context())
+	defer eng.Stop()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		files, err = listUserParquetFiles(userDir, nil, nil)
+		if err == nil && len(files) == 1 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("worker did not flush full buffer after snapshot drain, files=%v err=%v", files, err)
+}
