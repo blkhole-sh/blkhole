@@ -335,6 +335,9 @@ func TestValidationRejectsInvalidReferencesAndReservedNames(t *testing.T) {
 			t.Errorf("reserved username %q was accepted", reserved)
 		}
 	}
+	if err := ValidateUsername("oauth"); err == nil {
+		t.Error("reserved username 'oauth' was accepted")
+	}
 	for _, bad := range []string{"", "a", "Ari", "ari.sh", "-ari", strings.Repeat("a", 33)} {
 		if err := ValidateUsername(bad); err == nil {
 			t.Errorf("invalid username %q was accepted", bad)

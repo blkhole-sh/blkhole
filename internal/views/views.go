@@ -36,6 +36,7 @@ func NewRenderer() (*Renderer, error) {
 		"invite.html",
 		"blocked.html",
 		"qr_page.html",
+		"oauth_authorize.html",
 	}
 
 	pages := make(map[string]*template.Template, len(pageNames))

@@ -128,5 +128,10 @@ func cloneUserAuth(src *config.UserAuth) *config.UserAuth {
 			dst.WebAuthn.Passkeys[i] = pk
 		}
 	}
+
+	// Copy OAuth grants slice.
+	if len(src.OAuth.Grants) > 0 {
+		dst.OAuth.Grants = slices.Clone(src.OAuth.Grants)
+	}
 	return dst
 }

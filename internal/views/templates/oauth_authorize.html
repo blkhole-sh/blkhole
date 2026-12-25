@@ -1,0 +1,60 @@
+{{- define "content" -}}
+<main>
+	{{- if eq .Step "error" }}
+	<h1>Can&rsquo;t authorize that request.</h1>
+	<p role="alert">{{ .Error }}</p>
+	{{- else if eq .Step "login" }}
+	<section>
+		<h1>Sign in to connect {{ .ClientName }}.</h1>
+		<form
+			data-wa="assertion"
+			data-begin="/api/login/{username}/begin"
+			data-finish="/api/login/{username}/finish"
+			data-username-input="#oauth-username"
+			data-redirect="{{ .ReturnURL }}"
+		>
+			<p>
+				<label for="oauth-username">Username</label>
+				<input
+					id="oauth-username"
+					type="text"
+					autocomplete="username"
+					placeholder="username"
+					required
+				>
+				<button
+					type="submit"
+					class="inline p-0 border-0 bg-transparent underline underline-offset-4 cursor-pointer"
+				>Continue</button>
+			</p>
+			<p role="alert" data-wa-error hidden></p>
+		</form>
+	</section>
+	{{- else if eq .Step "consent" }}
+	<section>
+		<h1>Allow {{ .ClientName }}?</h1>
+		<p>Signed in as <strong>{{ .Username }}</strong>.</p>
+		<p>Requested scope: <code>{{ .Scope }}</code> (manage your DNS devices, lists, schedules, and query logs via MCP).</p>
+		<form method="post" action="/oauth/authorize">
+			<input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+			<input type="hidden" name="client_id" value="{{ .Params.ClientID }}">
+			<input type="hidden" name="redirect_uri" value="{{ .Params.RedirectURI }}">
+			<input type="hidden" name="response_type" value="{{ .Params.ResponseType }}">
+			<input type="hidden" name="code_challenge" value="{{ .Params.CodeChallenge }}">
+			<input type="hidden" name="code_challenge_method" value="{{ .Params.CodeChallengeMethod }}">
+			<input type="hidden" name="scope" value="{{ .Params.Scope }}">
+			{{- if .Params.State }}
+			<input type="hidden" name="state" value="{{ .Params.State }}">
+			{{- end }}
+			{{- if .Params.Resource }}
+			<input type="hidden" name="resource" value="{{ .Params.Resource }}">
+			{{- end }}
+			<p>
+				<button type="submit" name="decision" value="approve">Approve</button>
+				<button type="submit" name="decision" value="deny">Deny</button>
+			</p>
+		</form>
+	</section>
+	{{- end }}
+</main>
+{{- end -}}

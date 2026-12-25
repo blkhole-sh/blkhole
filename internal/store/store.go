@@ -90,6 +90,9 @@ type Store struct {
 	users       map[string]*userEntry
 	nextUserGen atomic.Uint64
 
+	oauthRotatedMu sync.Mutex
+	oauthRotated   map[[sha256.Size]byte]rotatedRefreshRef
+
 	rebuildMu sync.Mutex
 }
 
@@ -123,6 +126,7 @@ func Open(paths Paths, opts Options) (*Store, error) {
 		invites:       make(map[string]Invite),
 		dlTokens:      make(map[string]DownloadToken),
 		users:         make(map[string]*userEntry),
+		oauthRotated:  make(map[[sha256.Size]byte]rotatedRefreshRef),
 	}
 
 	// Load global config.yml (or seed default starter config on first run).
@@ -771,6 +775,7 @@ func (s *Store) CompleteInviteRegistration(hash, chosenUsername, webauthnUserID 
 			nextAuth.WebAuthn.UserID = webauthnUserID
 		}
 		nextAuth.WebAuthn.Passkeys = []config.PasskeyRecord{passkey}
+		nextAuth.OAuth.Grants = nil
 
 		writeErr := s.writeUserAuthLocked(targetUser, nextAuth)
 		if writeErr != nil && !errors.Is(writeErr, ErrDirSync) {
@@ -896,6 +901,7 @@ func (s *Store) ResetUserAuth(username string, ttl time.Duration) (Invite, error
 	nextAuth.AuthRevision++
 	nextAuth.MCPToken = ""
 	nextAuth.WebAuthn.Passkeys = nil
+	nextAuth.OAuth.Grants = nil
 	if err := s.writeUserAuthLocked(username, nextAuth); err != nil && !errors.Is(err, ErrDirSync) {
 		entry.mu.Unlock()
 		return Invite{}, err

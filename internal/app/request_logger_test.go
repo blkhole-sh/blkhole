@@ -44,6 +44,11 @@ func TestRedactingLogFormatterRedactsSensitivePathsAndQueryStrings(t *testing.T)
 			want:   "/api/setup/state",
 			forbid: []string{"token=leaked"},
 		},
+		{
+			url:    "https://blkhole.example/oauth/authorize?response_type=code&client_id=c1&code=secretCode123&state=secretState456&code_challenge=secretChallenge789&code_challenge_method=S256",
+			want:   "/oauth/authorize",
+			forbid: []string{"secretCode123", "secretState456", "secretChallenge789", "code_challenge="},
+		},
 	}
 
 	for _, tc := range cases {

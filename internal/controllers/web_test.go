@@ -53,6 +53,7 @@ func newTestWebRouter(t *testing.T) (*store.Store, services.AuthService, *chi.Mu
 		r.Use(middleware.WebSessionMiddleware(authSvc))
 		r.Post("/logout", wc.Logout)
 		r.Post("/mcp/regenerate", wc.RegenerateMCPToken)
+		r.Delete("/oauth/{grantID}", wc.RevokeOAuthGrant)
 		r.Get("/passkeys", wc.PasskeysPartial)
 		r.Delete("/passkeys/{id}", wc.DeletePasskey)
 		r.Delete("/devices/{name}", wc.DeleteDevice)
@@ -300,6 +301,35 @@ func TestWebAuthenticatedHomeAndHTMXPartials(t *testing.T) {
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "No devices yet.") {
 		t.Fatalf("DELETE /setup/devices/macbook = %d body=%s", w.Code, w.Body.String())
+	}
+
+	// Connected OAuth clients appear on GET / and can be revoked via DELETE /setup/oauth/{grantID}.
+	now := time.Now().UTC()
+	if err := st.AddOAuthGrant("ari", config.OAuthGrant{
+		ID:               "g_claude_1",
+		ClientID:         "blkc_claude",
+		ClientName:       "Claude Desktop",
+		RefreshTokenHash: store.HashMCPToken("blkr_secret"),
+		Scope:            "mcp",
+		CreatedAt:        now,
+		ExpiresAt:        now.Add(30 * 24 * time.Hour),
+		LastUsedAt:       now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/", nil)
+	req.AddCookie(cookie)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Claude Desktop") || !strings.Contains(w.Body.String(), "/setup/oauth/g_claude_1") {
+		t.Fatalf("GET / missing connected OAuth client: status=%d body=%s", w.Code, w.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodDelete, "/setup/oauth/g_claude_1", nil)
+	req.AddCookie(cookie)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "Claude Desktop") || !strings.Contains(w.Body.String(), "No connected OAuth clients.") {
+		t.Fatalf("DELETE /setup/oauth/g_claude_1 = %d body=%s", w.Code, w.Body.String())
 	}
 
 	// Unauthenticated POST /setup/logout does not clear cookies.
