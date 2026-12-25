@@ -61,12 +61,8 @@ type StatsResult struct {
 	Buckets      []StatsBucket `json:"buckets"`
 }
 
-// GetLogs flushes pending logs and returns up to Limit matching entries ordered newest-first.
+// GetLogs returns up to Limit matching disk and buffered entries ordered newest-first.
 func (e *Engine) GetLogs(username string, filter LogFilter) ([]Entry, error) {
-	if err := e.FlushUser(username); err != nil {
-		return nil, err
-	}
-
 	limit := filter.Limit
 	if limit <= 0 {
 		limit = DefaultLogsLimit
@@ -80,9 +76,11 @@ func (e *Engine) GetLogs(username string, filter LogFilter) ([]Entry, error) {
 	fromUnix, hasFrom := timePtrFromUnix(filter.From)
 	toUnix, hasTo := timePtrToUnix(filter.To)
 
-	userMu := e.userLock(username)
-	userMu.Lock()
-	defer userMu.Unlock()
+	us := e.userState(username)
+	us.mu.Lock()
+	defer us.mu.Unlock()
+
+	buffered := e.snapshotUserBufferLocked(username, us)
 
 	files, err := listUserParquetFiles(filepath.Join(e.logsDir, username), filter.From, filter.To)
 	if err != nil {
@@ -90,27 +88,31 @@ func (e *Engine) GetLogs(username string, filter LogFilter) ([]Entry, error) {
 	}
 
 	var matched []Entry
+	visit := func(entry Entry) {
+		if hasFrom && entry.TS < fromUnix {
+			return
+		}
+		if hasTo && entry.TS > toUnix {
+			return
+		}
+		if deviceFilter != "" && entry.Device != deviceFilter {
+			return
+		}
+		if domainFilter != "" && !strings.Contains(strings.ToLower(entry.Domain), domainFilter) {
+			return
+		}
+		if filter.Blocked != nil && entry.Blocked != *filter.Blocked {
+			return
+		}
+		matched = append(matched, entry)
+	}
 	for _, f := range files {
-		if err := scanParquetFile(f, func(entry Entry) {
-			if hasFrom && entry.TS < fromUnix {
-				return
-			}
-			if hasTo && entry.TS > toUnix {
-				return
-			}
-			if deviceFilter != "" && entry.Device != deviceFilter {
-				return
-			}
-			if domainFilter != "" && !strings.Contains(strings.ToLower(entry.Domain), domainFilter) {
-				return
-			}
-			if filter.Blocked != nil && entry.Blocked != *filter.Blocked {
-				return
-			}
-			matched = append(matched, entry)
-		}); err != nil {
+		if err := scanParquetFile(f, visit); err != nil {
 			return nil, err
 		}
+	}
+	for _, entry := range buffered {
+		visit(entry)
 	}
 
 	// Order newest-first with deterministic tie-breaking on domain/device.
@@ -136,17 +138,13 @@ func (e *Engine) GetLogs(username string, filter LogFilter) ([]Entry, error) {
 	return matched, nil
 }
 
-// GetStats flushes pending logs and aggregates query counts by domain, device, hour, or day.
+// GetStats aggregates query counts across disk and buffered entries by domain, device, hour, or day.
 func (e *Engine) GetStats(username string, opts StatsOptions) (*StatsResult, error) {
 	groupBy := strings.ToLower(strings.TrimSpace(opts.GroupBy))
 	switch groupBy {
 	case "domain", "device", "hour", "day":
 	default:
 		return nil, fmt.Errorf("invalid group_by %q (expected domain, device, hour, or day)", opts.GroupBy)
-	}
-
-	if err := e.FlushUser(username); err != nil {
-		return nil, err
 	}
 
 	limit := opts.Limit
@@ -174,9 +172,11 @@ func (e *Engine) GetStats(username string, opts StatsOptions) (*StatsResult, err
 	fromUnix, hasFrom := timePtrFromUnix(opts.From)
 	toUnix, hasTo := timePtrToUnix(opts.To)
 
-	userMu := e.userLock(username)
-	userMu.Lock()
-	defer userMu.Unlock()
+	us := e.userState(username)
+	us.mu.Lock()
+	defer us.mu.Unlock()
+
+	buffered := e.snapshotUserBufferLocked(username, us)
 
 	files, err := listUserParquetFiles(filepath.Join(e.logsDir, username), opts.From, opts.To)
 	if err != nil {
@@ -186,52 +186,56 @@ func (e *Engine) GetStats(username string, opts StatsOptions) (*StatsResult, err
 	agg := make(map[string]*StatsBucket)
 	var totalQueries, blockedTotal int64
 
+	visit := func(entry Entry) {
+		if hasFrom && entry.TS < fromUnix {
+			return
+		}
+		if hasTo && entry.TS > toUnix {
+			return
+		}
+		if deviceFilter != "" && entry.Device != deviceFilter {
+			return
+		}
+		if opts.BlockedOnly && !entry.Blocked {
+			return
+		}
+
+		totalQueries++
+		if entry.Blocked {
+			blockedTotal++
+		}
+
+		var key string
+		switch groupBy {
+		case "domain":
+			key = entry.Domain
+		case "device":
+			key = entry.Device
+		case "hour":
+			key = time.Unix(entry.TS, 0).In(loc).Format("2006-01-02 15:00")
+		case "day":
+			key = time.Unix(entry.TS, 0).In(loc).Format("2006-01-02")
+		}
+
+		bucket, exists := agg[key]
+		if !exists {
+			bucket = &StatsBucket{Key: key}
+			agg[key] = bucket
+		}
+		bucket.Total++
+		if entry.Blocked {
+			bucket.Blocked++
+		} else {
+			bucket.Allowed++
+		}
+	}
 	for _, f := range files {
-		if err := scanParquetFile(f, func(entry Entry) {
-			if hasFrom && entry.TS < fromUnix {
-				return
-			}
-			if hasTo && entry.TS > toUnix {
-				return
-			}
-			if deviceFilter != "" && entry.Device != deviceFilter {
-				return
-			}
-			if opts.BlockedOnly && !entry.Blocked {
-				return
-			}
-
-			totalQueries++
-			if entry.Blocked {
-				blockedTotal++
-			}
-
-			var key string
-			switch groupBy {
-			case "domain":
-				key = entry.Domain
-			case "device":
-				key = entry.Device
-			case "hour":
-				key = time.Unix(entry.TS, 0).In(loc).Format("2006-01-02 15:00")
-			case "day":
-				key = time.Unix(entry.TS, 0).In(loc).Format("2006-01-02")
-			}
-
-			bucket, exists := agg[key]
-			if !exists {
-				bucket = &StatsBucket{Key: key}
-				agg[key] = bucket
-			}
-			bucket.Total++
-			if entry.Blocked {
-				bucket.Blocked++
-			} else {
-				bucket.Allowed++
-			}
-		}); err != nil {
+		if err := scanParquetFile(f, visit); err != nil {
 			return nil, err
 		}
+	}
+	for _, entry := range buffered {
+		visit(entry)
 	}
 
 	buckets := make([]StatsBucket, 0, len(agg))
@@ -279,45 +283,52 @@ func (e *Engine) ExportParquet(ctx context.Context, w io.Writer, username string
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	if err := e.FlushUser(username); err != nil {
-		return 0, err
-	}
-	if err := ctx.Err(); err != nil {
-		return 0, err
-	}
 
 	fromUnix, hasFrom := timePtrFromUnix(from)
 	toUnix, hasTo := timePtrToUnix(to)
 
-	// Scan matching rows under userMu, honoring context cancellation between files.
-	userMu := e.userLock(username)
-	userMu.Lock()
+	// Snapshot buffered rows and scan matching disk files under us.mu without flushing to disk.
+	us := e.userState(username)
+	us.mu.Lock()
+	buffered := e.snapshotUserBufferLocked(username, us)
+	if err := ctx.Err(); err != nil {
+		us.mu.Unlock()
+		return 0, err
+	}
 	files, err := listUserParquetFiles(filepath.Join(e.logsDir, username), from, to)
 	if err != nil {
-		userMu.Unlock()
+		us.mu.Unlock()
 		return 0, err
 	}
 
 	var rows []Entry
+	visit := func(entry Entry) {
+		if hasFrom && entry.TS < fromUnix {
+			return
+		}
+		if hasTo && entry.TS > toUnix {
+			return
+		}
+		rows = append(rows, entry)
+	}
 	for _, f := range files {
 		if err := ctx.Err(); err != nil {
-			userMu.Unlock()
+			us.mu.Unlock()
 			return 0, err
 		}
-		if err := scanParquetFileCtx(ctx, f, func(entry Entry) {
-			if hasFrom && entry.TS < fromUnix {
-				return
-			}
-			if hasTo && entry.TS > toUnix {
-				return
-			}
-			rows = append(rows, entry)
-		}); err != nil {
-			userMu.Unlock()
+		if err := scanParquetFileCtx(ctx, f, visit); err != nil {
+			us.mu.Unlock()
 			return 0, err
 		}
 	}
-	userMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		us.mu.Unlock()
+		return 0, err
+	}
+	for _, entry := range buffered {
+		visit(entry)
+	}
+	us.mu.Unlock()
 
 	if err := ctx.Err(); err != nil {
 		return 0, err
@@ -418,7 +429,10 @@ func listUserParquetFiles(userDir string, from, to *time.Time) ([]string, error)
 		}
 		var alreadyMerged map[string]struct{}
 		if compactedPath, hasCompacted := compactedDays[day]; hasCompacted {
-			alreadyMerged = readCompactedBatchSet(compactedPath)
+			alreadyMerged, err = readCompactedBatchSet(compactedPath)
+			if err != nil {
+				return nil, fmt.Errorf("read compacted manifest %q: %w", compactedPath, err)
+			}
 		}
 		for _, bf := range batchFiles {
 			if _, done := alreadyMerged[filepath.Base(bf)]; done {

@@ -9,6 +9,7 @@ import (
 	"log"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -1263,32 +1264,64 @@ func (s *Store) CompleteInviteRegistration(hash, chosenUsername, webauthnUserID 
 		return "", "", fmt.Errorf("clean orphaned logs for %q: %w", targetUser, err)
 	}
 
-	// Create config/users/<name>/ (0755) and persist auth.yml (0600) + config.yml (0600) atomically.
-	userDir := s.paths.UserDir(targetUser)
-	if err := os.MkdirAll(userDir, 0o755); err != nil {
+	// Stage auth.yml (0600) + config.yml (0600) in a hidden sibling directory and rename atomically
+	// into config/users/<name>/ so an interrupted registration never leaves a visible partial account.
+	if err := os.MkdirAll(s.paths.UsersDir, 0o755); err != nil {
 		s.rollbackNewUser(targetUser, newEntry)
 		restoreInvite()
-		return "", "", fmt.Errorf("create user directory %q: %w", userDir, err)
+		return "", "", fmt.Errorf("create users directory %q: %w", s.paths.UsersDir, err)
 	}
+	stagingDir, err := os.MkdirTemp(s.paths.UsersDir, "."+targetUser+".tmp-")
+	if err != nil {
+		s.rollbackNewUser(targetUser, newEntry)
+		restoreInvite()
+		return "", "", fmt.Errorf("create staging directory for %q: %w", targetUser, err)
+	}
+	rollbackStage := func() {
+		_ = os.RemoveAll(stagingDir)
+		s.rollbackNewUser(targetUser, newEntry)
+		restoreInvite()
+	}
+	if err := os.Chmod(stagingDir, 0o755); err != nil {
+		rollbackStage()
+		return "", "", fmt.Errorf("chmod staging directory %q: %w", stagingDir, err)
+	}
+
+	authData, err := config.MarshalUserAuth(newAuth)
+	if err != nil {
+		rollbackStage()
+		return "", "", fmt.Errorf("marshal config/users/%s/auth.yml: %w", targetUser, err)
+	}
+	cfgData, err := config.MarshalUserConfig(newCfg)
+	if err != nil {
+		rollbackStage()
+		return "", "", fmt.Errorf("marshal config/users/%s/config.yml: %w", targetUser, err)
+	}
+	cfgHash := sha256.Sum256(cfgData)
+
 	var dirSyncErr error
-	if err := s.writeUserAuthLocked(targetUser, newAuth); err != nil {
+	if err := WriteFileAtomic(filepath.Join(stagingDir, "auth.yml"), authData, 0o600); err != nil {
 		if !errors.Is(err, ErrDirSync) {
-			_ = os.RemoveAll(userDir)
-			s.rollbackNewUser(targetUser, newEntry)
-			restoreInvite()
+			rollbackStage()
 			return "", "", err
 		}
 		dirSyncErr = err
 	}
-	cfgHash, err := s.writeUserConfigLocked(targetUser, newCfg)
-	if err != nil {
+	if err := WriteFileAtomic(filepath.Join(stagingDir, "config.yml"), cfgData, 0o600); err != nil {
 		if !errors.Is(err, ErrDirSync) {
-			_ = os.RemoveAll(userDir)
-			s.rollbackNewUser(targetUser, newEntry)
-			restoreInvite()
+			rollbackStage()
 			return "", "", err
 		}
 		dirSyncErr = errors.Join(dirSyncErr, err)
+	}
+
+	userDir := s.paths.UserDir(targetUser)
+	if err := os.Rename(stagingDir, userDir); err != nil {
+		rollbackStage()
+		return "", "", fmt.Errorf("publish user directory %q: %w", userDir, err)
+	}
+	if err := syncDir(s.paths.UsersDir); err != nil {
+		dirSyncErr = errors.Join(dirSyncErr, fmt.Errorf("%w (%q): %w", ErrDirSync, s.paths.UsersDir, err))
 	}
 	newEntry.lastConfigHash = cfgHash
 	newEntry.mu.Unlock()
@@ -1403,8 +1436,10 @@ func (s *Store) deleteUser(username, expectedUserID string) error {
 	}
 
 	// Remove user directory (config, auth, lists) and log directory while keeping the username reserved.
+	// Rename config/users/<name>/ to a hidden sibling before recursive removal so a crash mid-delete
+	// never leaves a visible partial user directory that would block subsequent Store.Open calls.
 	var errs []error
-	if err := os.RemoveAll(s.paths.UserDir(username)); err != nil {
+	if err := removeDirAtomic(s.paths.UserDir(username)); err != nil {
 		errs = append(errs, err)
 	}
 	if err := os.RemoveAll(s.paths.UserLogsDir(username)); err != nil {

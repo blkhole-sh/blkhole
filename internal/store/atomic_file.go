@@ -191,6 +191,32 @@ func removeFileInRoot(dir, name string) error {
 	return nil
 }
 
+// removeDirAtomic moves dir to a hidden sibling name before recursive removal so a crash
+// mid-deletion never leaves a visible partial directory behind.
+func removeDirAtomic(dir string) error {
+	if _, err := os.Stat(dir); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+
+	suffix := make([]byte, 6)
+	if _, err := rand.Read(suffix); err != nil {
+		return os.RemoveAll(dir)
+	}
+	parent := filepath.Dir(dir)
+	trash := filepath.Join(parent, "."+filepath.Base(dir)+".deleting-"+hex.EncodeToString(suffix))
+	if err := os.Rename(dir, trash); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return os.RemoveAll(dir)
+	}
+	_ = syncDir(parent)
+	return os.RemoveAll(trash)
+}
+
 // syncDir fsyncs a directory, ignoring filesystems that do not support directory sync.
 func syncDir(dir string) error {
 	d, err := os.Open(dir)
