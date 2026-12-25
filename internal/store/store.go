@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"maps"
 	"os"
@@ -57,6 +58,8 @@ type UserSnapshot struct {
 	Auth     *config.UserAuth
 }
 
+const maxUserListFileBytes = 16 << 20
+
 type userEntry struct {
 	mu             sync.Mutex
 	gen            uint64
@@ -64,6 +67,7 @@ type userEntry struct {
 	cfg            *config.UserConfig
 	auth           *config.UserAuth
 	lastConfigHash [sha256.Size]byte
+	lastListHashes map[string][sha256.Size]byte
 	deleting       atomic.Bool
 	deleted        bool
 	cleaning       bool
@@ -250,6 +254,7 @@ func (s *Store) ReloadUserFromDisk(username string) (bool, error) {
 
 	entry.cfg = parsed
 	entry.lastConfigHash = sum
+	s.seedUserListHashesLocked(entry)
 	entry.mu.Unlock()
 
 	s.notifyChange()
@@ -341,6 +346,7 @@ func (s *Store) UpdateUserConfig(username string, mutate func(*config.UserConfig
 		return fmt.Errorf("devices must be modified via AddDevice or RemoveDevice")
 	}
 	global := s.GlobalConfig()
+	normalizeUserListSources(candidate)
 	if err := config.ValidateUserConfig(candidate, global); err != nil {
 		entry.mu.Unlock()
 		return err
@@ -358,6 +364,368 @@ func (s *Store) UpdateUserConfig(username string, mutate func(*config.UserConfig
 
 	s.notifyChange()
 	return nil
+}
+
+// SetUserList atomically creates or replaces a user list under entry.mu.
+// When fileRules != nil, it writes config/users/<username>/lists/<name>.yml (0600)
+// confined via os.OpenRoot, references ./lists/<name>.yml in config.yml, and rolls
+// back on error. When fileRules == nil, it cleans up any previously managed file
+// that is no longer referenced by any list in config.yml.
+func (s *Store) SetUserList(username, name string, def config.ListDef, fileRules *config.ListFile) error {
+	if err := config.ValidateListName(name); err != nil {
+		return err
+	}
+	entry, ok := s.lookupEntry(username)
+	if !ok {
+		return ErrUserNotFound
+	}
+
+	entry.mu.Lock()
+	if entry.deleted {
+		entry.mu.Unlock()
+		return ErrUserNotFound
+	}
+
+	candidate := cloneUserConfig(entry.cfg)
+	prevDef, hadPrev := candidate.Lists[name]
+	if candidate.Lists == nil {
+		candidate.Lists = make(map[string]config.ListDef)
+	}
+
+	var (
+		fileData []byte
+		filename string
+	)
+	if fileRules != nil {
+		if err := config.ValidateListFile(fileRules); err != nil {
+			entry.mu.Unlock()
+			return err
+		}
+		var err error
+		fileData, err = config.MarshalListFile(fileRules)
+		if err != nil {
+			entry.mu.Unlock()
+			return fmt.Errorf("marshal config/users/%s/lists/%s.yml: %w", username, name, err)
+		}
+		filename = name + ".yml"
+		candidate.Lists[name] = config.ListDef{
+			Source: config.UserListSource(name),
+			Block:  slices.Clone(def.Block),
+			Allow:  slices.Clone(def.Allow),
+		}
+	} else {
+		candidate.Lists[name] = config.ListDef{
+			Source: strings.TrimSpace(def.Source),
+			Block:  slices.Clone(def.Block),
+			Allow:  slices.Clone(def.Allow),
+		}
+	}
+
+	normalizeUserListSources(candidate)
+	if err := config.ValidateUserConfig(candidate, s.GlobalConfig()); err != nil {
+		entry.mu.Unlock()
+		return err
+	}
+
+	listsDir := s.paths.UserListsDir(username)
+	var dirSyncErr error
+
+	if fileRules != nil {
+		// Snapshot existing file bytes for rollback if config.yml write fails.
+		prevBytes, hadPrevFile, readErr := readFileInRoot(listsDir, filename, maxUserListFileBytes)
+		if readErr != nil {
+			entry.mu.Unlock()
+			return fmt.Errorf("read existing list file %q: %w", filename, readErr)
+		}
+
+		if err := WriteFileAtomicInRoot(listsDir, filename, fileData, 0o600); err != nil {
+			if !errors.Is(err, ErrDirSync) {
+				entry.mu.Unlock()
+				return err
+			}
+			dirSyncErr = err
+		}
+
+		cfgHash, cfgErr := s.writeUserConfigLocked(username, candidate)
+		if cfgErr != nil && !errors.Is(cfgErr, ErrDirSync) {
+			if hadPrevFile {
+				_ = WriteFileAtomicInRoot(listsDir, filename, prevBytes, 0o600)
+			} else {
+				_ = removeFileInRoot(listsDir, filename)
+			}
+			entry.mu.Unlock()
+			return cfgErr
+		}
+		if cfgErr != nil {
+			dirSyncErr = errors.Join(dirSyncErr, cfgErr)
+		}
+
+		entry.cfg = candidate
+		entry.lastConfigHash = cfgHash
+		if entry.lastListHashes == nil {
+			entry.lastListHashes = make(map[string][sha256.Size]byte)
+		}
+		entry.lastListHashes[filename] = sha256.Sum256(fileData)
+
+		// Clean up a differently named previous list file if no longer referenced.
+		if hadPrev {
+			if prevFile, ok := config.ParseUserListSource(prevDef.Source); ok && prevFile != filename && !isUserListFileReferenced(candidate, prevFile) {
+				_ = removeFileInRoot(listsDir, prevFile)
+				delete(entry.lastListHashes, prevFile)
+			}
+		}
+	} else {
+		cfgHash, cfgErr := s.writeUserConfigLocked(username, candidate)
+		if cfgErr != nil && !errors.Is(cfgErr, ErrDirSync) {
+			entry.mu.Unlock()
+			return cfgErr
+		}
+		dirSyncErr = cfgErr
+
+		entry.cfg = candidate
+		entry.lastConfigHash = cfgHash
+
+		// Clean up previously managed YAML file if no longer referenced by any list.
+		if hadPrev {
+			if prevFile, ok := config.ParseUserListSource(prevDef.Source); ok && !isUserListFileReferenced(candidate, prevFile) {
+				_ = removeFileInRoot(listsDir, prevFile)
+				delete(entry.lastListHashes, prevFile)
+			}
+		}
+	}
+
+	entry.mu.Unlock()
+	s.notifyChange()
+	return dirSyncErr
+}
+
+// DeleteUserList removes a user list from config.yml and cleans up its managed
+// lists/<name>.yml file when unreferenced. Refuses deletion if referenced by
+// baseline or any schedule.
+func (s *Store) DeleteUserList(username, name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return fmt.Errorf("list name is required")
+	}
+	entry, ok := s.lookupEntry(username)
+	if !ok {
+		return ErrUserNotFound
+	}
+
+	entry.mu.Lock()
+	if entry.deleted {
+		entry.mu.Unlock()
+		return ErrUserNotFound
+	}
+
+	prevDef, exists := entry.cfg.Lists[name]
+	if !exists {
+		entry.mu.Unlock()
+		return fmt.Errorf("user list %q not found", name)
+	}
+	if entry.cfg.Baseline != nil && slices.Contains(*entry.cfg.Baseline, name) {
+		entry.mu.Unlock()
+		return fmt.Errorf("cannot delete list %q: still referenced by baseline (update baseline first)", name)
+	}
+	for schedName, sched := range entry.cfg.Schedules {
+		if slices.Contains(sched.Lists, name) {
+			entry.mu.Unlock()
+			return fmt.Errorf("cannot delete list %q: still referenced by schedule %q (update or delete the schedule first)", name, schedName)
+		}
+	}
+
+	candidate := cloneUserConfig(entry.cfg)
+	delete(candidate.Lists, name)
+	normalizeUserListSources(candidate)
+	if err := config.ValidateUserConfig(candidate, s.GlobalConfig()); err != nil {
+		entry.mu.Unlock()
+		return err
+	}
+
+	cfgHash, cfgErr := s.writeUserConfigLocked(username, candidate)
+	if cfgErr != nil && !errors.Is(cfgErr, ErrDirSync) {
+		entry.mu.Unlock()
+		return cfgErr
+	}
+
+	entry.cfg = candidate
+	entry.lastConfigHash = cfgHash
+
+	var rmErr error
+	if prevFile, ok := config.ParseUserListSource(prevDef.Source); ok && !isUserListFileReferenced(candidate, prevFile) {
+		rmErr = removeFileInRoot(s.paths.UserListsDir(username), prevFile)
+		delete(entry.lastListHashes, prevFile)
+	}
+
+	entry.mu.Unlock()
+	s.notifyChange()
+	return errors.Join(cfgErr, rmErr)
+}
+
+// ReadUserListFile reads and parses a user-scoped YAML list file confined to
+// config/users/<username>/lists/ via os.OpenRoot.
+func (s *Store) ReadUserListFile(username, source string) (*config.ListFile, error) {
+	filename, ok := config.ParseUserListSource(strings.TrimSpace(source))
+	if !ok {
+		return nil, fmt.Errorf("invalid user list source %q", source)
+	}
+	entry, exists := s.lookupEntry(username)
+	if !exists {
+		return nil, ErrUserNotFound
+	}
+
+	entry.mu.Lock()
+	if entry.deleted {
+		entry.mu.Unlock()
+		return nil, ErrUserNotFound
+	}
+	data, found, err := readFileInRoot(s.paths.UserListsDir(username), filename, maxUserListFileBytes)
+	entry.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, os.ErrNotExist
+	}
+	return config.ParseListFile(data)
+}
+
+// SyncUserListHashes compares referenced config/users/<username>/lists/*.yml files
+// against their last recorded SHA-256 digests and reports whether any changed externally.
+func (s *Store) SyncUserListHashes(username string) bool {
+	entry, ok := s.lookupEntry(username)
+	if !ok {
+		return false
+	}
+
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	if entry.deleted || entry.deleting.Load() {
+		return false
+	}
+	return s.reconcileUserListHashesLocked(entry)
+}
+
+func (s *Store) seedUserListHashesLocked(entry *userEntry) {
+	_ = s.reconcileUserListHashesLocked(entry)
+}
+
+func (s *Store) reconcileUserListHashesLocked(entry *userEntry) bool {
+	referenced := referencedUserListFiles(entry.cfg)
+	if entry.lastListHashes == nil {
+		entry.lastListHashes = make(map[string][sha256.Size]byte)
+	}
+
+	// Drop digests for files no longer referenced by this user's config.
+	for fn := range entry.lastListHashes {
+		if _, keep := referenced[fn]; !keep {
+			delete(entry.lastListHashes, fn)
+		}
+	}
+	if len(referenced) == 0 {
+		return false
+	}
+
+	listsDir := s.paths.UserListsDir(entry.username)
+	root, err := os.OpenRoot(listsDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			changed := false
+			for fn := range referenced {
+				if _, had := entry.lastListHashes[fn]; had {
+					delete(entry.lastListHashes, fn)
+					changed = true
+				}
+			}
+			return changed
+		}
+		return false
+	}
+	defer root.Close()
+
+	changed := false
+	for fn := range referenced {
+		f, err := root.Open(fn)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				if _, had := entry.lastListHashes[fn]; had {
+					delete(entry.lastListHashes, fn)
+					changed = true
+				}
+			}
+			continue
+		}
+		data, readErr := io.ReadAll(io.LimitReader(f, maxUserListFileBytes+1))
+		_ = f.Close()
+		if readErr != nil || len(data) > maxUserListFileBytes {
+			continue
+		}
+		sum := sha256.Sum256(data)
+		if prev, had := entry.lastListHashes[fn]; !had || prev != sum {
+			entry.lastListHashes[fn] = sum
+			changed = true
+		}
+	}
+	return changed
+}
+
+func normalizeUserListSources(cfg *config.UserConfig) {
+	if cfg == nil {
+		return
+	}
+	for k, def := range cfg.Lists {
+		if fn, ok := config.ParseUserListSource(def.Source); ok {
+			def.Source = "./lists/" + fn
+			cfg.Lists[k] = def
+		}
+	}
+}
+
+func referencedUserListFiles(cfg *config.UserConfig) map[string]struct{} {
+	out := make(map[string]struct{})
+	if cfg == nil {
+		return out
+	}
+	for _, def := range cfg.Lists {
+		if fn, ok := config.ParseUserListSource(def.Source); ok {
+			out[fn] = struct{}{}
+		}
+	}
+	return out
+}
+
+func isUserListFileReferenced(cfg *config.UserConfig, filename string) bool {
+	_, ok := referencedUserListFiles(cfg)[filename]
+	return ok
+}
+
+func readFileInRoot(dir, name string, maxBytes int64) ([]byte, bool, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	defer root.Close()
+
+	f, err := root.Open(name)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	defer f.Close()
+
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, false, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, false, fmt.Errorf("file %q exceeds maximum size (%d bytes)", name, maxBytes)
+	}
+	return data, true, nil
 }
 
 // AddDevice adds a device to users/<username>.yml and generates its DNS hash in auth.yml.
@@ -1272,13 +1640,16 @@ func (s *Store) loadAllUsersFromDisk(global *config.GlobalConfig) error {
 			}
 		}
 
-		s.users[username] = &userEntry{
+		entry := &userEntry{
 			gen:            s.nextUserGen.Add(1),
 			username:       username,
 			cfg:            userCfg,
 			auth:           userAuth,
 			lastConfigHash: sha256.Sum256(cfgData),
+			lastListHashes: make(map[string][sha256.Size]byte),
 		}
+		s.seedUserListHashesLocked(entry)
+		s.users[username] = entry
 	}
 
 	return nil

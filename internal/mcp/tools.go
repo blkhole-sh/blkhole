@@ -50,7 +50,7 @@ func (rt *runtime) registerTools(srv *sdkmcp.Server) {
 
 	sdkmcp.AddTool(srv, &sdkmcp.Tool{
 		Name:        "set_list",
-		Description: "Create or replace a custom user blocklist using an HTTPS source URL and/or inline block/allow domain rules. Local file paths are not allowed.",
+		Description: "Create or replace a custom user blocklist. Supports inline rules or remote HTTPS source URLs (storage=\"inline\", default), or a dedicated per-user YAML domain list file (storage=\"file\"). Direct local file paths are not allowed.",
 	}, rt.handleSetList)
 
 	sdkmcp.AddTool(srv, &sdkmcp.Tool{
@@ -107,15 +107,22 @@ type scheduleView struct {
 	When    map[string]string `json:"when"`
 }
 
+type userListView struct {
+	Storage string   `json:"storage"` // "inline", "remote", or "file"
+	Source  string   `json:"source,omitempty"`
+	Block   []string `json:"block,omitempty"`
+	Allow   []string `json:"allow,omitempty"`
+}
+
 type userConfigView struct {
-	Timezone          string                    `json:"timezone"`
-	Logging           bool                      `json:"logging"`
-	Devices           map[string]config.OS      `json:"devices"`
-	Lists             map[string]config.ListDef `json:"lists"`
-	BaselineInherited bool                      `json:"baseline_inherited"`
-	Baseline          []string                  `json:"baseline"`
-	EffectiveBaseline []string                  `json:"effective_baseline"`
-	Schedules         map[string]scheduleView   `json:"schedules"`
+	Timezone          string                  `json:"timezone"`
+	Logging           bool                    `json:"logging"`
+	Devices           map[string]config.OS    `json:"devices"`
+	Lists             map[string]userListView `json:"lists"`
+	BaselineInherited bool                    `json:"baseline_inherited"`
+	Baseline          []string                `json:"baseline"`
+	EffectiveBaseline []string                `json:"effective_baseline"`
+	Schedules         map[string]scheduleView `json:"schedules"`
 }
 
 type serverCapabilitiesView struct {
@@ -180,9 +187,11 @@ func (rt *runtime) handleGetConfig(ctx context.Context, _ *sdkmcp.CallToolReques
 	if devices == nil {
 		devices = map[string]config.OS{}
 	}
-	lists := userCfg.Lists
-	if lists == nil {
-		lists = map[string]config.ListDef{}
+
+	// Render user lists with explicit storage type and file-backed rules without leaking host paths.
+	lists := make(map[string]userListView, len(userCfg.Lists))
+	for name, def := range userCfg.Lists {
+		lists[name] = rt.buildUserListView(username, def)
 	}
 
 	inherited := userCfg.Baseline == nil
@@ -223,6 +232,36 @@ func (rt *runtime) handleGetConfig(ctx context.Context, _ *sdkmcp.CallToolReques
 		},
 	}
 	return nil, out, nil
+}
+
+func (rt *runtime) buildUserListView(username string, def config.ListDef) userListView {
+	if config.IsRemoteSource(def.Source) {
+		return userListView{
+			Storage: "remote",
+			Source:  def.Source,
+			Block:   slices.Clone(def.Block),
+			Allow:   slices.Clone(def.Allow),
+		}
+	}
+	if _, ok := config.ParseUserListSource(def.Source); ok {
+		var block, allow []string
+		if lf, err := rt.store.ReadUserListFile(username, def.Source); err == nil && lf != nil {
+			block = slices.Clone(lf.Block)
+			allow = slices.Clone(lf.Allow)
+		}
+		block = append(block, def.Block...)
+		allow = append(allow, def.Allow...)
+		return userListView{
+			Storage: "file",
+			Block:   block,
+			Allow:   allow,
+		}
+	}
+	return userListView{
+		Storage: "inline",
+		Block:   slices.Clone(def.Block),
+		Allow:   slices.Clone(def.Allow),
+	}
 }
 
 // get_device_setup tool types and handler.
@@ -400,15 +439,16 @@ func (rt *runtime) handleAddDevice(ctx context.Context, _ *sdkmcp.CallToolReques
 // set_list tool types and handler.
 
 type setListInput struct {
-	Name   string   `json:"name" jsonschema:"Custom list name (lowercase alphanumeric and hyphens, 1-63 chars, starting with a letter or digit)"`
-	Source string   `json:"source,omitempty" jsonschema:"Optional HTTPS URL to a remote blocklist (local file paths are rejected)"`
-	Block  []string `json:"block,omitempty" jsonschema:"Optional inline domains to block"`
-	Allow  []string `json:"allow,omitempty" jsonschema:"Optional inline domains to allow (overrides blocks)"`
+	Name    string   `json:"name" jsonschema:"Custom list name (lowercase alphanumeric and hyphens, 1-63 chars, starting with a letter or digit)"`
+	Storage string   `json:"storage,omitempty" jsonschema:"Storage mode: \"inline\" (default, stored in user config.yml or remote HTTPS source) or \"file\" (stored in a dedicated per-user YAML file)"`
+	Source  string   `json:"source,omitempty" jsonschema:"Optional HTTPS URL to a remote blocklist (only valid when storage is \"inline\"; local file paths are rejected)"`
+	Block   []string `json:"block,omitempty" jsonschema:"Optional domains to block"`
+	Allow   []string `json:"allow,omitempty" jsonschema:"Optional domains to allow (overrides blocks)"`
 }
 
 type setListOutput struct {
-	Name string         `json:"name"`
-	List config.ListDef `json:"list"`
+	Name string       `json:"name"`
+	List userListView `json:"list"`
 }
 
 func (rt *runtime) handleSetList(ctx context.Context, _ *sdkmcp.CallToolRequest, in setListInput) (*sdkmcp.CallToolResult, setListOutput, error) {
@@ -421,31 +461,68 @@ func (rt *runtime) handleSetList(ctx context.Context, _ *sdkmcp.CallToolRequest,
 		return nil, setListOutput{}, err
 	}
 
+	storage := strings.ToLower(strings.TrimSpace(in.Storage))
+	if storage == "" {
+		storage = "inline"
+	}
 	source := strings.TrimSpace(in.Source)
-	if source != "" {
-		// Enforce HTTPS-only public URLs (rejecting local file paths and private/loopback hosts).
-		if err := services.ValidateRemoteListURL(source); err != nil {
+
+	switch storage {
+	case "file":
+		if source != "" {
+			return nil, setListOutput{}, errors.New("source URL cannot be used with storage=\"file\"")
+		}
+		fileRules := &config.ListFile{
+			Block: slices.Clone(in.Block),
+			Allow: slices.Clone(in.Allow),
+		}
+		if err := config.ValidateListFile(fileRules); err != nil {
 			return nil, setListOutput{}, err
 		}
-	}
-
-	def := config.ListDef{
-		Source: source,
-		Block:  slices.Clone(in.Block),
-		Allow:  slices.Clone(in.Allow),
-	}
-
-	if err := rt.store.UpdateUserConfig(username, func(cfg *config.UserConfig) error {
-		if cfg.Lists == nil {
-			cfg.Lists = make(map[string]config.ListDef)
+		if err := rt.store.SetUserList(username, name, config.ListDef{}, fileRules); err != nil {
+			return nil, setListOutput{}, err
 		}
-		cfg.Lists[name] = def
-		return nil
-	}); err != nil {
-		return nil, setListOutput{}, err
-	}
+		return nil, setListOutput{
+			Name: name,
+			List: userListView{
+				Storage: "file",
+				Block:   fileRules.Block,
+				Allow:   fileRules.Allow,
+			},
+		}, nil
 
-	return nil, setListOutput{Name: name, List: def}, nil
+	case "inline":
+		if source != "" {
+			// Enforce HTTPS-only public URLs (rejecting local file paths and private/loopback hosts).
+			if err := services.ValidateRemoteListURL(source); err != nil {
+				return nil, setListOutput{}, err
+			}
+		}
+		def := config.ListDef{
+			Source: source,
+			Block:  slices.Clone(in.Block),
+			Allow:  slices.Clone(in.Allow),
+		}
+		if err := rt.store.SetUserList(username, name, def, nil); err != nil {
+			return nil, setListOutput{}, err
+		}
+		outStorage := "inline"
+		if source != "" {
+			outStorage = "remote"
+		}
+		return nil, setListOutput{
+			Name: name,
+			List: userListView{
+				Storage: outStorage,
+				Source:  source,
+				Block:   def.Block,
+				Allow:   def.Allow,
+			},
+		}, nil
+
+	default:
+		return nil, setListOutput{}, fmt.Errorf("invalid storage %q (expected \"inline\" or \"file\")", in.Storage)
+	}
 }
 
 // delete_list tool types and handler.
@@ -468,22 +545,7 @@ func (rt *runtime) handleDeleteList(ctx context.Context, _ *sdkmcp.CallToolReque
 		return nil, deleteListOutput{}, errors.New("list name is required")
 	}
 
-	if err := rt.store.UpdateUserConfig(username, func(cfg *config.UserConfig) error {
-		if _, exists := cfg.Lists[name]; !exists {
-			return fmt.Errorf("user list %q not found", name)
-		}
-		// Reject deletion while referenced by baseline or any schedule so rules never silently break.
-		if cfg.Baseline != nil && slices.Contains(*cfg.Baseline, name) {
-			return fmt.Errorf("cannot delete list %q: still referenced by baseline (update baseline first)", name)
-		}
-		for schedName, sched := range cfg.Schedules {
-			if slices.Contains(sched.Lists, name) {
-				return fmt.Errorf("cannot delete list %q: still referenced by schedule %q (update or delete the schedule first)", name, schedName)
-			}
-		}
-		delete(cfg.Lists, name)
-		return nil
-	}); err != nil {
+	if err := rt.store.DeleteUserList(username, name); err != nil {
 		return nil, deleteListOutput{}, err
 	}
 

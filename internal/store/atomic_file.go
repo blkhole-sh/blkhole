@@ -70,6 +70,80 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
+// WriteFileAtomicInRoot atomically writes name inside dir using os.OpenRoot so
+// escaping symlinks or path traversal outside dir are blocked at the OS layer.
+func WriteFileAtomicInRoot(dir, name string, data []byte, perm os.FileMode) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create dir %q: %w", dir, err)
+	}
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return fmt.Errorf("open root %q: %w", dir, err)
+	}
+	defer root.Close()
+
+	suffix := make([]byte, 6)
+	if _, err := rand.Read(suffix); err != nil {
+		return fmt.Errorf("generate temp suffix: %w", err)
+	}
+	tmpName := "." + name + ".tmp." + hex.EncodeToString(suffix)
+
+	f, err := root.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
+	if err != nil {
+		return fmt.Errorf("create temp file %q in %q: %w", tmpName, dir, err)
+	}
+
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = root.Remove(tmpName)
+		}
+	}()
+
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("write temp file %q: %w", tmpName, err)
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("sync temp file %q: %w", tmpName, err)
+	}
+	if err := f.Chmod(perm); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("chmod temp file %q: %w", tmpName, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close temp file %q: %w", tmpName, err)
+	}
+
+	if err := root.Rename(tmpName, name); err != nil {
+		return fmt.Errorf("rename %q -> %q in %q: %w", tmpName, name, dir, err)
+	}
+	cleanup = false
+
+	if err := syncDir(dir); err != nil {
+		return fmt.Errorf("%w (%q): %w", ErrDirSync, dir, err)
+	}
+	return nil
+}
+
+// removeFileInRoot removes name inside dir using os.OpenRoot, ignoring missing dir/file.
+func removeFileInRoot(dir, name string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer root.Close()
+	if err := root.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 // syncDir fsyncs a directory, ignoring filesystems that do not support directory sync.
 func syncDir(dir string) error {
 	d, err := os.Open(dir)

@@ -186,7 +186,7 @@ func (l ListDef) MarshalYAML() ([]byte, error) {
 	})
 }
 
-// ListFile represents a standalone local .yml/.yaml blocklist file referenced from config.yml.
+// ListFile represents a standalone local .yml/.yaml blocklist file.
 type ListFile struct {
 	Block []string `yaml:"block,omitempty"`
 	Allow []string `yaml:"allow,omitempty"`
@@ -403,6 +403,11 @@ func ParseListFile(data []byte) (*ListFile, error) {
 		return nil, err
 	}
 	return lf, nil
+}
+
+// MarshalListFile serializes a standalone YAML ListFile cleanly.
+func MarshalListFile(lf *ListFile) ([]byte, error) {
+	return yaml.Marshal(lf)
 }
 
 // MarshalUserConfig serializes a UserConfig cleanly to YAML.

@@ -1208,3 +1208,159 @@ func TestCompleteInviteRegistrationRollbackRemovesUserDir(t *testing.T) {
 		t.Fatal("invite should be restored after rollback")
 	}
 }
+
+func TestUserYAMLListsCRUDRollbackAndWatcher(t *testing.T) {
+	paths := testPaths(t)
+	if err := WriteFileAtomic(paths.ConfigPath, []byte("settings:\n  upstream: 1.1.1.1:53\nlists: {}\nbaseline: []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var onChangeCount atomic.Int32
+	s, err := Open(paths, Options{
+		OnChange: func() { onChangeCount.Add(1) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	inv, _ := s.CreateInvite(InviteNew, "ari", time.Hour)
+	if _, _, err := s.CompleteInviteRegistration(inv.Hash, "", "", samplePasskey("pk1", "Mac")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start watcher BEFORE config/users/ari/lists/ exists to verify pending-ancestor watch registration.
+	w, err := NewWatcher(s, 40*time.Millisecond)
+	if err != nil {
+		t.Fatalf("NewWatcher: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	w.Start(ctx)
+	defer func() { _ = w.Close() }()
+	time.Sleep(50 * time.Millisecond)
+
+	// 1. SetUserList with fileRules creates lists/focus.yml (0600), normalizes source, and triggers exactly 1 OnChange.
+	beforeCreate := onChangeCount.Load()
+	if err := s.SetUserList("ari", "focus", config.ListDef{}, &config.ListFile{
+		Block: []string{"youtube.com"},
+		Allow: []string{"music.youtube.com"},
+	}); err != nil {
+		t.Fatalf("SetUserList(file): %v", err)
+	}
+	listPath := filepath.Join(paths.UserListsDir("ari"), "focus.yml")
+	if info, err := os.Stat(listPath); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("lists/focus.yml stat err=%v perms=%v, want 0600", err, info)
+	}
+	uCfg, _, err := s.GetUser("ari")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := uCfg.Lists["focus"].Source; got != "./lists/focus.yml" {
+		t.Fatalf("user list source = %q, want ./lists/focus.yml", got)
+	}
+	lf, err := s.ReadUserListFile("ari", "./lists/focus.yml")
+	if err != nil || !slices.Equal(lf.Block, []string{"youtube.com"}) || !slices.Equal(lf.Allow, []string{"music.youtube.com"}) {
+		t.Fatalf("ReadUserListFile = %+v, %v", lf, err)
+	}
+
+	// Verify no duplicate reload from watcher after self-write (wait past debounce).
+	time.Sleep(200 * time.Millisecond)
+	if got := onChangeCount.Load() - beforeCreate; got != 1 {
+		t.Fatalf("SetUserList(file) triggered %d OnChange calls, want exactly 1", got)
+	}
+
+	// 2. Manual external edit to config/users/ari/lists/focus.yml triggers live reload via watcher.
+	beforeExt := onChangeCount.Load()
+	if err := WriteFileAtomic(listPath, []byte("block:\n  - youtube.com\n  - reddit.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		return onChangeCount.Load() > beforeExt
+	}, "manual edit to config/users/ari/lists/focus.yml did not trigger OnChange")
+
+	// 3. Server self-update via SetUserList triggers exactly 1 OnChange (deduped via SHA-256).
+	beforeSelfUpdate := onChangeCount.Load()
+	if err := s.SetUserList("ari", "focus", config.ListDef{}, &config.ListFile{
+		Block: []string{"tiktok.com"},
+	}); err != nil {
+		t.Fatalf("SetUserList(update): %v", err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if got := onChangeCount.Load() - beforeSelfUpdate; got != 1 {
+		t.Fatalf("SetUserList(update) triggered %d OnChange calls, want exactly 1", got)
+	}
+
+	// 4. UpdateUserConfig normalizes lists/focus.yml -> ./lists/focus.yml on write.
+	if err := s.UpdateUserConfig("ari", func(c *config.UserConfig) error {
+		c.Lists["alias-focus"] = config.ListDef{Source: "lists/focus.yml"}
+		return nil
+	}); err != nil {
+		t.Fatalf("UpdateUserConfig(normalize): %v", err)
+	}
+	uCfg, _, _ = s.GetUser("ari")
+	if got := uCfg.Lists["alias-focus"].Source; got != "./lists/focus.yml" {
+		t.Fatalf("normalized source = %q, want ./lists/focus.yml", got)
+	}
+
+	// 5. Switching "focus" to inline keeps lists/focus.yml while "alias-focus" still references it.
+	if err := s.SetUserList("ari", "focus", config.ListDef{Block: []string{"inline.example"}}, nil); err != nil {
+		t.Fatalf("SetUserList(inline while aliased): %v", err)
+	}
+	if _, err := os.Stat(listPath); err != nil {
+		t.Fatalf("lists/focus.yml should remain while alias-focus references it: %v", err)
+	}
+
+	// Deleting "alias-focus" removes lists/focus.yml now that nothing references it.
+	beforeDel := onChangeCount.Load()
+	if err := s.DeleteUserList("ari", "alias-focus"); err != nil {
+		t.Fatalf("DeleteUserList(alias-focus): %v", err)
+	}
+	if _, err := os.Stat(listPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected lists/focus.yml removed after last reference deleted, err=%v", err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if got := onChangeCount.Load() - beforeDel; got != 1 {
+		t.Fatalf("DeleteUserList triggered %d OnChange calls, want exactly 1", got)
+	}
+
+	// 6. DeleteUserList refuses deletion while referenced by baseline or schedule.
+	if err := s.SetUserList("ari", "guarded", config.ListDef{}, &config.ListFile{Block: []string{"a.example"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateUserConfig("ari", func(c *config.UserConfig) error {
+		b := []string{"guarded"}
+		c.Baseline = &b
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteUserList("ari", "guarded"); err == nil {
+		t.Fatal("expected DeleteUserList to fail while referenced by baseline")
+	}
+	guardedPath := filepath.Join(paths.UserListsDir("ari"), "guarded.yml")
+	if _, err := os.Stat(guardedPath); err != nil {
+		t.Fatalf("guarded.yml should remain after rejected delete: %v", err)
+	}
+
+	// Switching guarded from file -> inline cleans up guarded.yml cleanly even while referenced by baseline.
+	if err := s.SetUserList("ari", "guarded", config.ListDef{Block: []string{"b.example"}}, nil); err != nil {
+		t.Fatalf("SetUserList(file->inline): %v", err)
+	}
+	if _, err := os.Stat(guardedPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected guarded.yml removed after switching to inline, err=%v", err)
+	}
+
+	// 7. Rollback: if config.yml write fails, newly written list file is rolled back cleanly.
+	if err := os.Remove(paths.UserConfigPath("ari")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(paths.UserConfigPath("ari"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetUserList("ari", "rollback-me", config.ListDef{}, &config.ListFile{Block: []string{"rb.example"}}); err == nil {
+		t.Fatal("expected SetUserList to fail when config.yml target is a directory")
+	}
+	if _, err := os.Stat(filepath.Join(paths.UserListsDir("ari"), "rollback-me.yml")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected rollback-me.yml removed on config.yml write failure, err=%v", err)
+	}
+}

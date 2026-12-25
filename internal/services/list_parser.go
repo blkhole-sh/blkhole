@@ -156,6 +156,28 @@ func ParseYAMLListRules(r io.Reader) ([]ListRule, error) {
 	return entries, nil
 }
 
+// LoadUserListFile reads and parses a user-scoped YAML list file strictly confined
+// to userListsDir via os.OpenRoot (blocking traversal, non-.yml files, and escaping symlinks).
+func LoadUserListFile(userListsDir, source string) ([]ListRule, error) {
+	filename, ok := config.ParseUserListSource(strings.TrimSpace(source))
+	if !ok {
+		return nil, fmt.Errorf("invalid user list source %q (expected ./lists/<list-name>.yml)", source)
+	}
+	root, err := os.OpenRoot(userListsDir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+
+	f, err := root.Open(filename)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	return ParseYAMLListRules(f)
+}
+
 // ListLoader fetches and parses ListDef sources (HTTPS URLs and admin local files)
 // without coupling to any database repository.
 type ListLoader struct {
