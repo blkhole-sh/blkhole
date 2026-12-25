@@ -479,8 +479,11 @@ func TestMCPAllToolsAndTenantIsolation(t *testing.T) {
 			break
 		}
 	}
+	seenDomains := map[string]int{}
 	for _, entry := range rawLogs.Entries {
-		switch entry["domain"] {
+		domain, _ := entry["domain"].(string)
+		seenDomains[domain]++
+		switch domain {
 		case "ads.example.com":
 			if entry["list"] != "ads" || entry["source"] != "baseline" || entry["rule"] != "example.com" {
 				t.Fatalf("blocked entry missing rule context: %+v", entry)
@@ -494,6 +497,9 @@ func TestMCPAllToolsAndTenantIsolation(t *testing.T) {
 		default:
 			t.Fatalf("unexpected get_logs entry: %+v", entry)
 		}
+	}
+	if seenDomains["ads.example.com"] != 1 || seenDomains["docs.example.com"] != 1 {
+		t.Fatalf("expected one get_logs entry per fixture domain, got %v", seenDomains)
 	}
 	_, statsOut := callToolJSON[querylog.StatsResult](t, ari, "get_stats", map[string]any{"group_by": "domain"})
 	if statsOut.TotalQueries != 2 || statsOut.BlockedTotal != 1 || statsOut.Timezone != "Europe/Berlin" {

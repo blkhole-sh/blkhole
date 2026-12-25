@@ -640,8 +640,8 @@ func TestEngineLegacyMixedAndNewParquetSchema(t *testing.T) {
 			if e := byDomain["music.youtube.com"]; e.Blocked || e.List != "deep-work" || e.Source != "schedule:focus" || e.Rule != "music.youtube.com" {
 				t.Fatalf("%s allow-rule row = %+v", phase, e)
 			}
-			if e := byDomain["plain.example"]; e.Blocked || e.List != "" || e.Source != "" || e.Rule != "" {
-				t.Fatalf("%s unmatched allowed row = %+v", phase, e)
+			if e, ok := byDomain["plain.example"]; !ok || e.Blocked || e.List != "" || e.Source != "" || e.Rule != "" {
+				t.Fatalf("%s unmatched allowed row = (%+v, ok=%v)", phase, e, ok)
 			}
 			stats, err := eng.GetStats("ari", StatsOptions{GroupBy: "device"})
 			if err != nil || stats.TotalQueries != 4 || stats.BlockedTotal != 2 {
