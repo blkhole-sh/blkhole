@@ -33,6 +33,9 @@ type Entry struct {
 	Device  string `parquet:"device" json:"device"`
 	Domain  string `parquet:"domain" json:"domain"`
 	Blocked bool   `parquet:"blocked" json:"blocked"`
+	List    string `parquet:"list,optional" json:"list,omitempty"`
+	Source  string `parquet:"source,optional" json:"source,omitempty"`
+	Rule    string `parquet:"rule,optional" json:"rule,omitempty"`
 }
 
 // Options configures the Parquet query log Engine.
@@ -156,7 +159,7 @@ func (e *Engine) LogsDir() string { return e.logsDir }
 func (e *Engine) DroppedCount() int64 { return e.dropped.Load() }
 
 // Enqueue submits a query log event without blocking (implements services.QueryLogSink).
-func (e *Engine) Enqueue(username, device, domain string, blocked bool) {
+func (e *Engine) Enqueue(username, device, domain string, blocked bool, list, source, rule string) {
 	if username == "" || domain == "" {
 		return
 	}
@@ -172,6 +175,9 @@ func (e *Engine) Enqueue(username, device, domain string, blocked bool) {
 			Device:  device,
 			Domain:  domain,
 			Blocked: blocked,
+			List:    list,
+			Source:  source,
+			Rule:    rule,
 		},
 	}
 	select {

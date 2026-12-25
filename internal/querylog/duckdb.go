@@ -169,8 +169,27 @@ func buildSandboxedSQLScript(absUserDir string, absFiles []string, cleanedUserSQ
 	return fmt.Sprintf(
 		"%s"+
 			"CREATE VIEW logs AS\n"+
-			"  SELECT to_timestamp(ts) AS ts, device, domain, blocked\n"+
-			"  FROM read_parquet([%s], union_by_name=false);\n"+
+			"  SELECT\n"+
+			"    to_timestamp(ts) AS ts,\n"+
+			"    device,\n"+
+			"    domain,\n"+
+			"    blocked,\n"+
+			"    COALESCE(list, '') AS list,\n"+
+			"    COALESCE(source, '') AS source,\n"+
+			"    COALESCE(rule, '') AS rule\n"+
+			"  FROM (\n"+
+			"    SELECT\n"+
+			"      CAST(NULL AS BIGINT) AS ts,\n"+
+			"      CAST(NULL AS VARCHAR) AS device,\n"+
+			"      CAST(NULL AS VARCHAR) AS domain,\n"+
+			"      CAST(NULL AS BOOLEAN) AS blocked,\n"+
+			"      CAST(NULL AS VARCHAR) AS list,\n"+
+			"      CAST(NULL AS VARCHAR) AS source,\n"+
+			"      CAST(NULL AS VARCHAR) AS rule\n"+
+			"    WHERE false\n"+
+			"    UNION ALL BY NAME\n"+
+			"    SELECT * FROM read_parquet([%s], union_by_name=true)\n"+
+			"  );\n"+
 			"SELECT * FROM (\n%s\n) AS _blkhole_q LIMIT %d;\n",
 		buildDuckDBSandboxPreamble(absUserDir),
 		strings.Join(quotedFiles, ", "),

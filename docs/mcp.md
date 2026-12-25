@@ -73,7 +73,7 @@ MCP never exposes destructive or security-sensitive actions. These require a Pas
 When the `duckdb` CLI is installed (included in the `duckdb` and `full` Docker targets), `query_logs` exposes a read-only view over your Parquet files:
 
 ```text
-logs(ts TIMESTAMP, device VARCHAR, domain VARCHAR, blocked BOOLEAN)
+logs(ts TIMESTAMP, device VARCHAR, domain VARCHAR, blocked BOOLEAN, list VARCHAR, source VARCHAR, rule VARCHAR)
 ```
 
 Each query runs in an isolated in-memory process with a 5-second timeout, 128 MB RAM limit, 2 threads, 500-row cap, 1 MiB output limit, and file access locked strictly to your own log directory.

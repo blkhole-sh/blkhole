@@ -25,7 +25,7 @@ func TestEngineNonBlockingEnqueueAndGracefulDrain(t *testing.T) {
 		Now:       func() time.Time { return fixed },
 	})
 	for i := 0; i < 10; i++ {
-		tiny.Enqueue("ari", "macbook", "example.com", false)
+		tiny.Enqueue("ari", "macbook", "example.com", false, "", "", "")
 	}
 	if tiny.DroppedCount() != 8 {
 		t.Fatalf("DroppedCount = %d, want 8", tiny.DroppedCount())
@@ -41,7 +41,7 @@ func TestEngineNonBlockingEnqueueAndGracefulDrain(t *testing.T) {
 	})
 	eng.Start(context.Background())
 	for i := 0; i < 40; i++ {
-		eng.Enqueue("ari", "iphone", "tracker.example", i%2 == 0)
+		eng.Enqueue("ari", "iphone", "tracker.example", i%2 == 0, "ads", "baseline", "tracker.example")
 	}
 	eng.Stop()
 
@@ -73,8 +73,8 @@ func TestEngineFlushUserAndDeletedUserSkipped(t *testing.T) {
 	})
 
 	// Freshly enqueued entries become immediately visible via GetLogs (which calls FlushUser).
-	eng.Enqueue("ari", "macbook", "ads.example", true)
-	eng.Enqueue("ari", "macbook", "docs.example", false)
+	eng.Enqueue("ari", "macbook", "ads.example", true, "ads", "baseline", "ads.example")
+	eng.Enqueue("ari", "macbook", "docs.example", false, "", "", "")
 
 	got, err := eng.GetLogs("ari", LogFilter{})
 	if err != nil {
@@ -89,7 +89,7 @@ func TestEngineFlushUserAndDeletedUserSkipped(t *testing.T) {
 	if err := eng.DeleteUserLogs("ari"); err != nil {
 		t.Fatalf("DeleteUserLogs: %v", err)
 	}
-	eng.Enqueue("ari", "macbook", "after-delete.example", true)
+	eng.Enqueue("ari", "macbook", "after-delete.example", true, "ads", "baseline", "after-delete.example")
 	if err := eng.FlushUser("ari"); err != nil {
 		t.Fatalf("FlushUser deleted: %v", err)
 	}
@@ -122,26 +122,26 @@ func TestEngineDailyCompactionAndRetention(t *testing.T) {
 
 	// Day 1 (2026-12-16): 1 batch (will be pruned when retention=3 and today=2026-12-21).
 	setNow(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
-	eng.Enqueue("ari", "macbook", "old.example", true)
+	eng.Enqueue("ari", "macbook", "old.example", true, "ads", "baseline", "old.example")
 	if err := eng.FlushUser("ari"); err != nil {
 		t.Fatal(err)
 	}
 
 	// Day 2 (2026-12-20): 2 separate batch files (will be compacted into 2026-12-20.parquet).
 	setNow(time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC))
-	eng.Enqueue("ari", "macbook", "day2-a.example", true)
+	eng.Enqueue("ari", "macbook", "day2-a.example", true, "ads", "baseline", "day2-a.example")
 	if err := eng.FlushUser("ari"); err != nil {
 		t.Fatal(err)
 	}
 	setNow(time.Date(2026, 12, 20, 15, 0, 0, 0, time.UTC))
-	eng.Enqueue("ari", "iphone", "day2-b.example", false)
+	eng.Enqueue("ari", "iphone", "day2-b.example", false, "", "", "")
 	if err := eng.FlushUser("ari"); err != nil {
 		t.Fatal(err)
 	}
 
 	// Today (2026-12-21): live batch folder (must NOT be compacted yet).
 	setNow(time.Date(2026, 12, 21, 8, 0, 0, 0, time.UTC))
-	eng.Enqueue("ari", "iphone", "today.example", false)
+	eng.Enqueue("ari", "iphone", "today.example", false, "", "", "")
 	if err := eng.FlushUser("ari"); err != nil {
 		t.Fatal(err)
 	}
@@ -199,8 +199,8 @@ func TestEngineGetLogsGetStatsTimezoneAndExport(t *testing.T) {
 	// Write yesterday's logs and compact them, then write today's live logs.
 	// 2026-12-20 23:30 UTC == 2026-12-21 00:30 Europe/Berlin (UTC+1)!
 	now = time.Date(2026, 12, 20, 23, 30, 0, 0, time.UTC)
-	eng.Enqueue("ari", "macbook", "ads.example.com", true)
-	eng.Enqueue("ari", "macbook", "ads.example.com", true)
+	eng.Enqueue("ari", "macbook", "ads.example.com", true, "ads", "baseline", "example.com")
+	eng.Enqueue("ari", "macbook", "ads.example.com", true, "ads", "baseline", "example.com")
 	if err := eng.FlushUser("ari"); err != nil {
 		t.Fatal(err)
 	}
@@ -209,8 +209,8 @@ func TestEngineGetLogsGetStatsTimezoneAndExport(t *testing.T) {
 	if err := eng.CompactAndPrune(); err != nil {
 		t.Fatal(err)
 	}
-	eng.Enqueue("ari", "iphone", "news.example.com", false)
-	eng.Enqueue("ari", "iphone", "tracker.ads.net", true)
+	eng.Enqueue("ari", "iphone", "news.example.com", false, "", "", "")
+	eng.Enqueue("ari", "iphone", "tracker.ads.net", true, "trackers", "schedule:focus", "ads.net")
 
 	// GetLogs across compacted + live batch files, newest-first.
 	all, err := eng.GetLogs("ari", LogFilter{})
@@ -315,7 +315,7 @@ func TestEngineDeleteUserLogsUnderConcurrentTraffic(t *testing.T) {
 				case <-stop:
 					return
 				default:
-					eng.Enqueue("ari", "macbook", "example.com", false)
+					eng.Enqueue("ari", "macbook", "example.com", false, "", "", "")
 				}
 			}
 		}()
@@ -359,9 +359,9 @@ func TestEngineFractionalFromLowerBoundNotRoundedDown(t *testing.T) {
 	})
 
 	now = time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
-	eng.Enqueue("ari", "macbook", "before.example", true)
+	eng.Enqueue("ari", "macbook", "before.example", true, "ads", "baseline", "before.example")
 	now = time.Date(2026, 12, 21, 12, 0, 1, 0, time.UTC)
-	eng.Enqueue("ari", "macbook", "after.example", true)
+	eng.Enqueue("ari", "macbook", "after.example", true, "ads", "baseline", "after.example")
 
 	// Fractional lower bound 12:00:00.500Z must NOT include 12:00:00Z.
 	from := time.Date(2026, 12, 21, 12, 0, 0, 500_000_000, time.UTC)
@@ -401,9 +401,9 @@ func TestEngineFlushRetainsOnlyUnwrittenDaysOnPartialFailure(t *testing.T) {
 
 	// Enqueue entries on two separate UTC days.
 	now = time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
-	eng.Enqueue("ari", "macbook", "day1.example", false)
+	eng.Enqueue("ari", "macbook", "day1.example", false, "", "", "")
 	now = time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
-	eng.Enqueue("ari", "macbook", "day2.example", true)
+	eng.Enqueue("ari", "macbook", "day2.example", true, "ads", "baseline", "day2.example")
 
 	// Block only day2's directory by placing a regular file where logs/ari/2026-12-21 should be.
 	userDir := filepath.Join(logsDir, "ari")
@@ -509,4 +509,182 @@ func TestEngineCompactionCrashRecoveryAndStaleTempCleanup(t *testing.T) {
 	if _, err := os.Stat(freshTmp); err != nil {
 		t.Fatalf("expected fresh temp file kept, err=%v", err)
 	}
+}
+
+// legacyEntry represents the pre-#223 4-column Parquet row schema.
+type legacyEntry struct {
+	TS      int64  `parquet:"ts"`
+	Device  string `parquet:"device"`
+	Domain  string `parquet:"domain"`
+	Blocked bool   `parquet:"blocked"`
+}
+
+func writeLegacyParquet(t *testing.T, targetPath string, rows []legacyEntry) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(targetPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pw := parquet.NewGenericWriter[legacyEntry](f, parquet.Compression(&parquet.Zstd))
+	if _, err := pw.Write(rows); err != nil {
+		_ = pw.Close()
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := pw.Close(); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEngineLegacyMixedAndNewParquetSchema(t *testing.T) {
+	dayOld := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	dayNow := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+
+	readExported := func(t *testing.T, eng *Engine) []Entry {
+		t.Helper()
+		var buf bytes.Buffer
+		n, err := eng.ExportParquet(t.Context(), &buf, "ari", nil, nil)
+		if err != nil {
+			t.Fatalf("ExportParquet: %v", err)
+		}
+		reader := parquet.NewGenericReader[Entry](bytes.NewReader(buf.Bytes()))
+		defer func() { _ = reader.Close() }()
+		out := make([]Entry, n+4)
+		gotN, _ := reader.Read(out)
+		if gotN != n {
+			t.Fatalf("exported readable rows = %d, want %d", gotN, n)
+		}
+		return out[:gotN]
+	}
+
+	// (a) Legacy 4-column Parquet files only.
+	t.Run("legacy_only", func(t *testing.T) {
+		logsDir := t.TempDir()
+		eng := NewEngine(Options{
+			LogsDir: logsDir,
+			Now:     func() time.Time { return dayNow },
+		})
+		writeLegacyParquet(t, filepath.Join(logsDir, "ari", "2026-12-20", "1001.parquet"), []legacyEntry{
+			{TS: dayOld.Unix(), Device: "macbook", Domain: "legacy-blocked.example", Blocked: true},
+			{TS: dayOld.Add(time.Second).Unix(), Device: "macbook", Domain: "legacy-ok.example", Blocked: false},
+		})
+
+		logs, err := eng.GetLogs("ari", LogFilter{})
+		if err != nil || len(logs) != 2 {
+			t.Fatalf("GetLogs legacy = (%+v, %v), want 2 rows", logs, err)
+		}
+		for _, row := range logs {
+			if row.List != "" || row.Source != "" || row.Rule != "" {
+				t.Fatalf("legacy row should decode empty rule fields, got %+v", row)
+			}
+		}
+		stats, err := eng.GetStats("ari", StatsOptions{GroupBy: "domain"})
+		if err != nil || stats.TotalQueries != 2 || stats.BlockedTotal != 1 {
+			t.Fatalf("GetStats legacy = (%+v, %v)", stats, err)
+		}
+		if exported := readExported(t, eng); len(exported) != 2 {
+			t.Fatalf("ExportParquet legacy len = %d, want 2", len(exported))
+		}
+		if err := eng.CompactAndPrune(); err != nil {
+			t.Fatalf("CompactAndPrune legacy: %v", err)
+		}
+		compacted, err := eng.GetLogs("ari", LogFilter{})
+		if err != nil || len(compacted) != 2 {
+			t.Fatalf("GetLogs after legacy compaction = (%+v, %v)", compacted, err)
+		}
+	})
+
+	// (b) Mixed legacy 4-column + new 7-column Parquet files (same day + across days).
+	t.Run("mixed_legacy_and_new", func(t *testing.T) {
+		var now time.Time
+		logsDir := t.TempDir()
+		eng := NewEngine(Options{
+			LogsDir: logsDir,
+			Now:     func() time.Time { return now },
+		})
+		writeLegacyParquet(t, filepath.Join(logsDir, "ari", "2026-12-20", "1001.parquet"), []legacyEntry{
+			{TS: dayOld.Unix(), Device: "macbook", Domain: "legacy.example", Blocked: true},
+		})
+		now = dayOld.Add(time.Minute)
+		eng.Enqueue("ari", "macbook", "m.youtube.com", true, "deep-work", "schedule:focus", "youtube.com")
+		if err := eng.FlushUser("ari"); err != nil {
+			t.Fatal(err)
+		}
+		now = dayNow
+		eng.Enqueue("ari", "iphone", "music.youtube.com", false, "deep-work", "schedule:focus", "music.youtube.com")
+		eng.Enqueue("ari", "iphone", "plain.example", false, "", "", "")
+
+		verify := func(phase string) {
+			t.Helper()
+			logs, err := eng.GetLogs("ari", LogFilter{})
+			if err != nil || len(logs) != 4 {
+				t.Fatalf("%s GetLogs = (%+v, %v), want 4", phase, logs, err)
+			}
+			byDomain := make(map[string]Entry, len(logs))
+			for _, e := range logs {
+				byDomain[e.Domain] = e
+			}
+			if e := byDomain["legacy.example"]; !e.Blocked || e.List != "" || e.Source != "" || e.Rule != "" {
+				t.Fatalf("%s legacy row = %+v", phase, e)
+			}
+			if e := byDomain["m.youtube.com"]; !e.Blocked || e.List != "deep-work" || e.Source != "schedule:focus" || e.Rule != "youtube.com" {
+				t.Fatalf("%s blocked new row = %+v", phase, e)
+			}
+			if e := byDomain["music.youtube.com"]; e.Blocked || e.List != "deep-work" || e.Source != "schedule:focus" || e.Rule != "music.youtube.com" {
+				t.Fatalf("%s allow-rule row = %+v", phase, e)
+			}
+			if e := byDomain["plain.example"]; e.Blocked || e.List != "" || e.Source != "" || e.Rule != "" {
+				t.Fatalf("%s unmatched allowed row = %+v", phase, e)
+			}
+			stats, err := eng.GetStats("ari", StatsOptions{GroupBy: "device"})
+			if err != nil || stats.TotalQueries != 4 || stats.BlockedTotal != 2 {
+				t.Fatalf("%s GetStats = (%+v, %v)", phase, stats, err)
+			}
+			if exported := readExported(t, eng); len(exported) != 4 {
+				t.Fatalf("%s ExportParquet len = %d, want 4", phase, len(exported))
+			}
+		}
+
+		verify("before_compact")
+		if err := eng.CompactAndPrune(); err != nil {
+			t.Fatalf("CompactAndPrune mixed: %v", err)
+		}
+		verify("after_compact")
+	})
+
+	// (c) New 7-column Parquet files only.
+	t.Run("new_only", func(t *testing.T) {
+		var now time.Time
+		eng := NewEngine(Options{
+			LogsDir: t.TempDir(),
+			Now:     func() time.Time { return now },
+		})
+		now = dayOld
+		eng.Enqueue("ari", "macbook", "ads.example", true, "ads", "baseline", "ads.example")
+		eng.Enqueue("ari", "macbook", "ok.example", false, "", "", "")
+		if err := eng.FlushUser("ari"); err != nil {
+			t.Fatal(err)
+		}
+		now = dayNow
+		if err := eng.CompactAndPrune(); err != nil {
+			t.Fatalf("CompactAndPrune new: %v", err)
+		}
+		exported := readExported(t, eng)
+		if len(exported) != 2 {
+			t.Fatalf("ExportParquet new len = %d, want 2", len(exported))
+		}
+		if exported[0].List != "ads" || exported[0].Source != "baseline" || exported[0].Rule != "ads.example" {
+			t.Fatalf("new blocked row = %+v", exported[0])
+		}
+		if exported[1].List != "" || exported[1].Source != "" || exported[1].Rule != "" {
+			t.Fatalf("new unmatched row = %+v", exported[1])
+		}
+	})
 }

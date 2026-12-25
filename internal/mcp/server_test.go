@@ -459,13 +459,41 @@ func TestMCPAllToolsAndTenantIsolation(t *testing.T) {
 	}
 
 	// 7. Logs tools: get_logs, get_stats, query_logs + cross-user isolation with bob.
-	env.logs.Enqueue("ari", "iphone", "ads.example.com", true)
-	env.logs.Enqueue("ari", "iphone", "docs.example.com", false)
-	env.logs.Enqueue("bob", "bob-phone", "bob-private.example", false)
+	env.logs.Enqueue("ari", "iphone", "ads.example.com", true, "ads", "baseline", "example.com")
+	env.logs.Enqueue("ari", "iphone", "docs.example.com", false, "", "", "")
+	env.logs.Enqueue("bob", "bob-phone", "bob-private.example", false, "", "", "")
 
-	_, logsOut := callToolJSON[getLogsOutput](t, ari, "get_logs", map[string]any{"device": "iphone"})
+	logsRes, logsOut := callToolJSON[getLogsOutput](t, ari, "get_logs", map[string]any{"device": "iphone"})
 	if logsOut.Count != 2 {
 		t.Fatalf("ari get_logs count = %d, want 2", logsOut.Count)
+	}
+	// Verify rule context is present on matched entries and omitted (omitempty) on unmatched allowed entries.
+	var rawLogs struct {
+		Entries []map[string]any `json:"entries"`
+	}
+	for _, c := range logsRes.Content {
+		if tc, ok := c.(*sdkmcp.TextContent); ok {
+			if err := json.Unmarshal([]byte(tc.Text), &rawLogs); err != nil {
+				t.Fatalf("unmarshal raw get_logs JSON: %v", err)
+			}
+			break
+		}
+	}
+	for _, entry := range rawLogs.Entries {
+		switch entry["domain"] {
+		case "ads.example.com":
+			if entry["list"] != "ads" || entry["source"] != "baseline" || entry["rule"] != "example.com" {
+				t.Fatalf("blocked entry missing rule context: %+v", entry)
+			}
+		case "docs.example.com":
+			for _, field := range []string{"list", "source", "rule"} {
+				if _, exists := entry[field]; exists {
+					t.Fatalf("unmatched allowed entry should omit %q via omitempty: %+v", field, entry)
+				}
+			}
+		default:
+			t.Fatalf("unexpected get_logs entry: %+v", entry)
+		}
 	}
 	_, statsOut := callToolJSON[querylog.StatsResult](t, ari, "get_stats", map[string]any{"group_by": "domain"})
 	if statsOut.TotalQueries != 2 || statsOut.BlockedTotal != 1 || statsOut.Timezone != "Europe/Berlin" {
