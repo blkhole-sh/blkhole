@@ -22,7 +22,7 @@ const (
 	DefaultTimezone         = "UTC"
 )
 
-// AuthFileHeader is prepended to every server-managed users/<name>.auth.yml.
+// AuthFileHeader is prepended to every server-managed config/users/<name>/auth.yml.
 const AuthFileHeader = "# Managed by blkhole — do not edit manually\n"
 
 // OS identifies a user device's operating system.
@@ -192,7 +192,7 @@ type ListFile struct {
 	Allow []string `yaml:"allow,omitempty"`
 }
 
-// UserConfig represents a per-user users/<name>.yml file.
+// UserConfig represents a per-user config/users/<name>/config.yml file.
 type UserConfig struct {
 	Settings  UserSettings           `yaml:"settings,omitempty"`
 	Devices   map[string]OS          `yaml:"devices,omitempty"`
@@ -260,7 +260,7 @@ func (d DeviceTargets) MarshalYAML() ([]byte, error) {
 	return yaml.Marshal(d.Names)
 }
 
-// ScheduleDef represents a time-based blocking schedule in users/<name>.yml.
+// ScheduleDef represents a time-based blocking schedule in config/users/<name>/config.yml.
 type ScheduleDef struct {
 	Enabled *bool             `yaml:"enabled,omitempty"`
 	Devices DeviceTargets     `yaml:"devices"`
@@ -276,7 +276,7 @@ func (s ScheduleDef) IsEnabled() bool {
 	return *s.Enabled
 }
 
-// UserAuth represents the server-managed users/<name>.auth.yml file.
+// UserAuth represents the server-managed config/users/<name>/auth.yml file.
 type UserAuth struct {
 	AuthRevision uint64            `yaml:"auth_revision,omitempty"`
 	Devices      map[string]string `yaml:"devices,omitempty"`
@@ -378,7 +378,7 @@ func ParseGlobalConfig(data []byte) (*GlobalConfig, error) {
 	return cfg, nil
 }
 
-// ParseUserConfig decodes users/<name>.yml strictly (rejecting unknown keys, duplicate keys, and multi-document YAML).
+// ParseUserConfig decodes config/users/<name>/config.yml strictly (rejecting unknown keys, duplicate keys, and multi-document YAML).
 func ParseUserConfig(data []byte) (*UserConfig, error) {
 	cfg := &UserConfig{}
 	if err := decodeSingleYAML(data, cfg); err != nil {
@@ -387,7 +387,7 @@ func ParseUserConfig(data []byte) (*UserConfig, error) {
 	return cfg, nil
 }
 
-// ParseUserAuth decodes users/<name>.auth.yml strictly.
+// ParseUserAuth decodes config/users/<name>/auth.yml strictly.
 func ParseUserAuth(data []byte) (*UserAuth, error) {
 	auth := &UserAuth{}
 	if err := decodeSingleYAML(data, auth); err != nil {

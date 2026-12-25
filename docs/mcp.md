@@ -2,7 +2,7 @@
 
 blkhole exposes a stateless Streamable HTTP MCP server at `https://<domain>/mcp`.
 
-Requests authenticate with a per-user Bearer token (`Authorization: Bearer <token>`), verified in constant time against the SHA-256 hash in `users/<name>.auth.yml`. Every tool is scoped to the authenticated user.
+Requests authenticate with a per-user Bearer token (`Authorization: Bearer <token>`), verified in constant time against the SHA-256 hash in `config/users/<name>/auth.yml`. Every tool is scoped to the authenticated user.
 
 ## Connecting an MCP Client
 
