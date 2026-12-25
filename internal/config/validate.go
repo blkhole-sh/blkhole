@@ -93,6 +93,60 @@ func IsLocalSource(source string) bool {
 	return source != "" && !IsRemoteSource(source)
 }
 
+// ParseUserListSource validates a user-scoped YAML list source path and returns its
+// basename ("<valid-list-name>.yml"). Only "./lists/<valid-list-name>.yml" and
+// "lists/<valid-list-name>.yml" are accepted.
+func ParseUserListSource(source string) (string, bool) {
+	if source == "" || strings.ContainsAny(source, "\\\r\n\x00") {
+		return "", false
+	}
+	var rest string
+	if strings.HasPrefix(source, "./lists/") {
+		rest = strings.TrimPrefix(source, "./lists/")
+	} else if strings.HasPrefix(source, "lists/") {
+		rest = strings.TrimPrefix(source, "lists/")
+	} else {
+		return "", false
+	}
+	if rest == "" || strings.ContainsRune(rest, '/') || !strings.HasSuffix(rest, ".yml") {
+		return "", false
+	}
+	stem := strings.TrimSuffix(rest, ".yml")
+	if ValidateListName(stem) != nil {
+		return "", false
+	}
+	return rest, true
+}
+
+// UserListSource returns the canonical relative source path "./lists/<name>.yml".
+func UserListSource(name string) string {
+	return "./lists/" + name + ".yml"
+}
+
+// MaxListEntries caps the combined block/allow rules accepted in a single list source.
+const MaxListEntries = 500_000
+
+// ValidateListFile checks that a standalone YAML list file defines at least one valid block or allow domain.
+func ValidateListFile(lf *ListFile) error {
+	if lf == nil || (len(lf.Block) == 0 && len(lf.Allow) == 0) {
+		return fmt.Errorf("list file must define at least one block or allow domain")
+	}
+	if len(lf.Block)+len(lf.Allow) > MaxListEntries {
+		return fmt.Errorf("list file exceeds maximum of %d rules", MaxListEntries)
+	}
+	for _, raw := range lf.Block {
+		if _, ok := NormalizeDomain(raw); !ok {
+			return fmt.Errorf("invalid block domain %q", raw)
+		}
+	}
+	for _, raw := range lf.Allow {
+		if _, ok := NormalizeDomain(raw); !ok {
+			return fmt.Errorf("invalid allow domain %q", raw)
+		}
+	}
+	return nil
+}
+
 // ValidateGlobalConfig validates config.yml settings, lists, and baseline references.
 func ValidateGlobalConfig(cfg *GlobalConfig) error {
 	if cfg == nil {
@@ -181,7 +235,7 @@ func ValidateUserConfig(cfg *UserConfig, global *GlobalConfig) error {
 		}
 	}
 
-	// Validate user lists; local file paths are forbidden outside config.yml.
+	// Validate user lists; local paths are restricted to ./lists/<valid-list-name>.yml.
 	for name, list := range cfg.Lists {
 		if err := ValidateListName(name); err != nil {
 			return fmt.Errorf("lists.%s: %w", name, err)
@@ -266,7 +320,7 @@ func validateListDef(list ListDef, allowLocal bool) error {
 		return fmt.Errorf("list must define at least one of source, block, or allow")
 	}
 
-	// Validate remote URLs (HTTPS without credentials) vs. local filesystem paths (admin-only).
+	// Validate remote URLs (HTTPS without credentials) vs. local filesystem paths.
 	if list.Source != "" {
 		if IsRemoteSource(list.Source) {
 			if len(list.Source) > 8192 {
@@ -276,12 +330,13 @@ func validateListDef(list ListDef, allowLocal bool) error {
 			if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
 				return fmt.Errorf("source URL %q must use HTTPS without credentials", list.Source)
 			}
-		} else {
-			if !allowLocal {
-				return fmt.Errorf("local blocklist paths are only allowed in config.yml, got %q", list.Source)
-			}
+		} else if allowLocal {
 			if strings.ContainsAny(list.Source, "\r\n\x00") {
 				return fmt.Errorf("invalid local source path %q", list.Source)
+			}
+		} else {
+			if _, ok := ParseUserListSource(list.Source); !ok {
+				return fmt.Errorf("user local list source %q must match ./lists/<list-name>.yml", list.Source)
 			}
 		}
 	}

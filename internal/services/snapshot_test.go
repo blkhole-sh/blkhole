@@ -340,3 +340,85 @@ baseline: [remote-ads]
 		t.Fatalf("ari remote-v2 blocked=%v err=%v, want true", blocked, err)
 	}
 }
+
+func TestContentBlockerPerUserYAMLListAndSymlinkIsolation(t *testing.T) {
+	dir := t.TempDir()
+	paths, err := store.ResolvePaths(dir, "", "", func(string) (string, bool) { return "", false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteFileAtomic(paths.ConfigPath, []byte("settings:\n  upstream: 1.1.1.1:53\nlists: {}\nbaseline: []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(paths, store.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Register ari and bob.
+	invA, _ := st.CreateInvite(store.InviteNew, "ari", time.Hour)
+	if _, _, err := st.CompleteInviteRegistration(invA.Hash, "", "", config.PasskeyRecord{ID: "p1", Name: "Mac", PublicKey: "pk"}); err != nil {
+		t.Fatal(err)
+	}
+	ariHash, err := st.AddDevice("ari", "macbook", config.OSMacOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invB, _ := st.CreateInvite(store.InviteNew, "bob", time.Hour)
+	if _, _, err := st.CompleteInviteRegistration(invB.Hash, "", "", config.PasskeyRecord{ID: "p2", Name: "Linux", PublicKey: "pk"}); err != nil {
+		t.Fatal(err)
+	}
+	bobHash, err := st.AddDevice("bob", "desktop", config.OSLinux)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// ari creates a file-backed YAML list and enables it in baseline.
+	if err := st.SetUserList("ari", "focus", config.ListDef{}, &config.ListFile{
+		Block: []string{"youtube.com"},
+		Allow: []string{"music.youtube.com"},
+	}); err != nil {
+		t.Fatalf("SetUserList(ari): %v", err)
+	}
+	if err := st.UpdateUserConfig("ari", func(c *config.UserConfig) error {
+		b := []string{"focus"}
+		c.Baseline = &b
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// bob tries to escape via symlink from bob/lists/stolen.yml -> ../../ari/lists/focus.yml.
+	if err := os.MkdirAll(paths.UserListsDir("bob"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../ari/lists/focus.yml", filepath.Join(paths.UserListsDir("bob"), "stolen.yml")); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateUserConfig("bob", func(c *config.UserConfig) error {
+		c.Lists = map[string]config.ListDef{"stolen": {Source: "./lists/stolen.yml"}}
+		b := []string{"stolen"}
+		c.Baseline = &b
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	blocker := NewContentBlocker(st, nil)
+	if err := blocker.Init(t.Context()); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	// ari's file-backed YAML rules work (youtube.com blocked, music.youtube.com allowed).
+	if blocked, err := blocker.IsBlocked("youtube.com", ariHash); err != nil || !blocked {
+		t.Fatalf("ari youtube.com blocked=%v err=%v, want true", blocked, err)
+	}
+	if blocked, err := blocker.IsBlocked("music.youtube.com", ariHash); err != nil || blocked {
+		t.Fatalf("ari music.youtube.com blocked=%v err=%v, want false", blocked, err)
+	}
+
+	// bob's escaping symlink must NOT load ari's rules.
+	if blocked, err := blocker.IsBlocked("youtube.com", bobHash); err != nil || blocked {
+		t.Fatalf("bob escaping symlink loaded ari rules: blocked=%v err=%v", blocked, err)
+	}
+}

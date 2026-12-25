@@ -18,7 +18,8 @@ import (
 // DefaultWatchDebounce coalesces rapid editor save events (e.g. Helix/Vim rename).
 const DefaultWatchDebounce = 200 * time.Millisecond
 
-// Watcher monitors config/config.yml, global local lists, and config/users/<name>/config.yml via directory watches.
+// Watcher monitors config/config.yml, global local lists, config/users/<name>/config.yml,
+// and config/users/<name>/lists/*.yml via directory watches.
 type Watcher struct {
 	store    *Store
 	fsw      *fsnotify.Watcher
@@ -63,9 +64,20 @@ func NewWatcher(store *Store, debounce time.Duration) (*Watcher, error) {
 	}
 
 	// Register initial directory watches.
-	if _, _, err := w.syncWatchDirs(true); err != nil {
+	if _, _, _, err := w.syncWatchDirs(true); err != nil {
 		_ = fsw.Close()
 		return nil, err
+	}
+
+	// Reconcile user list files edited between initial snapshot build and watch registration.
+	userListsChanged := false
+	for _, u := range store.ListUsers() {
+		if store.SyncUserListHashes(u.Username) {
+			userListsChanged = true
+		}
+	}
+	if userListsChanged {
+		store.notifyChange()
 	}
 	return w, nil
 }
@@ -110,6 +122,7 @@ func (w *Watcher) loop(ctx context.Context) {
 		checkUsersDir  bool
 		resyncWatches  bool
 		dirtyUsers     = make(map[string]struct{})
+		dirtyUserLists = make(map[string]struct{})
 	)
 
 	// Schedule or extend the debounce timer whenever a relevant filesystem event arrives.
@@ -187,13 +200,24 @@ func (w *Watcher) loop(ctx context.Context) {
 					armTimer()
 				}
 			} else if filepath.Dir(evDir) == usersDir {
-				// React to config.yml and atomic-rename temp files in config/users/<name>/, ignoring auth.yml.
+				// React to config.yml, atomic-rename temp files, and lists/ dir lifecycle in config/users/<name>/.
 				username := filepath.Base(evDir)
 				if !strings.HasPrefix(username, ".") && base != "auth.yml" && !strings.HasPrefix(base, ".auth.yml") {
-					if base == "config.yml" || strings.HasPrefix(base, ".") {
+					if base == "lists" && ev.Op&(fsnotify.Create|fsnotify.Rename|fsnotify.Remove) != 0 {
+						resyncWatches = true
+						dirtyUserLists[username] = struct{}{}
+						armTimer()
+					} else if base == "config.yml" || strings.HasPrefix(base, ".") {
 						dirtyUsers[username] = struct{}{}
 						armTimer()
 					}
+				}
+			} else if filepath.Base(evDir) == "lists" && filepath.Dir(filepath.Dir(evDir)) == usersDir {
+				// React to YAML list edits and atomic-rename temp files inside config/users/<name>/lists/.
+				username := filepath.Base(filepath.Dir(evDir))
+				if !strings.HasPrefix(username, ".") && (strings.HasSuffix(base, ".yml") || strings.HasPrefix(base, ".")) {
+					dirtyUserLists[username] = struct{}{}
+					armTimer()
 				}
 			}
 
@@ -234,7 +258,7 @@ func (w *Watcher) loop(ctx context.Context) {
 			// Refresh directory watches after config or directory lifecycle changes.
 			if resyncWatches {
 				resyncWatches = false
-				newLocalDirs, newUsers, err := w.syncWatchDirs(false)
+				newLocalDirs, newUsers, newUserLists, err := w.syncWatchDirs(false)
 				if err != nil {
 					log.Printf("watcher: failed to update watched directories: %v", err)
 					resyncWatches = true
@@ -245,9 +269,12 @@ func (w *Watcher) loop(ctx context.Context) {
 				for _, u := range newUsers {
 					dirtyUsers[u] = struct{}{}
 				}
+				for _, u := range newUserLists {
+					dirtyUserLists[u] = struct{}{}
+				}
 			}
 
-			// Check local list files for changes unless global reload already notified.
+			// Check global local list files for changes.
 			localChanged := false
 			for dir := range checkLocalDirs {
 				delete(checkLocalDirs, dir)
@@ -255,22 +282,37 @@ func (w *Watcher) loop(ctx context.Context) {
 					localChanged = true
 				}
 			}
-			if localChanged && !globalReloaded {
-				w.store.notifyChange()
-			}
 
 			// Check dirty users (or all users after overflow recovery).
 			if checkUsersDir {
 				checkUsersDir = false
 				for _, u := range w.store.ListUsers() {
 					dirtyUsers[u.Username] = struct{}{}
+					dirtyUserLists[u.Username] = struct{}{}
 				}
 			}
+			userReloaded := false
 			for username := range dirtyUsers {
 				delete(dirtyUsers, username)
-				if _, err := w.store.ReloadUserFromDisk(username); err != nil && !errors.Is(err, ErrUserNotFound) {
+				reloaded, err := w.store.ReloadUserFromDisk(username)
+				if err != nil && !errors.Is(err, ErrUserNotFound) {
 					w.reportErr(w.store.paths.UserConfigPath(username), err)
+				} else if reloaded {
+					userReloaded = true
 				}
+			}
+
+			// Check dirty user list directories for external YAML list changes (deduped via store hashes).
+			userListsChanged := false
+			for username := range dirtyUserLists {
+				delete(dirtyUserLists, username)
+				if w.store.SyncUserListHashes(username) {
+					userListsChanged = true
+				}
+			}
+
+			if userListsChanged || (localChanged && !globalReloaded && !userReloaded) {
+				w.store.notifyChange()
 			}
 		}
 	}
@@ -391,13 +433,14 @@ func (w *Watcher) reportErr(path string, err error) {
 	}
 }
 
-// syncWatchDirs reconciles fsnotify watches for config/config.yml, config/users/, per-user dirs, and local list dirs.
-func (w *Watcher) syncWatchDirs(seedInitial bool) ([]string, []string, error) {
+// syncWatchDirs reconciles fsnotify watches for config/config.yml, config/users/, per-user dirs, user lists/ dirs, and local list dirs.
+func (w *Watcher) syncWatchDirs(seedInitial bool) ([]string, []string, []string, error) {
 	desiredDirs := make(map[string]struct{})
 	pendingDirs := make(map[string]string)
 	desiredFiles := make(map[string]struct{})
 	localTargetDirs := make(map[string]struct{})
 	userTargetDirs := make(map[string]string)
+	userListTargetDirs := make(map[string]string)
 
 	cfgDir := filepath.Clean(filepath.Dir(w.store.paths.ConfigPath))
 	usersDir := filepath.Clean(w.store.paths.UsersDir)
@@ -416,24 +459,30 @@ func (w *Watcher) syncWatchDirs(seedInitial bool) ([]string, []string, error) {
 	registerTarget(cfgDir)
 	registerTarget(usersDir)
 
-	// Watch every existing config/users/<name>/ directory (from disk and active store users).
+	// Watch every existing config/users/<name>/ and config/users/<name>/lists/ directory (from disk and active store users).
+	registerUser := func(username string) {
+		uDir := filepath.Clean(w.store.paths.UserDir(username))
+		if _, exists := userTargetDirs[uDir]; !exists {
+			userTargetDirs[uDir] = username
+			registerTarget(uDir)
+		}
+		uListsDir := filepath.Clean(w.store.paths.UserListsDir(username))
+		if _, exists := userListTargetDirs[uListsDir]; !exists {
+			userListTargetDirs[uListsDir] = username
+			registerTarget(uListsDir)
+		}
+	}
 	if entries, err := os.ReadDir(usersDir); err == nil {
 		for _, de := range entries {
 			name := de.Name()
 			if !de.IsDir() || strings.HasPrefix(name, ".") {
 				continue
 			}
-			uDir := filepath.Join(usersDir, name)
-			userTargetDirs[uDir] = name
-			registerTarget(uDir)
+			registerUser(name)
 		}
 	}
 	for _, u := range w.store.ListUsers() {
-		uDir := filepath.Clean(w.store.paths.UserDir(u.Username))
-		if _, exists := userTargetDirs[uDir]; !exists {
-			userTargetDirs[uDir] = u.Username
-			registerTarget(uDir)
-		}
+		registerUser(u.Username)
 	}
 
 	// Collect parent directories of all local list files referenced in config.yml.
@@ -466,9 +515,10 @@ func (w *Watcher) syncWatchDirs(seedInitial bool) ([]string, []string, error) {
 		}
 	}
 
-	// Add newly needed directories (and track newly-appeared local-list and user dirs).
+	// Add newly needed directories (and track newly-appeared local-list, user, and user-list dirs).
 	var newlyWatchedLocalDirs []string
 	var newlyWatchedUsers []string
+	var newlyWatchedUserLists []string
 	var firstErr error
 	for dir := range desiredDirs {
 		if _, exists := w.watchedDirs[dir]; exists {
@@ -486,6 +536,9 @@ func (w *Watcher) syncWatchDirs(seedInitial bool) ([]string, []string, error) {
 		}
 		if username, isUser := userTargetDirs[dir]; isUser {
 			newlyWatchedUsers = append(newlyWatchedUsers, username)
+		}
+		if username, isUserList := userListTargetDirs[dir]; isUserList {
+			newlyWatchedUserLists = append(newlyWatchedUserLists, username)
 		}
 	}
 
@@ -518,7 +571,7 @@ func (w *Watcher) syncWatchDirs(seedInitial bool) ([]string, []string, error) {
 
 	w.localFiles = desiredFiles
 	w.pendingDirs = pendingDirs
-	return newlyWatchedLocalDirs, newlyWatchedUsers, firstErr
+	return newlyWatchedLocalDirs, newlyWatchedUsers, newlyWatchedUserLists, firstErr
 }
 
 // nearestExistingDir walks upward from dir until it finds an existing directory.

@@ -95,7 +95,7 @@ Supported source formats:
 - Wildcard domains (leading `*.` stripped; subdomains always match)
 - YAML files (`.yml` / `.yaml` with `block` and `allow` arrays, local admin paths only)
 
-Local file paths are allowed only in `config.yml` (resolved relative to the directory containing `config.yml`). User configs only accept HTTPS URLs (with SSRF checks blocking private/loopback/reserved IPs) and inline rules.
+Local file paths in any supported format are allowed in `config/config.yml` (resolved relative to the directory containing `config.yml`). User configs accept HTTPS URLs (with SSRF checks blocking private/loopback/reserved IPs), inline rules, and user-scoped YAML list files (`./lists/<list-name>.yml`, confined inside `config/users/<name>/lists/`).
 
 ### Baseline
 
@@ -140,7 +140,7 @@ schedules:
 
 - **settings**: `timezone` (IANA name, default UTC) and `logging` (bool, default true, web-only).
 - **devices**: `<name>: <os>`. Names must match `^[a-z0-9][a-z0-9-]{0,31}$` and cannot be `all`. Allowed OS values: `macos`, `ios`, `android`, `linux`, `windows`, `other`.
-- **lists**: Same syntax as `config.yml`, without local file paths. A user list with the same name overrides the global list for that user.
+- **lists**: Supports inline `block`/`allow` rules, remote HTTPS URLs, and per-user YAML domain list files (`./lists/<list-name>.yml` stored inside `config/users/<name>/lists/` in `{ block, allow }` YAML format; manual edits reload automatically). A user list with the same name overrides the global list for that user.
 - **baseline**: Omit to inherit `config.yml`, set `[]` to disable, or list explicit names to replace.
 - **schedules**: `devices` (`"all"` or device list), `lists` (one or more list names), `when` (day-to-time map in user's timezone), and optional `enabled` (default true).
 

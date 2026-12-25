@@ -219,7 +219,7 @@ func (cb *contentBlocker) rebuild(ctx context.Context, forceRefreshRemote bool) 
 	// Compile shared global lists once so inheriting users share the same radix trees.
 	globalCompiled := make(map[string]*CompiledList, len(global.Lists))
 	for name, def := range global.Lists {
-		rules := cb.resolveListRules(ctx, name, def, cfgDir, true, fetched)
+		rules := cb.resolveListRules(ctx, name, def, listSourceAdminLocal, cfgDir, fetched)
 		globalCompiled[name] = CompileList(name, rules)
 	}
 
@@ -235,8 +235,9 @@ func (cb *contentBlocker) rebuild(ctx context.Context, forceRefreshRemote bool) 
 		// Merge shared global CompiledLists with user overrides/additions.
 		userCompiled := make(map[string]*CompiledList, len(globalCompiled)+len(u.Config.Lists))
 		maps.Copy(userCompiled, globalCompiled)
+		userListsDir := cb.store.Paths().UserListsDir(u.Username)
 		for name, def := range u.Config.Lists {
-			rules := cb.resolveListRules(ctx, name, def, cfgDir, false, fetched)
+			rules := cb.resolveListRules(ctx, name, def, listSourceUserLocal, userListsDir, fetched)
 			userCompiled[name] = CompileList(name, rules)
 		}
 
@@ -450,25 +451,41 @@ func (cb *contentBlocker) pruneRemoteCache(activeURLs []string) {
 	cb.remoteMu.Unlock()
 }
 
+type listSourceMode int
+
+const (
+	listSourceRemoteOnly listSourceMode = iota
+	listSourceAdminLocal
+	listSourceUserLocal
+)
+
 // resolveListRules combines a ListDef's remote/local source rules with its inline block/allow rules.
 func (cb *contentBlocker) resolveListRules(
 	ctx context.Context,
 	name string,
 	def config.ListDef,
-	cfgDir string,
-	allowLocal bool,
+	mode listSourceMode,
+	baseDir string,
 	remoteRules map[string][]ListRule,
 ) []ListRule {
 	var rules []ListRule
 
-	// Load source rules: from pre-fetched remote cache or live local admin file.
+	// Load source rules according to mode: Remote HTTPS, Admin-Local, or User-Local (os.OpenRoot + YAML).
 	if def.Source != "" {
-		if config.IsRemoteSource(def.Source) {
+		switch {
+		case config.IsRemoteSource(def.Source):
 			rules = append(rules, remoteRules[def.Source]...)
-		} else if allowLocal {
-			localRules, err := cb.loader.LoadListDef(ctx, config.ListDef{Source: def.Source}, cfgDir, true)
+		case mode == listSourceAdminLocal:
+			localRules, err := cb.loader.LoadListDef(ctx, config.ListDef{Source: def.Source}, baseDir, true)
 			if err != nil {
 				log.Printf("contentblocker: failed to load local list %q (%s): %v", name, def.Source, err)
+			} else {
+				rules = append(rules, localRules...)
+			}
+		case mode == listSourceUserLocal:
+			localRules, err := LoadUserListFile(baseDir, def.Source)
+			if err != nil {
+				log.Printf("contentblocker: failed to load user list %q (%s): %v", name, def.Source, err)
 			} else {
 				rules = append(rules, localRules...)
 			}
