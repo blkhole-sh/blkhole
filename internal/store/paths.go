@@ -153,23 +153,24 @@ func DetectLegacyLayout(paths Paths) error {
 			rel:     "users",
 			wantDir: true,
 			target:  "config/users/<name>/{config.yml,auth.yml}",
-			hint:    "mkdir -p config/users/<name> && mv users/<name>.yml config/users/<name>/config.yml && mv users/<name>.auth.yml config/users/<name>/auth.yml (then rmdir users)",
+			hint:    "mkdir -p config/users/<name> && mv users/<name>.yml config/users/<name>/config.yml && mv users/<name>.auth.yml config/users/<name>/auth.yml\n  # After migrating all users: rmdir users",
 		},
 		{
 			rel:     "certs",
 			wantDir: true,
 			target:  "tls/acme/",
-			hint:    "mkdir -p tls && mv certs tls/acme",
+			hint:    "mkdir -p tls && test ! -e tls/acme && mv certs tls/acme",
 		},
 		{
 			rel:     "ca",
 			wantDir: true,
 			target:  "tls/ca/",
-			hint:    "mkdir -p tls && mv ca tls/ca",
+			hint:    "mkdir -p tls && test ! -e tls/ca && mv ca tls/ca",
 		},
 	}
 
 	var found, steps []string
+	movingConfig := false
 	for _, c := range checks {
 		full := filepath.Join(dataDir, c.rel)
 		// Do not falsely trigger on <data-dir>/config.yml when --config/BLKHOLE_CONFIG explicitly targets it.
@@ -186,6 +187,13 @@ func DetectLegacyLayout(paths Paths) error {
 		if info.IsDir() != c.wantDir {
 			continue
 		}
+		// Also treat symlink/path-alias overrides resolving to <data-dir>/config.yml as explicit targets.
+		if c.rel == "config.yml" {
+			if cfgInfo, err := os.Stat(cfgPath); err == nil && os.SameFile(cfgInfo, info) {
+				continue
+			}
+			movingConfig = true
+		}
 		label := c.rel
 		if c.wantDir {
 			label += "/"
@@ -198,12 +206,18 @@ func DetectLegacyLayout(paths Paths) error {
 		return nil
 	}
 
+	listsNote := ""
+	if movingConfig {
+		listsNote = " (if you also have lists/, run: mv lists config/lists)"
+	}
+
 	return fmt.Errorf(
-		"%w in %q (%s)\nMove legacy files manually inside %s (if you also have lists/, run: mv lists config/lists):\n%s",
+		"%w in %q (%s)\nMove legacy files manually inside %s%s:\n%s",
 		ErrLegacyLayout,
 		dataDir,
 		strings.Join(found, ", "),
 		dataDir,
+		listsNote,
 		strings.Join(steps, "\n"),
 	)
 }

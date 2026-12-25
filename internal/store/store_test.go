@@ -1151,6 +1151,60 @@ func TestDetectLegacyLayoutAndGitOpsOverride(t *testing.T) {
 		}
 	})
 
+	// Symlink override resolving to <data-dir>/config.yml must also be accepted via os.SameFile.
+	t.Run("symlink override to data-dir config.yml allowed", func(t *testing.T) {
+		dir := t.TempDir()
+		rootCfg := filepath.Join(dir, "config.yml")
+		if err := os.WriteFile(rootCfg, config.DefaultConfigYAML(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		linkCfg := filepath.Join(t.TempDir(), "linked-config.yml")
+		if err := os.Symlink(rootCfg, linkCfg); err != nil {
+			t.Fatal(err)
+		}
+		paths, err := ResolvePaths(dir, linkCfg, "", func(string) (string, bool) { return "", false })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(paths, Options{AutoSeedConfig: true}); err != nil {
+			t.Fatalf("Open with symlink --config resolving to <data-dir>/config.yml failed: %v", err)
+		}
+	})
+
+	// When config.yml stays at root via --config and another legacy dir (ca/) triggers the error,
+	// do not recommend moving lists/ away from the root config, and keep shell hints valid.
+	t.Run("migration hints omit lists move when config stays at root", func(t *testing.T) {
+		dir := t.TempDir()
+		rootCfg := filepath.Join(dir, "config.yml")
+		if err := os.WriteFile(rootCfg, config.DefaultConfigYAML(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, "ca"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, "users"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		paths, err := ResolvePaths(dir, rootCfg, "", func(string) (string, bool) { return "", false })
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = DetectLegacyLayout(paths)
+		if !errors.Is(err, ErrLegacyLayout) {
+			t.Fatalf("DetectLegacyLayout() = %v, want ErrLegacyLayout", err)
+		}
+		msg := err.Error()
+		if strings.Contains(msg, "mv lists config/lists") {
+			t.Fatalf("should not suggest moving lists/ when root config is retained:\n%s", msg)
+		}
+		if strings.Contains(msg, "(then rmdir users)") {
+			t.Fatalf("users migration hint must not contain invalid shell syntax:\n%s", msg)
+		}
+		if !strings.Contains(msg, "test ! -e tls/ca && mv ca tls/ca") {
+			t.Fatalf("ca migration hint should guard against existing tls/ca:\n%s", msg)
+		}
+	})
+
 	// Explicit read-only GitOps config directory continues to work cleanly.
 	t.Run("read-only external config mount", func(t *testing.T) {
 		roDir := t.TempDir()
@@ -1190,21 +1244,48 @@ func TestCompleteInviteRegistrationRollbackRemovesUserDir(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Pre-create a directory at config/users/ari/config.yml so writeUserConfigLocked fails after auth.yml succeeds.
+	// Pre-create a non-empty directory at config/users/ari/ so atomic publish (os.Rename) fails.
 	if err := os.MkdirAll(paths.UserConfigPath("ari"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
 	if _, _, err := s.CompleteInviteRegistration(inv.Hash, "", "", samplePasskey("pk1", "Mac")); err == nil {
-		t.Fatal("expected CompleteInviteRegistration to fail when config.yml target is a directory")
+		t.Fatal("expected CompleteInviteRegistration to fail when target user dir is non-empty")
 	}
 	if s.UserExists("ari") {
 		t.Fatal("user ari must not exist in memory after rollback")
 	}
-	if _, err := os.Stat(paths.UserDir("ari")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected config/users/ari/ directory removed cleanly on rollback, err=%v", err)
+	// Staging dotdir must be cleaned up on rollback.
+	entries, err := os.ReadDir(paths.UsersDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, de := range entries {
+		if strings.HasPrefix(de.Name(), ".ari.tmp-") {
+			t.Fatalf("expected staging directory cleaned up on rollback, found %q", de.Name())
+		}
 	}
 	if _, ok := s.PeekInvite(inv.Hash); !ok {
 		t.Fatal("invite should be restored after rollback")
+	}
+
+	// Simulate crash remnants (.tmp-* / .deleting-*) alongside a real user: Store.Open must still succeed.
+	if err := os.RemoveAll(paths.UserDir("ari")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.CompleteInviteRegistration(inv.Hash, "", "", samplePasskey("pk1", "Mac")); err != nil {
+		t.Fatalf("CompleteInviteRegistration after clearing blocker: %v", err)
+	}
+	for _, remnant := range []string{".bob.tmp-crash", ".carol.deleting-crash"} {
+		if err := os.MkdirAll(filepath.Join(paths.UsersDir, remnant), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reopened, err := Open(paths, Options{})
+	if err != nil {
+		t.Fatalf("Store.Open must ignore leftover staging/deleting dotdirs, got: %v", err)
+	}
+	if !reopened.UserExists("ari") {
+		t.Fatal("expected committed user ari to load cleanly alongside dotdir remnants")
 	}
 }
