@@ -20,7 +20,7 @@ const (
 	staleTempFileAge = time.Hour
 )
 
-// CompactAndPrune compacts past-day batch folders and prunes files past log_retention_days.
+// CompactAndPrune compacts batch folders up through today and prunes files past log_retention_days.
 func (e *Engine) CompactAndPrune() error {
 	entries, err := os.ReadDir(e.logsDir)
 	if err != nil {
@@ -68,7 +68,7 @@ func (e *Engine) CompactAndPruneUser(username string) error {
 	return errors.Join(errs...)
 }
 
-// compactUserLocked merges past-day batch dirs into daily Parquet files using footer manifests for crash safety.
+// compactUserLocked merges batch dirs up through today into daily Parquet files using footer manifests for crash safety.
 func compactUserLocked(userDir, today string) error {
 	entries, err := os.ReadDir(userDir)
 	if err != nil {
@@ -83,7 +83,7 @@ func compactUserLocked(userDir, today string) error {
 			continue
 		}
 		day := de.Name()
-		if !isValidDayName(day) || day >= today {
+		if !isValidDayName(day) || day > today {
 			continue
 		}
 

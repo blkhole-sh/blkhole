@@ -18,7 +18,7 @@ import (
 
 const (
 	// DefaultFlushInterval controls how frequently pending per-user batches flush to disk.
-	DefaultFlushInterval = 30 * time.Second
+	DefaultFlushInterval = 5 * time.Minute
 	// DefaultMaxBatchSize triggers an immediate flush when a user accumulates this many entries.
 	DefaultMaxBatchSize = 500
 	// DefaultQueueSize bounds the non-blocking channel between DNS resolution and the writer.
@@ -283,23 +283,41 @@ func (e *Engine) FlushUser(username string) error {
 	us.mu.Lock()
 	defer us.mu.Unlock()
 
-	return e.flushUserLocked(username, us)
+	return e.flushUserIfPendingLocked(username, us)
 }
 
-// flushUserLocked drains and writes entries for username while holding us.mu.
-func (e *Engine) flushUserLocked(username string, us *userLogState) error {
+// snapshotUserBufferLocked drains accepted channel events and returns a copy of
+// buffered entries without writing to disk (caller holds us.mu).
+func (e *Engine) snapshotUserBufferLocked(username string, us *userLogState) []Entry {
+	if username == "" {
+		return nil
+	}
+	e.waitAndDrainUser(us)
+
+	e.bufMu.Lock()
+	entries := slices.Clone(e.buffers[username])
+	e.bufMu.Unlock()
+	return entries
+}
+
+// flushUserIfPendingLocked drains accepted events and writes a batch file to disk
+// only when pending buffered entries exist (caller holds us.mu).
+func (e *Engine) flushUserIfPendingLocked(username string, us *userLogState) error {
+	if username == "" {
+		return nil
+	}
 	// Wait until all previously accepted events for this user are drained into e.buffers.
 	e.waitAndDrainUser(us)
 
 	e.bufMu.Lock()
-	startGen := us.clearGen.Load()
 	entries := e.buffers[username]
-	delete(e.buffers, username)
-	e.bufMu.Unlock()
-
 	if len(entries) == 0 {
+		e.bufMu.Unlock()
 		return nil
 	}
+	startGen := us.clearGen.Load()
+	delete(e.buffers, username)
+	e.bufMu.Unlock()
 
 	unwritten, err := e.writeUserBatchLocked(username, entries)
 	if len(unwritten) > 0 {

@@ -72,17 +72,16 @@ func (e *Engine) QuerySQL(ctx context.Context, username, userSQL string) (*SQLRe
 		return nil, err
 	}
 
-	// Flush pending in-memory batches so live DNS traffic is immediately queryable.
-	if err := e.FlushUser(username); err != nil {
+	// Flush only if pending in-memory entries exist, then list Parquet files under one lock.
+	userDir := filepath.Join(e.logsDir, username)
+	us := e.userState(username)
+	us.mu.Lock()
+	if err := e.flushUserIfPendingLocked(username, us); err != nil {
+		us.mu.Unlock()
 		return nil, err
 	}
-
-	// Return empty result immediately without spawning duckdb when no Parquet files exist.
-	userDir := filepath.Join(e.logsDir, username)
-	userMu := e.userLock(username)
-	userMu.Lock()
 	files, err := listUserParquetFiles(userDir, nil, nil)
-	userMu.Unlock()
+	us.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}

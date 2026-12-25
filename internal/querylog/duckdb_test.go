@@ -301,6 +301,58 @@ exit 1
 			t.Fatalf("expected daily file and unmerged batch 1002.parquet in DuckDB view:\n%s", string(stdinRaw))
 		}
 	})
+
+	// 6. QuerySQL flushes only when pending in-memory entries exist (repeated SQL queries with no new traffic write 0 batch files).
+	t.Run("conditional_flush_only_when_pending", func(t *testing.T) {
+		logsDir := t.TempDir()
+		mock := writeMockBin(t, `cat >/dev/null; printf '[{"c":1}]\n'`)
+		now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+		eng := NewEngine(Options{
+			LogsDir:    logsDir,
+			DuckDBPath: mock,
+			Now:        func() time.Time { return now },
+		})
+		userDir := filepath.Join(logsDir, "ari")
+
+		// Empty user: QuerySQL returns 0 rows and creates no files/dir.
+		if res, err := eng.QuerySQL(context.Background(), "ari", "SELECT count(*) AS c FROM logs"); err != nil || res.RowCount != 0 {
+			t.Fatalf("empty QuerySQL = (%+v, %v), want 0 rows", res, err)
+		}
+		if _, err := os.Stat(userDir); !os.IsNotExist(err) {
+			t.Fatalf("empty QuerySQL created user dir: %v", err)
+		}
+
+		// First query with pending row flushes 1 batch file.
+		eng.Enqueue("ari", "macbook", "first.example", true, "ads", "baseline", "first.example")
+		if _, err := eng.QuerySQL(context.Background(), "ari", "SELECT count(*) AS c FROM logs"); err != nil {
+			t.Fatalf("first QuerySQL: %v", err)
+		}
+		filesAfter1, err := listUserParquetFiles(userDir, nil, nil)
+		if err != nil || len(filesAfter1) != 1 {
+			t.Fatalf("files after 1st QuerySQL = (%v, %v), want 1", filesAfter1, err)
+		}
+
+		// Repeated queries with no new traffic must NOT write any additional batch files.
+		for i := 0; i < 3; i++ {
+			if _, err := eng.QuerySQL(context.Background(), "ari", "SELECT count(*) AS c FROM logs"); err != nil {
+				t.Fatalf("repeat QuerySQL %d: %v", i, err)
+			}
+		}
+		filesAfterRepeat, err := listUserParquetFiles(userDir, nil, nil)
+		if err != nil || len(filesAfterRepeat) != 1 || filesAfterRepeat[0] != filesAfter1[0] {
+			t.Fatalf("repeat QuerySQL wrote extra files: before=%v after=%v err=%v", filesAfter1, filesAfterRepeat, err)
+		}
+
+		// New pending traffic triggers exactly 1 new batch flush on the next QuerySQL.
+		eng.Enqueue("ari", "iphone", "second.example", false, "", "", "")
+		if _, err := eng.QuerySQL(context.Background(), "ari", "SELECT count(*) AS c FROM logs"); err != nil {
+			t.Fatalf("second pending QuerySQL: %v", err)
+		}
+		filesAfter2, err := listUserParquetFiles(userDir, nil, nil)
+		if err != nil || len(filesAfter2) != 2 {
+			t.Fatalf("files after 2nd pending QuerySQL = (%v, %v), want 2", filesAfter2, err)
+		}
+	})
 }
 
 // TestDuckDBLiveAnalyticsAndSandboxIsolation runs automatically whenever the
