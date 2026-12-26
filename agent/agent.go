@@ -15,6 +15,9 @@ var Instructions string
 //go:embed skills/onboarding/SKILL.md
 var OnboardingSkill string
 
+//go:embed skills/verify/SKILL.md
+var VerifySkill string
+
 // ServerInstructions composes blkhole's canonical MCP ServerOptions.Instructions
 // from persona.md and instructions.md, optionally appending the server's web setup URL.
 func ServerInstructions(setupURL string) string {

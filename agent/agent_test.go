@@ -81,4 +81,36 @@ func TestEmbeddedCanonicalAssets(t *testing.T) {
 	if strings.Contains(instNoURL, "Web setup page:") {
 		t.Error("ServerInstructions(\"\") should omit Web setup page suffix")
 	}
+
+	if !strings.HasPrefix(VerifySkill, "---\n") {
+		t.Fatal("VerifySkill should begin with YAML frontmatter")
+	}
+	if !strings.Contains(VerifySkill, "name: verify") {
+		t.Fatal("VerifySkill frontmatter should declare name: verify")
+	}
+	verifyBody := StripFrontmatter(VerifySkill)
+	if strings.HasPrefix(verifyBody, "---") {
+		t.Fatalf("StripFrontmatter(VerifySkill) should strip frontmatter")
+	}
+	for _, want := range []string{
+		"read-only",
+		"Manual check required",
+		"scutil --dns",
+		"resolvectl status",
+		"Get-DnsClientServerAddress",
+		"/api/ca.cer",
+		"SHA-256",
+		"security.enterprise_roots.enabled",
+		"network.trr.mode",
+		"dns_over_https.mode",
+		"iCloud Private Relay",
+		"get_config",
+		"get_device_setup",
+		"get_logs",
+		"check_domain",
+	} {
+		if !strings.Contains(verifyBody, want) {
+			t.Errorf("VerifySkill missing %q", want)
+		}
+	}
 }
