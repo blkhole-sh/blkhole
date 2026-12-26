@@ -194,7 +194,7 @@ func (c *oauthController) AuthorizeGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	username, sessionCookie, authed := c.authenticatedSession(r)
+	session, sessionCookie, authed := c.authenticatedSession(r)
 	if !authed {
 		c.renderer.RenderPage(w, http.StatusOK, "oauth_authorize.html", oauthAuthorizePageData{
 			basePageData: basePageData{Revision: c.revision, NeedsJS: true},
@@ -216,7 +216,7 @@ func (c *oauthController) AuthorizeGet(w http.ResponseWriter, r *http.Request) {
 		basePageData: basePageData{Revision: c.revision, NeedsJS: false},
 		Step:         "consent",
 		ClientName:   client.ClientName,
-		Username:     username,
+		Username:     session.Username,
 		Scope:        normalized.Scope,
 		CSRFToken:    csrfToken,
 		Params:       normalized,
@@ -234,7 +234,7 @@ func (c *oauthController) AuthorizePost(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	username, sessionCookie, authed := c.authenticatedSession(r)
+	session, sessionCookie, authed := c.authenticatedSession(r)
 	if !authed {
 		c.renderAuthorizeError(w, http.StatusUnauthorized, "Your session expired. Restart authorization from your client.")
 		return
@@ -262,7 +262,7 @@ func (c *oauthController) AuthorizePost(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	code, err := c.oauth.CreateAuthorizationCode(username, normalized)
+	code, err := c.oauth.CreateAuthorizationCode(session, normalized)
 	if err != nil {
 		c.renderAuthorizeError(w, http.StatusUnauthorized, "Your session is no longer valid. Restart authorization from your client.")
 		return
@@ -305,6 +305,20 @@ func (c *oauthController) Token(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// RFC 6749 §5.2: reject duplicate singleton parameters on the token endpoint.
+	for _, key := range []string{
+		"grant_type", "code", "redirect_uri", "client_id",
+		"code_verifier", "refresh_token", "resource",
+	} {
+		if len(r.PostForm[key]) > 1 {
+			writeOAuthJSON(w, http.StatusBadRequest, oauthErrorResponse{
+				Error:            "invalid_request",
+				ErrorDescription: "duplicate parameter: " + key,
+			})
+			return
+		}
+	}
+
 	switch r.PostFormValue("grant_type") {
 	case "authorization_code":
 		resp, err := c.oauth.ExchangeAuthorizationCode(
@@ -340,19 +354,19 @@ func (c *oauthController) Token(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (c *oauthController) authenticatedSession(r *http.Request) (string, string, bool) {
+func (c *oauthController) authenticatedSession(r *http.Request) (services.VerifiedSession, string, bool) {
 	if c.auth == nil {
-		return "", "", false
+		return services.VerifiedSession{}, "", false
 	}
 	cookie, err := r.Cookie(services.SessionCookieName)
 	if err != nil || cookie.Value == "" {
-		return "", "", false
+		return services.VerifiedSession{}, "", false
 	}
-	username, err := c.auth.VerifySessionToken(cookie.Value)
-	if err != nil || username == "" {
-		return "", "", false
+	sess, err := c.auth.VerifySessionTokenDetails(cookie.Value)
+	if err != nil || sess.Username == "" {
+		return services.VerifiedSession{}, "", false
 	}
-	return username, cookie.Value, true
+	return sess, cookie.Value, true
 }
 
 func (c *oauthController) handleAuthorizeValidationError(w http.ResponseWriter, r *http.Request, params services.OAuthAuthorizeParams, err error) {

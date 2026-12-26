@@ -129,9 +129,13 @@ func cloneUserAuth(src *config.UserAuth) *config.UserAuth {
 		}
 	}
 
-	// Copy OAuth grants slice.
+	// Deep-copy OAuth grants and each grant's rotated refresh token hashes slice.
 	if len(src.OAuth.Grants) > 0 {
-		dst.OAuth.Grants = slices.Clone(src.OAuth.Grants)
+		dst.OAuth.Grants = make([]config.OAuthGrant, len(src.OAuth.Grants))
+		for i, g := range src.OAuth.Grants {
+			g.RotatedRefreshTokenHashes = slices.Clone(g.RotatedRefreshTokenHashes)
+			dst.OAuth.Grants[i] = g
+		}
 	}
 	return dst
 }

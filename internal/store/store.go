@@ -90,8 +90,9 @@ type Store struct {
 	users       map[string]*userEntry
 	nextUserGen atomic.Uint64
 
-	oauthRotatedMu sync.Mutex
-	oauthRotated   map[[sha256.Size]byte]rotatedRefreshRef
+	oauthRotatedMu      sync.Mutex
+	oauthRotated        map[[sha256.Size]byte]rotatedRefreshRef
+	oauthPendingRevoked map[string]struct{}
 
 	rebuildMu sync.Mutex
 }
@@ -118,15 +119,16 @@ func Open(paths Paths, opts Options) (*Store, error) {
 	}
 
 	s := &Store{
-		paths:         paths,
-		lookupEnv:     opts.LookupEnv,
-		now:           opts.Now,
-		onChange:      opts.OnChange,
-		onUserDeleted: opts.OnUserDeleted,
-		invites:       make(map[string]Invite),
-		dlTokens:      make(map[string]DownloadToken),
-		users:         make(map[string]*userEntry),
-		oauthRotated:  make(map[[sha256.Size]byte]rotatedRefreshRef),
+		paths:               paths,
+		lookupEnv:           opts.LookupEnv,
+		now:                 opts.Now,
+		onChange:            opts.OnChange,
+		onUserDeleted:       opts.OnUserDeleted,
+		invites:             make(map[string]Invite),
+		dlTokens:            make(map[string]DownloadToken),
+		users:               make(map[string]*userEntry),
+		oauthRotated:        make(map[[sha256.Size]byte]rotatedRefreshRef),
+		oauthPendingRevoked: make(map[string]struct{}),
 	}
 
 	// Load global config.yml (or seed default starter config on first run).
@@ -276,7 +278,7 @@ func (s *Store) SnapshotUsers() []UserSnapshot {
 			out = append(out, UserSnapshot{
 				Username: e.username,
 				Config:   cloneUserConfig(e.cfg),
-				Auth:     cloneUserAuth(e.auth),
+				Auth:     s.filterPendingRevokedGrants(e.username, cloneUserAuth(e.auth)),
 			})
 		}
 		e.mu.Unlock()
@@ -317,7 +319,7 @@ func (s *Store) GetUser(username string) (*config.UserConfig, *config.UserAuth, 
 	if entry.deleted {
 		return nil, nil, ErrUserNotFound
 	}
-	return cloneUserConfig(entry.cfg), cloneUserAuth(entry.auth), nil
+	return cloneUserConfig(entry.cfg), s.filterPendingRevokedGrants(username, cloneUserAuth(entry.auth)), nil
 }
 
 // UpdateUserConfig mutates, validates, and atomically persists users/<username>.yml.
@@ -910,6 +912,7 @@ func (s *Store) ResetUserAuth(username string, ttl time.Duration) (Invite, error
 	entry.mu.Unlock()
 
 	// Retire any previously issued recovery links before issuing the replacement.
+	s.purgeOAuthStateForUser(username)
 	s.invalidateRecoveryInvites(username)
 	return s.CreateInvite(InviteResetAuth, username, ttl)
 }
@@ -964,7 +967,8 @@ func (s *Store) deleteUser(username, expectedUserID string) error {
 	entry.cleaning = true
 	entry.mu.Unlock()
 
-	// Invalidate open invites bound to this user.
+	// Invalidate open invites and in-memory OAuth replay state bound to this user.
+	s.purgeOAuthStateForUser(username)
 	s.invalidateUserInvites(username)
 
 	// Publish updated DNS snapshot immediately.

@@ -290,18 +290,18 @@ type OAuthAuth struct {
 	Grants []OAuthGrant `yaml:"grants,omitempty"`
 }
 
-// OAuthGrant stores a single OAuth 2.1 refresh grant in config/users/<name>/auth.yml.
+// OAuthGrant stores a single OAuth 2.1 grant in config/users/<name>/auth.yml.
 // Refresh token hashes are stored as "sha256:<hex>"; plaintext tokens are never persisted.
 type OAuthGrant struct {
-	ID                       string    `yaml:"id"`
-	ClientID                 string    `yaml:"client_id"`
-	ClientName               string    `yaml:"client_name,omitempty"`
-	RefreshTokenHash         string    `yaml:"refresh_token_hash"`
-	PreviousRefreshTokenHash string    `yaml:"previous_refresh_token_hash,omitempty"`
-	Scope                    string    `yaml:"scope,omitempty"`
-	CreatedAt                time.Time `yaml:"created_at"`
-	ExpiresAt                time.Time `yaml:"expires_at"`
-	LastUsedAt               time.Time `yaml:"last_used_at,omitempty"`
+	ID                        string    `yaml:"id"`
+	ClientID                  string    `yaml:"client_id"`
+	ClientName                string    `yaml:"client_name,omitempty"`
+	RefreshTokenHash          string    `yaml:"refresh_token_hash,omitempty"`
+	RotatedRefreshTokenHashes []string  `yaml:"rotated_refresh_token_hashes,omitempty"`
+	Scope                     string    `yaml:"scope,omitempty"`
+	CreatedAt                 time.Time `yaml:"created_at"`
+	ExpiresAt                 time.Time `yaml:"expires_at"`
+	LastUsedAt                time.Time `yaml:"last_used_at,omitempty"`
 }
 
 // WebAuthnAuth stores a user's WebAuthn handle and registered passkeys.

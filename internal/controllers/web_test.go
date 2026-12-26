@@ -305,7 +305,11 @@ func TestWebAuthenticatedHomeAndHTMXPartials(t *testing.T) {
 
 	// Connected OAuth clients appear on GET / and can be revoked via DELETE /setup/oauth/{grantID}.
 	now := time.Now().UTC()
-	if err := st.AddOAuthGrant("ari", config.OAuthGrant{
+	_, ariAuth, err := st.GetUser("ari")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddOAuthGrant("ari", ariAuth.WebAuthn.UserID, ariAuth.AuthRevision, config.OAuthGrant{
 		ID:               "g_claude_1",
 		ClientID:         "blkc_claude",
 		ClientName:       "Claude Desktop",

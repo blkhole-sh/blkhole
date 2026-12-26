@@ -308,6 +308,17 @@ func TestOAuthEndToEndFlowRestartAndRevocation(t *testing.T) {
 			"code_verifier": {verifier},
 			"resource":      {"https://blkhole.example/mcp"},
 		}
+
+		// Duplicate singleton parameters on POST /oauth/token must return 400 invalid_request without consuming code.
+		dupBody := tokForm.Encode() + "&grant_type=refresh_token"
+		dupReq := httptest.NewRequest(http.MethodPost, "https://blkhole.example/oauth/token", strings.NewReader(dupBody))
+		dupReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		dupReq.RemoteAddr = "198.51.100.2:12345"
+		dupRec := httptest.NewRecorder()
+		r.ServeHTTP(dupRec, dupReq)
+		if dupRec.Code != http.StatusBadRequest || !strings.Contains(dupRec.Body.String(), `"invalid_request"`) {
+			t.Fatalf("duplicate token param = %d body=%s", dupRec.Code, dupRec.Body.String())
+		}
 		tokReq := httptest.NewRequest(http.MethodPost, "https://blkhole.example/oauth/token", strings.NewReader(tokForm.Encode()))
 		tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		tokReq.RemoteAddr = "198.51.100.2:12345"

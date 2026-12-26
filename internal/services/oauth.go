@@ -112,7 +112,7 @@ type OAuthTokenResponse struct {
 	AccessToken  string `json:"access_token"`
 	TokenType    string `json:"token_type"`
 	ExpiresIn    int64  `json:"expires_in"`
-	RefreshToken string `json:"refresh_token"`
+	RefreshToken string `json:"refresh_token,omitempty"`
 	Scope        string `json:"scope"`
 }
 
@@ -130,7 +130,7 @@ type OAuthService interface {
 	IssueCSRFToken(sessionCookie string, params OAuthAuthorizeParams) (string, error)
 	VerifyCSRFToken(token, sessionCookie string, params OAuthAuthorizeParams) bool
 
-	CreateAuthorizationCode(username string, params OAuthAuthorizeParams) (string, error)
+	CreateAuthorizationCode(session VerifiedSession, params OAuthAuthorizeParams) (string, error)
 	ExchangeAuthorizationCode(clientID, redirectURI, code, codeVerifier, resource string) (OAuthTokenResponse, error)
 	ExchangeRefreshToken(clientID, refreshToken, resource string) (OAuthTokenResponse, error)
 	VerifyAccessToken(token string) (string, bool)
@@ -179,8 +179,9 @@ type oauthService struct {
 	csrfTTL     time.Duration
 	now         func() time.Time
 
-	clientsMu sync.Mutex
-	clients   map[string]OAuthClient
+	clientsMu          sync.Mutex
+	clients            map[string]OAuthClient
+	clientsPersistedAt time.Time
 
 	codesMu sync.Mutex
 	codes   map[string]oauthAuthCode
@@ -245,9 +246,11 @@ func NewOAuthService(st *store.Store, cfg OAuthConfig) (OAuthService, error) {
 	return svc, nil
 }
 
-func (s *oauthService) Issuer() string              { return s.issuer }
-func (s *oauthService) Resource() string            { return s.resource }
-func (s *oauthService) ResourceMetadataURL() string { return s.issuer + "/.well-known/oauth-protected-resource" }
+func (s *oauthService) Issuer() string   { return s.issuer }
+func (s *oauthService) Resource() string { return s.resource }
+func (s *oauthService) ResourceMetadataURL() string {
+	return s.issuer + "/.well-known/oauth-protected-resource"
+}
 
 // ValidateOAuthRedirectURI strictly validates an OAuth 2.1 redirect URI:
 // only https:// or loopback http://127.0.0.1[:port] / http://localhost[:port],
@@ -390,15 +393,25 @@ func (s *oauthService) RegisterClient(req OAuthClientRegistrationRequest) (OAuth
 		LastUsedAt:              now,
 	}
 
+	// Collect clients currently referenced by active unexpired grants before acquiring clientsMu.
+	activeClients := s.activeGrantClientIDs(now)
+
 	s.clientsMu.Lock()
 	defer s.clientsMu.Unlock()
 
-	// Evict least-recently-used clients if at capacity, saving a snapshot for rollback on disk failure.
+	// Evict least-recently-used idle clients if at capacity; never evict clients with active grants.
 	evicted := make([]OAuthClient, 0)
 	for len(s.clients) >= s.maxClients {
-		lruID, ok := findLRUClientID(s.clients)
+		lruID, ok := findLRUClientID(s.clients, activeClients)
 		if !ok {
-			break
+			for _, c := range evicted {
+				s.clients[c.ClientID] = c
+			}
+			return OAuthClient{}, &OAuthError{
+				Code:        "server_error",
+				Description: "client registration capacity reached",
+				Status:      http.StatusServiceUnavailable,
+			}
 		}
 		evicted = append(evicted, s.clients[lruID])
 		delete(s.clients, lruID)
@@ -412,6 +425,7 @@ func (s *oauthService) RegisterClient(req OAuthClientRegistrationRequest) (OAuth
 		}
 		return OAuthClient{}, fmt.Errorf("persist oauth clients: %w", err)
 	}
+	s.clientsPersistedAt = now
 
 	return cloneOAuthClient(client), nil
 }
@@ -546,10 +560,20 @@ func (s *oauthService) computeCSRFMAC(sessionCookie string, params OAuthAuthoriz
 	return computeHMAC(s.sessionKey, msg)
 }
 
-// CreateAuthorizationCode issues a single-use, RAM-only authorization code (60s TTL).
-func (s *oauthService) CreateAuthorizationCode(username string, params OAuthAuthorizeParams) (string, error) {
-	_, auth, err := s.store.GetUser(username)
+// CreateAuthorizationCode issues a single-use, RAM-only authorization code (60s TTL)
+// bound to the verified session's UserID and AuthRevision.
+func (s *oauthService) CreateAuthorizationCode(session VerifiedSession, params OAuthAuthorizeParams) (string, error) {
+	if session.Username == "" || session.AuthRevision == 0 {
+		return "", ErrSessionInvalid
+	}
+	_, auth, err := s.store.GetUser(session.Username)
 	if err != nil || len(auth.WebAuthn.Passkeys) == 0 || auth.WebAuthn.UserID == "" {
+		return "", ErrSessionInvalid
+	}
+	if session.UserID != "" && auth.WebAuthn.UserID != session.UserID {
+		return "", ErrSessionInvalid
+	}
+	if auth.AuthRevision != session.AuthRevision {
 		return "", ErrSessionInvalid
 	}
 
@@ -562,7 +586,7 @@ func (s *oauthService) CreateAuthorizationCode(username string, params OAuthAuth
 		clientID:      params.ClientID,
 		redirectURI:   params.RedirectURI,
 		codeChallenge: params.CodeChallenge,
-		username:      username,
+		username:      session.Username,
 		userID:        auth.WebAuthn.UserID,
 		authRevision:  auth.AuthRevision,
 		scope:         params.Scope,
@@ -641,46 +665,55 @@ func (s *oauthService) ExchangeAuthorizationCode(clientID, redirectURI, code, co
 		}
 	}
 
-	// Confirm the user account was not deleted or auth-reset since consent.
-	_, auth, err := s.store.GetUser(entry.username)
-	if err != nil || len(auth.WebAuthn.Passkeys) == 0 || auth.WebAuthn.UserID != entry.userID || auth.AuthRevision != entry.authRevision {
-		return OAuthTokenResponse{}, &OAuthError{
-			Code: "invalid_grant", Description: "account session is no longer valid", Status: http.StatusBadRequest,
-		}
-	}
-
 	grantIDHex, err := randomHex(12)
 	if err != nil {
 		return OAuthTokenResponse{}, err
 	}
-	refreshRand, err := randomBase64URL(32)
-	if err != nil {
-		return OAuthTokenResponse{}, err
-	}
 	grantID := "g_" + grantIDHex
-	refreshToken := "blkr_" + refreshRand
 
 	clientName := "MCP Client"
-	if client, exists := s.GetClient(clientID); exists && client.ClientName != "" {
-		clientName = client.ClientName
+	allowRefresh := true
+	if client, exists := s.GetClient(clientID); exists {
+		if client.ClientName != "" {
+			clientName = client.ClientName
+		}
+		allowRefresh = slices.Contains(client.GrantTypes, "refresh_token")
 		s.touchClient(clientID)
+	}
+
+	var refreshToken, refreshHash string
+	grantExpiry := now.Add(s.accessTTL)
+	if allowRefresh {
+		refreshRand, err := randomBase64URL(32)
+		if err != nil {
+			return OAuthTokenResponse{}, err
+		}
+		refreshToken = "blkr_" + refreshRand
+		refreshHash = store.HashMCPToken(refreshToken)
+		grantExpiry = now.Add(s.refreshTTL)
 	}
 
 	grant := config.OAuthGrant{
 		ID:               grantID,
 		ClientID:         clientID,
 		ClientName:       clientName,
-		RefreshTokenHash: store.HashMCPToken(refreshToken),
+		RefreshTokenHash: refreshHash,
 		Scope:            entry.scope,
 		CreatedAt:        now,
-		ExpiresAt:        now.Add(s.refreshTTL),
+		ExpiresAt:        grantExpiry,
 		LastUsedAt:       now,
 	}
-	if err := s.store.AddOAuthGrant(entry.username, grant); err != nil && !errors.Is(err, store.ErrDirSync) {
+	// Atomically verify UserID and AuthRevision under entry.mu while persisting the grant.
+	if err := s.store.AddOAuthGrant(entry.username, entry.userID, entry.authRevision, grant); err != nil && !errors.Is(err, store.ErrDirSync) {
+		if errors.Is(err, store.ErrOAuthSessionStale) || errors.Is(err, store.ErrUserNotFound) {
+			return OAuthTokenResponse{}, &OAuthError{
+				Code: "invalid_grant", Description: "account session is no longer valid", Status: http.StatusBadRequest,
+			}
+		}
 		return OAuthTokenResponse{}, fmt.Errorf("persist oauth grant: %w", err)
 	}
 
-	accessToken, err := s.signAccessToken(entry.username, auth.WebAuthn.UserID, auth.AuthRevision, grant.ID, clientID, grant.Scope, now)
+	accessToken, err := s.signAccessToken(entry.username, entry.userID, entry.authRevision, grant.ID, clientID, grant.Scope, now)
 	if err != nil {
 		return OAuthTokenResponse{}, err
 	}
@@ -706,6 +739,11 @@ func (s *oauthService) ExchangeRefreshToken(clientID, refreshToken, resource str
 			Code: "invalid_target", Description: "resource does not match this MCP endpoint", Status: http.StatusBadRequest,
 		}
 	}
+	if client, exists := s.GetClient(clientID); exists && !slices.Contains(client.GrantTypes, "refresh_token") {
+		return OAuthTokenResponse{}, &OAuthError{
+			Code: "unauthorized_client", Description: "client is not authorized for refresh_token grant", Status: http.StatusBadRequest,
+		}
+	}
 
 	refreshRand, err := randomBase64URL(32)
 	if err != nil {
@@ -717,10 +755,16 @@ func (s *oauthService) ExchangeRefreshToken(clientID, refreshToken, resource str
 	username, auth, grant, err := s.store.RotateOAuthRefreshToken(clientID, refreshToken, newRefreshToken, now.Add(s.refreshTTL))
 	if err != nil && !errors.Is(err, store.ErrDirSync) {
 		switch {
+		case errors.Is(err, store.ErrOAuthReplay):
+			if err != store.ErrOAuthReplay {
+				log.Printf("oauth: refresh replay revocation persistence warning for client %q: %v", clientID, err)
+			}
+			return OAuthTokenResponse{}, &OAuthError{
+				Code: "invalid_grant", Description: "refresh token is invalid, expired, or revoked", Status: http.StatusBadRequest,
+			}
 		case errors.Is(err, store.ErrOAuthGrantNotFound),
 			errors.Is(err, store.ErrOAuthGrantExpired),
-			errors.Is(err, store.ErrOAuthClientMismatch),
-			errors.Is(err, store.ErrOAuthReplay):
+			errors.Is(err, store.ErrOAuthClientMismatch):
 			return OAuthTokenResponse{}, &OAuthError{
 				Code: "invalid_grant", Description: "refresh token is invalid, expired, or revoked", Status: http.StatusBadRequest,
 			}
@@ -842,14 +886,33 @@ func (s *oauthService) touchClient(clientID string) {
 	if !ok {
 		return
 	}
-	shouldPersist := now.Sub(c.LastUsedAt) >= time.Hour
 	c.LastUsedAt = now
 	s.clients[clientID] = c
-	if shouldPersist {
+	if s.clientsPersistedAt.IsZero() || now.Sub(s.clientsPersistedAt) >= time.Hour {
 		if err := s.persistClientsLocked(); err != nil && !errors.Is(err, store.ErrDirSync) {
 			log.Printf("oauth: failed to persist client last_used_at: %v", err)
+			return
+		}
+		s.clientsPersistedAt = now
+	}
+}
+
+func (s *oauthService) activeGrantClientIDs(now time.Time) map[string]struct{} {
+	active := make(map[string]struct{})
+	for _, u := range s.store.SnapshotUsers() {
+		if u.Auth == nil {
+			continue
+		}
+		for _, g := range u.Auth.OAuth.Grants {
+			if g.ClientID == "" {
+				continue
+			}
+			if g.ExpiresAt.IsZero() || now.Before(g.ExpiresAt) {
+				active[g.ClientID] = struct{}{}
+			}
 		}
 	}
+	return active
 }
 
 func (s *oauthService) loadClientsFromDisk() error {
@@ -873,6 +936,7 @@ func (s *oauthService) loadClientsFromDisk() error {
 		}
 		s.clients[c.ClientID] = c
 	}
+	s.clientsPersistedAt = s.now().UTC()
 	return nil
 }
 
@@ -892,11 +956,14 @@ func (s *oauthService) persistClientsLocked() error {
 	return store.WriteFileAtomic(s.clientsPath, data, 0o600)
 }
 
-func findLRUClientID(clients map[string]OAuthClient) (string, bool) {
+func findLRUClientID(clients map[string]OAuthClient, activeClients map[string]struct{}) (string, bool) {
 	var oldestID string
 	var oldest OAuthClient
 	first := true
 	for id, c := range clients {
+		if _, protected := activeClients[id]; protected {
+			continue
+		}
 		if first ||
 			c.LastUsedAt.Before(oldest.LastUsedAt) ||
 			(c.LastUsedAt.Equal(oldest.LastUsedAt) && c.CreatedAt.Before(oldest.CreatedAt)) ||

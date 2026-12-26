@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +24,7 @@ func openTestOAuthStore(t *testing.T, dir string, now func() time.Time) *Store {
 	return st
 }
 
-func seedOAuthUser(t *testing.T, st *Store, username string) {
+func seedOAuthUser(t *testing.T, st *Store, username string) (string, uint64) {
 	t.Helper()
 	inv, err := st.CreateInvite(InviteNew, username, time.Hour)
 	if err != nil {
@@ -34,6 +35,11 @@ func seedOAuthUser(t *testing.T, st *Store, username string) {
 	}); err != nil {
 		t.Fatalf("CompleteInviteRegistration: %v", err)
 	}
+	_, auth, err := st.GetUser(username)
+	if err != nil {
+		t.Fatalf("GetUser: %v", err)
+	}
+	return auth.WebAuthn.UserID, auth.AuthRevision
 }
 
 func TestOAuthGrantPersistenceRotationAndReplay(t *testing.T) {
@@ -42,7 +48,7 @@ func TestOAuthGrantPersistenceRotationAndReplay(t *testing.T) {
 	clock := func() time.Time { return now }
 
 	st := openTestOAuthStore(t, dir, clock)
-	seedOAuthUser(t, st, "ari")
+	uid, rev := seedOAuthUser(t, st, "ari")
 
 	r1 := "blkr_refresh_token_one_secret"
 	grant := config.OAuthGrant{
@@ -55,7 +61,7 @@ func TestOAuthGrantPersistenceRotationAndReplay(t *testing.T) {
 		ExpiresAt:        now.Add(30 * 24 * time.Hour),
 		LastUsedAt:       now,
 	}
-	if err := st.AddOAuthGrant("ari", grant); err != nil {
+	if err := st.AddOAuthGrant("ari", uid, rev, grant); err != nil {
 		t.Fatalf("AddOAuthGrant: %v", err)
 	}
 
@@ -79,7 +85,7 @@ func TestOAuthGrantPersistenceRotationAndReplay(t *testing.T) {
 		t.Fatalf("wrong client_id err = %v, want ErrOAuthClientMismatch", err)
 	}
 
-	// Rotate r1 -> r2.
+	// Rotate r1 -> r2 -> r3.
 	now = now.Add(time.Hour)
 	r2 := "blkr_refresh_token_two_secret"
 	user, auth, updated, err := st2.RotateOAuthRefreshToken("blkc_claude", r1, r2, now.Add(30*24*time.Hour))
@@ -89,33 +95,85 @@ func TestOAuthGrantPersistenceRotationAndReplay(t *testing.T) {
 	if user != "ari" || updated.ID != "g_1" || auth.AuthRevision != 1 {
 		t.Fatalf("unexpected rotation result: user=%q grant=%+v rev=%d", user, updated, auth.AuthRevision)
 	}
-
-	// Reopen store to prove replay detection works even across restarts.
-	st3 := openTestOAuthStore(t, dir, clock)
-	if _, _, _, err := st3.RotateOAuthRefreshToken("blkc_claude", r1, "blkr_evil", now.Add(30*24*time.Hour)); !errors.Is(err, ErrOAuthReplay) {
-		t.Fatalf("replay r1 after restart err = %v, want ErrOAuthReplay", err)
+	now = now.Add(time.Hour)
+	r3 := "blkr_refresh_token_three_secret"
+	if _, _, _, err := st2.RotateOAuthRefreshToken("blkc_claude", r2, r3, now.Add(30*24*time.Hour)); err != nil {
+		t.Fatalf("RotateOAuthRefreshToken r2->r3: %v", err)
 	}
 
-	// Replay MUST have revoked the grant, invalidating r2 as well.
-	if _, _, _, err := st3.RotateOAuthRefreshToken("blkc_claude", r2, "blkr_r3", now.Add(30*24*time.Hour)); !errors.Is(err, ErrOAuthGrantNotFound) {
-		t.Fatalf("r2 after replay revocation err = %v, want ErrOAuthGrantNotFound", err)
+	// Reopen store to prove multi-hop replay detection (r1 after r1->r2->r3) survives restarts.
+	st3 := openTestOAuthStore(t, dir, clock)
+
+	// Mismatched client_id replaying r1 MUST NOT revoke the grant or drop replay history.
+	if _, _, _, err := st3.RotateOAuthRefreshToken("blkc_evil", r1, "blkr_evil", now.Add(30*24*time.Hour)); !errors.Is(err, ErrOAuthClientMismatch) {
+		t.Fatalf("mismatched client replay err = %v, want ErrOAuthClientMismatch", err)
+	}
+	// Grant must still be intact after mismatched-client replay attempt; now replay r1 with matching client.
+	if _, _, _, err := st3.RotateOAuthRefreshToken("blkc_claude", r1, "blkr_evil", now.Add(30*24*time.Hour)); !errors.Is(err, ErrOAuthReplay) {
+		t.Fatalf("multi-hop replay r1 after restart err = %v, want ErrOAuthReplay", err)
+	}
+
+	// Replay MUST have revoked the grant, invalidating r3 as well.
+	if _, _, _, err := st3.RotateOAuthRefreshToken("blkc_claude", r3, "blkr_r4", now.Add(30*24*time.Hour)); !errors.Is(err, ErrOAuthGrantNotFound) {
+		t.Fatalf("r3 after replay revocation err = %v, want ErrOAuthGrantNotFound", err)
 	}
 }
 
-func TestOAuthMultiHopReplayExpiryResetAndDelete(t *testing.T) {
+func TestOAuthAddGrantChecksUserIDAndAuthRevisionAtomically(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
-	clock := func() time.Time { return now }
+	st := openTestOAuthStore(t, dir, func() time.Time { return now })
+	uid, rev := seedOAuthUser(t, st, "ari")
 
-	st := openTestOAuthStore(t, dir, clock)
-	seedOAuthUser(t, st, "ari")
+	// Wrong UserID rejected atomically.
+	grant := config.OAuthGrant{
+		ID:               "g_bad_uid",
+		ClientID:         "blkc_claude",
+		RefreshTokenHash: HashMCPToken("blkr_bad_uid"),
+		Scope:            "mcp",
+		CreatedAt:        now,
+		ExpiresAt:        now.Add(time.Hour),
+	}
+	if err := st.AddOAuthGrant("ari", "wrong-user-id", rev, grant); !errors.Is(err, ErrOAuthSessionStale) {
+		t.Fatalf("wrong userID err = %v, want ErrOAuthSessionStale", err)
+	}
 
-	// Multi-hop replay: r1 -> r2 -> r3, then replay r1 revokes the grant.
-	r1, r2, r3 := "blkr_hop_1", "blkr_hop_2", "blkr_hop_3"
-	if err := st.AddOAuthGrant("ari", config.OAuthGrant{
-		ID:               "g_hop",
-		ClientID:         "blkc_chatgpt",
-		ClientName:       "ChatGPT",
+	// ResetUserAuth + recovery bumps AuthRevision while restoring passkeys; stale rev must fail.
+	recInv, err := st.ResetUserAuth("ari", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.CompleteInviteRegistration(recInv.Hash, "ari", "", config.PasskeyRecord{
+		ID: "cred-ari-2", Name: "Mac2", PublicKey: "pk-ari-2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddOAuthGrant("ari", uid, rev, grant); !errors.Is(err, ErrOAuthSessionStale) {
+		t.Fatalf("stale AuthRevision after reset+recovery err = %v, want ErrOAuthSessionStale", err)
+	}
+	_, auth, err := st.GetUser("ari")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(auth.OAuth.Grants) != 0 {
+		t.Fatalf("stale grant should not have been persisted, got %d grants", len(auth.OAuth.Grants))
+	}
+}
+
+func TestOAuthReplayPersistenceFailureDisablesGrantImmediately(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("chmod read-only directory test requires non-root POSIX filesystem")
+	}
+
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	st := openTestOAuthStore(t, dir, func() time.Time { return now })
+	uid, rev := seedOAuthUser(t, st, "ari")
+
+	r1, r2 := "blkr_fail_1", "blkr_fail_2"
+	if err := st.AddOAuthGrant("ari", uid, rev, config.OAuthGrant{
+		ID:               "g_fail",
+		ClientID:         "blkc_claude",
 		RefreshTokenHash: HashMCPToken(r1),
 		Scope:            "mcp",
 		CreatedAt:        now,
@@ -124,21 +182,63 @@ func TestOAuthMultiHopReplayExpiryResetAndDelete(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := st.RotateOAuthRefreshToken("blkc_chatgpt", r1, r2, now.Add(24*time.Hour)); err != nil {
+	if _, _, _, err := st.RotateOAuthRefreshToken("blkc_claude", r1, r2, now.Add(24*time.Hour)); err != nil {
 		t.Fatal(err)
-	}
-	if _, _, _, err := st.RotateOAuthRefreshToken("blkc_chatgpt", r2, r3, now.Add(24*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, _, err := st.RotateOAuthRefreshToken("blkc_chatgpt", r1, "blkr_evil", now.Add(24*time.Hour)); !errors.Is(err, ErrOAuthReplay) {
-		t.Fatalf("multi-hop replay err = %v, want ErrOAuthReplay", err)
-	}
-	if _, _, _, err := st.RotateOAuthRefreshToken("blkc_chatgpt", r3, "blkr_r4", now.Add(24*time.Hour)); !errors.Is(err, ErrOAuthGrantNotFound) {
-		t.Fatalf("r3 after multi-hop replay err = %v, want ErrOAuthGrantNotFound", err)
 	}
 
+	// Make the user directory read-only so WriteFileAtomic fails during replay revocation.
+	userDir := st.Paths().UserDir("ari")
+	if err := os.Chmod(userDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(userDir, 0o755) })
+
+	// Replay r1 must return an error wrapping ErrOAuthReplay AND the underlying write failure.
+	_, _, _, err := st.RotateOAuthRefreshToken("blkc_claude", r1, "blkr_evil", now.Add(24*time.Hour))
+	if !errors.Is(err, ErrOAuthReplay) || err == ErrOAuthReplay {
+		t.Fatalf("replay during disk error = %v, want wrapped ErrOAuthReplay + write error", err)
+	}
+
+	// Compromised grant MUST be immediately unusable via GetUser (access token verification) and r2 refresh!
+	_, auth, err := st.GetUser("ari")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(auth.OAuth.Grants) != 0 {
+		t.Fatalf("compromised grant still visible in GetUser: %+v", auth.OAuth.Grants)
+	}
+	if _, _, _, err := st.RotateOAuthRefreshToken("blkc_claude", r2, "blkr_r3", now.Add(24*time.Hour)); !errors.Is(err, ErrOAuthReplay) {
+		t.Fatalf("r2 on pending-revoked grant = %v, want ErrOAuthReplay", err)
+	}
+
+	// Restore write permissions: retry commits revocation cleanly to disk and clears pending state.
+	if err := os.Chmod(userDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, err = st.RotateOAuthRefreshToken("blkc_claude", r1, "blkr_evil2", now.Add(24*time.Hour))
+	if !errors.Is(err, ErrOAuthReplay) || err != ErrOAuthReplay {
+		t.Fatalf("replay after disk recovery = %v, want clean ErrOAuthReplay", err)
+	}
+	stReload := openTestOAuthStore(t, dir, func() time.Time { return now })
+	_, authReload, err := stReload.GetUser("ari")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(authReload.OAuth.Grants) != 0 {
+		t.Fatalf("revocation was not persisted after disk recovery: %+v", authReload.OAuth.Grants)
+	}
+}
+
+func TestOAuthExpiryResetAndDelete(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	st := openTestOAuthStore(t, dir, clock)
+	uid, rev := seedOAuthUser(t, st, "ari")
+
 	// Expired refresh token fails with ErrOAuthGrantExpired and is pruned.
-	if err := st.AddOAuthGrant("ari", config.OAuthGrant{
+	if err := st.AddOAuthGrant("ari", uid, rev, config.OAuthGrant{
 		ID:               "g_exp",
 		ClientID:         "blkc_chatgpt",
 		RefreshTokenHash: HashMCPToken("blkr_exp"),
@@ -155,7 +255,7 @@ func TestOAuthMultiHopReplayExpiryResetAndDelete(t *testing.T) {
 	}
 
 	// ResetUserAuth clears oauth.grants and bumps AuthRevision.
-	if err := st.AddOAuthGrant("ari", config.OAuthGrant{
+	if err := st.AddOAuthGrant("ari", uid, rev, config.OAuthGrant{
 		ID:               "g_reset",
 		ClientID:         "blkc_chatgpt",
 		RefreshTokenHash: HashMCPToken("blkr_reset"),
@@ -181,8 +281,8 @@ func TestOAuthMultiHopReplayExpiryResetAndDelete(t *testing.T) {
 	}
 
 	// DeleteUser removes grants immediately.
-	seedOAuthUser(t, st, "bob")
-	if err := st.AddOAuthGrant("bob", config.OAuthGrant{
+	bobUID, bobRev := seedOAuthUser(t, st, "bob")
+	if err := st.AddOAuthGrant("bob", bobUID, bobRev, config.OAuthGrant{
 		ID:               "g_bob",
 		ClientID:         "blkc_chatgpt",
 		RefreshTokenHash: HashMCPToken("blkr_bob"),
