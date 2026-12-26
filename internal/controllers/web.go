@@ -30,6 +30,7 @@ type WebController interface {
 
 	Logout(w http.ResponseWriter, r *http.Request)
 	RegenerateMCPToken(w http.ResponseWriter, r *http.Request)
+	RevokeOAuthGrant(w http.ResponseWriter, r *http.Request)
 	PasskeysPartial(w http.ResponseWriter, r *http.Request)
 	DeletePasskey(w http.ResponseWriter, r *http.Request)
 	DeleteDevice(w http.ResponseWriter, r *http.Request)
@@ -125,9 +126,22 @@ type loggingSectionData struct {
 	Error   string
 }
 
+type oauthGrantView struct {
+	ID         string
+	ClientName string
+	CreatedAt  string
+	LastUsedAt string
+}
+
+type oauthSectionData struct {
+	Grants []oauthGrantView
+	Error  string
+}
+
 type homePageData struct {
 	basePageData
 	MCP      mcpSectionData
+	OAuth    oauthSectionData
 	Passkeys passkeysSectionData
 	Devices  devicesSectionData
 	Logging  loggingSectionData
@@ -316,6 +330,28 @@ func (c *webController) RegenerateMCPToken(w http.ResponseWriter, r *http.Reques
 	c.renderer.RenderPartial(w, http.StatusOK, "partial-mcp", c.buildMCPData(token, ""))
 }
 
+// RevokeOAuthGrant revokes a connected OAuth client grant and renders the updated OAuth partial.
+func (c *webController) RevokeOAuthGrant(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	username, ok := middleware.SessionUsername(r.Context())
+	if !ok {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	grantID := chi.URLParam(r, "grantID")
+	var errMsg string
+	if err := c.store.RevokeOAuthGrant(username, grantID); err != nil && !errors.Is(err, store.ErrOAuthGrantNotFound) && !errors.Is(err, store.ErrDirSync) {
+		errMsg = err.Error()
+	}
+	_, userAuth, err := c.store.GetUser(username)
+	if err != nil {
+		w.Header().Set("HX-Redirect", "/")
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	c.renderer.RenderPartial(w, http.StatusOK, "partial-oauth", buildOAuthData(userAuth, errMsg))
+}
+
 // PasskeysPartial renders the current user's passkeys section for HTMX refresh.
 func (c *webController) PasskeysPartial(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -444,10 +480,43 @@ func (c *webController) buildHomeData(userCfg *config.UserConfig, userAuth *conf
 			NeedsJS:  true,
 		},
 		MCP:      c.buildMCPData("", ""),
+		OAuth:    buildOAuthData(userAuth, ""),
 		Passkeys: buildPasskeysData(userAuth, ""),
 		Devices:  buildDevicesData(userCfg, ""),
 		Logging:  loggingSectionData{Enabled: userCfg.Settings.LoggingEnabled()},
 	}
+}
+
+func buildOAuthData(userAuth *config.UserAuth, errMsg string) oauthSectionData {
+	grants := slices.Clone(userAuth.OAuth.Grants)
+	slices.SortFunc(grants, func(a, b config.OAuthGrant) int {
+		if b.CreatedAt.Before(a.CreatedAt) {
+			return -1
+		}
+		if a.CreatedAt.Before(b.CreatedAt) {
+			return 1
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	views := make([]oauthGrantView, 0, len(grants))
+	for _, g := range grants {
+		name := g.ClientName
+		if name == "" {
+			name = g.ClientID
+		}
+		created := g.CreatedAt.UTC().Format("2006-01-02 15:04 UTC")
+		lastUsed := created
+		if !g.LastUsedAt.IsZero() {
+			lastUsed = g.LastUsedAt.UTC().Format("2006-01-02 15:04 UTC")
+		}
+		views = append(views, oauthGrantView{
+			ID:         g.ID,
+			ClientName: name,
+			CreatedAt:  created,
+			LastUsedAt: lastUsed,
+		})
+	}
+	return oauthSectionData{Grants: views, Error: errMsg}
 }
 
 type mcpSnippet struct {

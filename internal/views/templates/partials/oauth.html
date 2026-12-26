@@ -1,0 +1,27 @@
+{{- define "partial-oauth" -}}
+<section id="section-oauth" aria-labelledby="heading-oauth">
+	<h2 id="heading-oauth">Connected clients</h2>
+	{{- if .Error }}
+	<p role="alert">{{ .Error }}</p>
+	{{- end }}
+	{{- if eq (len .Grants) 0 }}
+	<p>No connected OAuth clients.</p>
+	{{- else }}
+	<ul>
+		{{- range .Grants }}
+		<li>
+			<span>{{ .ClientName }}</span>
+			<span>Created {{ .CreatedAt }}</span>
+			<span>Last used {{ .LastUsedAt }}</span>
+			<button
+				type="button"
+				hx-delete="/setup/oauth/{{ .ID }}"
+				hx-target="#section-oauth"
+				hx-swap="outerHTML"
+			>Revoke</button>
+		</li>
+		{{- end }}
+	</ul>
+	{{- end }}
+</section>
+{{- end -}}

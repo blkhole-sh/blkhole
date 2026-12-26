@@ -23,6 +23,7 @@ var ReservedUsernames = map[string]struct{}{
 	"i":           {},
 	"d":           {},
 	"mcp":         {},
+	"oauth":       {},
 	"api":         {},
 	"blocked":     {},
 	"setup":       {},

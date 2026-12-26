@@ -36,6 +36,7 @@ type App struct {
 	queryLog       *querylog.Engine
 	resolver       services.Resolver
 	authService    services.AuthService
+	oauthService   services.OAuthService
 
 	dohController            controllers.DoHController
 	caController             controllers.CAController
@@ -43,6 +44,7 @@ type App struct {
 	setupController          controllers.SetupController
 	deviceDownloadController controllers.DeviceDownloadController
 	logsExportController     controllers.LogsExportController
+	oauthController          controllers.OAuthController
 	mcpHandler               http.Handler
 	webController            controllers.WebController
 }
@@ -120,11 +122,32 @@ func newApp(cfg *Config, st *store.Store) (*App, error) {
 		DeleteLogs: ql.DeleteUserLogs,
 	})
 	logsExportCtrl := controllers.NewLogsExportController(ql)
-	mcpHandler := mcp.NewHandler(mcp.Config{
+
+	mcpCfg := mcp.Config{
 		Domain:  cfg.Domain,
 		Port:    cfg.Port,
 		BaseURL: cfg.BaseURL(),
-	}, st, blocker, ql)
+	}
+	var oauthSvc services.OAuthService
+	var oauthCtrl controllers.OAuthController
+	if cfg.Mode() == "standalone" {
+		oauthSvc, err = services.NewOAuthService(st, services.OAuthConfig{
+			Domain:      cfg.Domain,
+			ClientsPath: st.Paths().OAuthClientsPath,
+			SessionKey:  cfg.SessionKey,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("initialize oauth service: %w", err)
+		}
+		oauthCtrl = controllers.NewOAuthController(oauthSvc, authSvc, controllers.OAuthControllerConfig{
+			Revision: rev,
+			Renderer: renderer,
+		})
+		mcpCfg.VerifyOAuthToken = oauthSvc.VerifyAccessToken
+		mcpCfg.ResourceMetadataURL = oauthSvc.ResourceMetadataURL()
+	}
+
+	mcpHandler := mcp.NewHandler(mcpCfg, st, blocker, ql)
 
 	return &App{
 		cfg:                      cfg,
@@ -133,12 +156,14 @@ func newApp(cfg *Config, st *store.Store) (*App, error) {
 		queryLog:                 ql,
 		resolver:                 resolver,
 		authService:              authSvc,
+		oauthService:             oauthSvc,
 		dohController:            controllers.NewDoHController(resolver),
 		caController:             controllers.NewCAController(cfg.RootCA),
 		quoteController:          quoteCtrl,
 		setupController:          setupCtrl,
 		deviceDownloadController: dlCtrl,
 		logsExportController:     logsExportCtrl,
+		oauthController:          oauthCtrl,
 		mcpHandler:               mcpHandler,
 		webController:            webCtrl,
 	}, nil
@@ -173,6 +198,7 @@ func (a *App) router() *chi.Mux {
 	}))
 
 	routes.InitAPI(r, a.store, a.authService, a.quoteController, a.caController, a.setupController, a.deviceDownloadController, a.logsExportController, a.mcpHandler)
+	routes.InitOAuth(r, a.oauthController)
 	routes.InitDoH(r, a.dohController, a.cfg.Domain)
 	routes.InitWeb(r, a.webController, a.authService)
 

@@ -4,6 +4,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -15,12 +16,17 @@ import (
 
 type mcpUserContextKey struct{}
 
-// Config provides external URL and domain metadata for MCP tool responses.
+// BearerVerifier validates an OAuth 2.1 access token and returns its authenticated username.
+type BearerVerifier func(token string) (string, bool)
+
+// Config provides external URL, domain, and optional OAuth metadata for MCP handlers.
 type Config struct {
-	Domain  string
-	Port    string
-	BaseURL string
-	Version string
+	Domain              string
+	Port                string
+	BaseURL             string
+	Version             string
+	VerifyOAuthToken    BearerVerifier
+	ResourceMetadataURL string
 }
 
 // runtime bundles dependencies shared across MCP tool and prompt handlers.
@@ -61,25 +67,35 @@ func NewServer(cfg Config, st *store.Store, blocker services.ContentBlocker, ql 
 // NewHandler returns a stateless Streamable HTTP MCP handler behind Bearer auth.
 func NewHandler(cfg Config, st *store.Store, blocker services.ContentBlocker, ql *querylog.Engine) http.Handler {
 	srv := NewServer(cfg, st, blocker, ql)
+	isStandalone := cfg.Port == "" && cfg.Domain != "" && !strings.EqualFold(strings.TrimSuffix(cfg.Domain, "."), "localhost")
 	streamHandler := sdkmcp.NewStreamableHTTPHandler(func(_ *http.Request) *sdkmcp.Server {
 		return srv
 	}, &sdkmcp.StreamableHTTPOptions{
-		Stateless: true,
+		Stateless:                  true,
+		DisableLocalhostProtection: isStandalone,
 	})
-	return bearerAuthMiddleware(st, streamHandler)
+	return bearerAuthMiddleware(st, cfg.VerifyOAuthToken, strings.TrimSpace(cfg.ResourceMetadataURL), streamHandler)
 }
 
-// bearerAuthMiddleware verifies Authorization: Bearer <token> and attaches the username to ctx.
-func bearerAuthMiddleware(st *store.Store, next http.Handler) http.Handler {
+// bearerAuthMiddleware verifies Authorization: Bearer <token> against static MCP tokens
+// and (when enabled) OAuth 2.1 access tokens, attaching the username to ctx.
+func bearerAuthMiddleware(st *store.Store, verifyOAuth BearerVerifier, resourceMetadataURL string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token, ok := extractBearerToken(r.Header.Get("Authorization"))
-		if !ok || st == nil {
-			writeMCPUnauthorized(w)
+		if !ok {
+			writeMCPUnauthorized(w, resourceMetadataURL)
 			return
 		}
-		username, valid := st.AuthenticateMCPToken(token)
+		var username string
+		var valid bool
+		if st != nil {
+			username, valid = st.AuthenticateMCPToken(token)
+		}
+		if (!valid || username == "") && verifyOAuth != nil {
+			username, valid = verifyOAuth(token)
+		}
 		if !valid || username == "" {
-			writeMCPUnauthorized(w)
+			writeMCPUnauthorized(w, resourceMetadataURL)
 			return
 		}
 		ctx := withUsername(r.Context(), username)
@@ -102,8 +118,12 @@ func extractBearerToken(header string) (string, bool) {
 }
 
 // writeMCPUnauthorized responds with 401 Unauthorized and a Bearer challenge header.
-func writeMCPUnauthorized(w http.ResponseWriter) {
-	w.Header().Set("WWW-Authenticate", `Bearer realm="blkhole"`)
+func writeMCPUnauthorized(w http.ResponseWriter, resourceMetadataURL string) {
+	challenge := `Bearer realm="blkhole"`
+	if resourceMetadataURL != "" {
+		challenge = fmt.Sprintf(`Bearer realm="blkhole", resource_metadata=%q`, resourceMetadataURL)
+	}
+	w.Header().Set("WWW-Authenticate", challenge)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusUnauthorized)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": "unauthorized"})
