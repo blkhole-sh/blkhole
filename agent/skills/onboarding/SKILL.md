@@ -15,7 +15,7 @@ Move strictly **one step and one question per turn**. Never bundle future steps 
 
 ### Step 0 — Silent Inspection
 
-Call `get_config` immediately before your first reply to inspect timezone, existing devices, admin lists, and baseline. Do not narrate this call.
+Call `get_config` immediately before your first reply to inspect timezone, `logging`, existing devices, admin lists, and baseline. Do not narrate this call.
 
 ### Step 1 — Greeting & Timezone
 
@@ -47,8 +47,8 @@ Call `get_config` immediately before your first reply to inspect timezone, exist
 
 ### Step 5 — Live Verification
 
-- Ask the user to make a fresh DNS request from the configured device.
-- Call `get_logs` filtered by that device and a recent `from` timestamp to confirm live queries are arriving. Use `list`, `source`, and `rule` when explaining matched entries.
+- If `logging` is `false`, state clearly that query logging is off, direct the user to the web setup page to enable it, and do not treat empty logs as a device failure. You can still test active rules with `check_domain` (`list`, `source`, `matched_domain`).
+- Otherwise, ask the user to make a fresh DNS request from the configured device, then call `get_logs` filtered by that device and a recent `from` timestamp to confirm live queries are arriving. Use `list`, `source`, and `rule` when explaining matched entries.
 - Optionally test a domain with `check_domain` to show active rules live.
 
 ## Guardrails
