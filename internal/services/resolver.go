@@ -17,7 +17,7 @@ const blockedRecordTTL uint32 = 10
 
 // QueryLogSink receives non-blocking DNS query log events (nil disables logging).
 type QueryLogSink interface {
-	Enqueue(username, device, domain string, blocked bool, list, source, rule string)
+	Enqueue(username string, accountGen uint64, device, domain string, blocked bool, list, source, rule string)
 }
 
 // Resolver processes DNS queries across DoH, DoT, and DoQ transports.
@@ -74,7 +74,7 @@ func (r *resolver) Resolve(msg *dns.Msg, deviceHash string) (*dns.Msg, error) {
 		dec := dev.evaluate(domain, now)
 		if dec.Blocked {
 			if r.queryLog != nil && dev.Logging {
-				r.queryLog.Enqueue(dev.Username, dev.DeviceName, domain, true, dec.ListName, dec.Source, dec.MatchedDomain)
+				r.queryLog.Enqueue(dev.Username, dev.AccountGen, dev.DeviceName, domain, true, dec.ListName, dec.Source, dec.MatchedDomain)
 			}
 			return r.blockedResponse(msg, question), nil
 		}
@@ -90,7 +90,7 @@ func (r *resolver) Resolve(msg *dns.Msg, deviceHash string) (*dns.Msg, error) {
 		if logDec.MatchedDomain != "" {
 			list, source, rule = logDec.ListName, logDec.Source, logDec.MatchedDomain
 		}
-		r.queryLog.Enqueue(dev.Username, dev.DeviceName, logDomain, false, list, source, rule)
+		r.queryLog.Enqueue(dev.Username, dev.AccountGen, dev.DeviceName, logDomain, false, list, source, rule)
 	}
 
 	// Forward allowed query to the upstream resolver (UDP with TCP fallback on truncation).

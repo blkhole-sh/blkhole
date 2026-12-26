@@ -68,8 +68,9 @@ func initBlockIPs(cfg *Config) services.BlockIPs {
 func newApp(cfg *Config, st *store.Store) (*App, error) {
 	blocker := services.NewContentBlocker(st, nil)
 	ql := querylog.NewEngine(querylog.Options{
-		LogsDir:    cfg.Paths.LogsDir,
-		UserExists: st.UserExists,
+		LogsDir:        cfg.Paths.LogsDir,
+		UserExists:     st.UserExists,
+		UserAccountGen: st.UserAccountGen,
 		RetentionDays: func() int {
 			return st.GlobalConfig().Settings.EffectiveLogRetentionDays()
 		},

@@ -1,6 +1,7 @@
 package services
 
 import (
+	"bytes"
 	"io"
 	"net/http"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/blkhole-sh/blkhole/internal/config"
+	"github.com/blkhole-sh/blkhole/internal/querylog"
 	"github.com/blkhole-sh/blkhole/internal/store"
 	"github.com/miekg/dns"
 )
@@ -420,5 +422,106 @@ func TestContentBlockerPerUserYAMLListAndSymlinkIsolation(t *testing.T) {
 	// bob's escaping symlink must NOT load ari's rules.
 	if blocked, err := blocker.IsBlocked("youtube.com", bobHash); err != nil || blocked {
 		t.Fatalf("bob escaping symlink loaded ari rules: blocked=%v err=%v", blocked, err)
+	}
+}
+
+func TestStaleSnapshotQueryLogDroppedAcrossUsernameReuse(t *testing.T) {
+	dir := t.TempDir()
+	paths, err := store.ResolvePaths(dir, "", "", func(string) (string, bool) { return "", false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteFileAtomic(paths.ConfigPath, []byte("settings:\n  upstream: 127.0.0.1:1\nlists:\n  ads:\n    source: ./lists/ads.hosts\nbaseline: [ads]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteFileAtomic(filepath.Join(paths.ConfigDir, "lists", "ads.hosts"), []byte("0.0.0.0 ads.example\n0.0.0.0 new-ads.example\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(paths, store.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ql := querylog.NewEngine(querylog.Options{
+		LogsDir:        paths.LogsDir,
+		FlushInterval:  time.Hour,
+		UserExists:     st.UserExists,
+		UserAccountGen: st.UserAccountGen,
+	})
+	st.SetOnUserDeleted(func(username string) {
+		_ = ql.DeleteUserLogs(username)
+	})
+	blocker := NewContentBlocker(st, nil)
+	st.SetOnChange(func() {
+		if err := blocker.Reload(t.Context()); err != nil {
+			t.Errorf("blocker.Reload: %v", err)
+		}
+	})
+	if err := blocker.Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Register original owner of "ari" and capture the compiled snapshot held by an in-flight resolver.
+	inv1, _ := st.CreateInvite(store.InviteNew, "ari", time.Hour)
+	if _, _, err := st.CompleteInviteRegistration(inv1.Hash, "", "", config.PasskeyRecord{ID: "p1", Name: "OldMac", PublicKey: "pk1"}); err != nil {
+		t.Fatal(err)
+	}
+	oldHash, err := st.AddDevice("ari", "old-mac", config.OSMacOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleSnap := blocker.Snapshot()
+	if staleSnap.ByDeviceHash[oldHash].AccountGen == 0 {
+		t.Fatal("expected non-zero AccountGen on compiled device")
+	}
+
+	// Delete the original account; stale in-flight resolver resolves a blocked query afterwards.
+	if err := st.DeleteUser("ari"); err != nil {
+		t.Fatal(err)
+	}
+	staleResolver := NewResolver(staticSnapshotBlocker{snap: staleSnap}, ql, BlockIPs{})
+	if _, err := staleResolver.Resolve(newTestDNSMsg("ads.example"), oldHash); err != nil {
+		t.Fatalf("stale resolve: %v", err)
+	}
+
+	// New owner registers the same username "ari" and makes a fresh blocked query.
+	inv2, _ := st.CreateInvite(store.InviteNew, "ari", time.Hour)
+	if _, _, err := st.CompleteInviteRegistration(inv2.Hash, "", "", config.PasskeyRecord{ID: "p2", Name: "NewPhone", PublicKey: "pk2"}); err != nil {
+		t.Fatal(err)
+	}
+	newHash, err := st.AddDevice("ari", "new-phone", config.OSIOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Another late stale query arrives after the new account already exists.
+	if _, err := staleResolver.Resolve(newTestDNSMsg("ads.example"), oldHash); err != nil {
+		t.Fatalf("stale resolve after reuse: %v", err)
+	}
+
+	liveResolver := NewResolver(blocker, ql, BlockIPs{})
+	if _, err := liveResolver.Resolve(newTestDNSMsg("new-ads.example"), newHash); err != nil {
+		t.Fatalf("live resolve: %v", err)
+	}
+
+	// Verify GetLogs, GetStats, ExportParquet, and FlushAll only observe the new owner's query.
+	logs, err := ql.GetLogs("ari", querylog.LogFilter{})
+	if err != nil || len(logs) != 1 || logs[0].Domain != "new-ads.example" || logs[0].Device != "new-phone" {
+		t.Fatalf("GetLogs = (%+v, %v), want only new-ads.example/new-phone", logs, err)
+	}
+	stats, err := ql.GetStats("ari", querylog.StatsOptions{GroupBy: "domain"})
+	if err != nil || stats.TotalQueries != 1 || len(stats.Buckets) != 1 || stats.Buckets[0].Key != "new-ads.example" {
+		t.Fatalf("GetStats = (%+v, %v), want only new-ads.example", stats, err)
+	}
+	var exported bytes.Buffer
+	count, err := ql.ExportParquet(t.Context(), &exported, "ari", nil, nil)
+	if err != nil || count != 1 {
+		t.Fatalf("ExportParquet = (%d, %v), want 1", count, err)
+	}
+	if err := ql.FlushAll(); err != nil {
+		t.Fatalf("FlushAll: %v", err)
+	}
+	logsAfterFlush, err := ql.GetLogs("ari", querylog.LogFilter{})
+	if err != nil || len(logsAfterFlush) != 1 || logsAfterFlush[0].Domain != "new-ads.example" {
+		t.Fatalf("GetLogs after FlushAll = (%+v, %v), want only new-ads.example", logsAfterFlush, err)
 	}
 }
