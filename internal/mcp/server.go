@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/blkhole-sh/blkhole/agent"
 	"github.com/blkhole-sh/blkhole/internal/querylog"
 	"github.com/blkhole-sh/blkhole/internal/services"
 	"github.com/blkhole-sh/blkhole/internal/store"
@@ -51,11 +52,21 @@ func NewServer(cfg Config, st *store.Store, blocker services.ContentBlocker, ql 
 	srv := sdkmcp.NewServer(&sdkmcp.Implementation{
 		Name:    "blkhole",
 		Version: version,
-	}, nil)
+	}, &sdkmcp.ServerOptions{
+		Instructions: agent.ServerInstructions(rt.setupURL()),
+	})
 
 	rt.registerTools(srv)
 	rt.registerPrompts(srv)
 	return srv
+}
+
+// setupURL returns the public web setup URL, or empty when BaseURL is unset.
+func (rt *runtime) setupURL() string {
+	if rt.cfg.BaseURL == "" {
+		return ""
+	}
+	return rt.externalURL("/")
 }
 
 // NewHandler returns a stateless Streamable HTTP MCP handler behind Bearer auth.
