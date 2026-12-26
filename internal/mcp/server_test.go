@@ -459,9 +459,9 @@ func TestMCPAllToolsAndTenantIsolation(t *testing.T) {
 	}
 
 	// 7. Logs tools: get_logs, get_stats, query_logs + cross-user isolation with bob.
-	env.logs.Enqueue("ari", "iphone", "ads.example.com", true, "ads", "baseline", "example.com")
-	env.logs.Enqueue("ari", "iphone", "docs.example.com", false, "", "", "")
-	env.logs.Enqueue("bob", "bob-phone", "bob-private.example", false, "", "", "")
+	env.logs.Enqueue("ari", 0, "iphone", "ads.example.com", true, "ads", "baseline", "example.com")
+	env.logs.Enqueue("ari", 0, "iphone", "docs.example.com", false, "", "", "")
+	env.logs.Enqueue("bob", 0, "bob-phone", "bob-private.example", false, "", "", "")
 
 	logsRes, logsOut := callToolJSON[getLogsOutput](t, ari, "get_logs", map[string]any{"device": "iphone"})
 	if logsOut.Count != 2 {

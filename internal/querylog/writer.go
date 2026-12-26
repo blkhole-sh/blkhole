@@ -51,15 +51,22 @@ type Options struct {
 	SQLTimeout          time.Duration
 	MaxConcurrentSQL    int
 	UserExists          func(username string) bool
+	UserAccountGen      func(username string) uint64
 	RetentionDays       func() int
 	UserTimezone        func(username string) string
 	Now                 func() time.Time
 }
 
 type queuedEvent struct {
-	username string
-	gen      uint64
-	entry    Entry
+	username   string
+	gen        uint64
+	accountGen uint64
+	entry      Entry
+}
+
+type bufferedEntry struct {
+	accountGen uint64
+	entry      Entry
 }
 
 // userLogState serializes disk operations and tracks clear generations for one user.
@@ -81,6 +88,7 @@ type Engine struct {
 	sqlTimeout          time.Duration
 	sqlSem              chan struct{}
 	userExists          func(string) bool
+	userAccountGen      func(string) uint64
 	retentionDays       func() int
 	userTimezone        func(string) string
 	now                 func() time.Time
@@ -91,7 +99,7 @@ type Engine struct {
 	dropped       atomic.Int64
 
 	bufMu   sync.Mutex
-	buffers map[string][]Entry
+	buffers map[string][]bufferedEntry
 
 	userLocksMu sync.RWMutex
 	userStates  map[string]*userLogState
@@ -146,12 +154,13 @@ func NewEngine(opts Options) *Engine {
 		sqlTimeout:          opts.SQLTimeout,
 		sqlSem:              make(chan struct{}, opts.MaxConcurrentSQL),
 		userExists:          opts.UserExists,
+		userAccountGen:      opts.UserAccountGen,
 		retentionDays:       opts.RetentionDays,
 		userTimezone:        opts.UserTimezone,
 		now:                 opts.Now,
 		ch:                  make(chan queuedEvent, opts.QueueSize),
 		flushNotifyCh:       make(chan struct{}, 1),
-		buffers:             make(map[string][]Entry),
+		buffers:             make(map[string][]bufferedEntry),
 		userStates:          make(map[string]*userLogState),
 	}
 }
@@ -162,9 +171,21 @@ func (e *Engine) LogsDir() string { return e.logsDir }
 // DroppedCount returns the number of events dropped when the queue was full.
 func (e *Engine) DroppedCount() int64 { return e.dropped.Load() }
 
+// accountGenMatches reports whether accountGen matches the active account instance for username.
+// An accountGen of 0 or unset UserAccountGen disables generation checks for standalone tests.
+func (e *Engine) accountGenMatches(username string, accountGen uint64) bool {
+	if accountGen == 0 || e.userAccountGen == nil {
+		return true
+	}
+	return e.userAccountGen(username) == accountGen
+}
+
 // Enqueue submits a query log event without blocking (implements services.QueryLogSink).
-func (e *Engine) Enqueue(username, device, domain string, blocked bool, list, source, rule string) {
+func (e *Engine) Enqueue(username string, accountGen uint64, device, domain string, blocked bool, list, source, rule string) {
 	if username == "" || domain == "" {
+		return
+	}
+	if !e.accountGenMatches(username, accountGen) {
 		return
 	}
 	us := e.userState(username)
@@ -172,8 +193,9 @@ func (e *Engine) Enqueue(username, device, domain string, blocked bool, list, so
 	// Serialize send + accepted increment so accepted never trails queued items.
 	e.enqMu.Lock()
 	ev := queuedEvent{
-		username: username,
-		gen:      us.clearGen.Load(),
+		username:   username,
+		gen:        us.clearGen.Load(),
+		accountGen: accountGen,
 		entry: Entry{
 			TS:      e.now().Unix(),
 			Device:  device,
@@ -325,7 +347,7 @@ func (e *Engine) FlushUser(username string) error {
 }
 
 // snapshotUserBufferLocked drains accepted channel events and returns a copy of
-// buffered entries without writing to disk (caller holds us.mu).
+// live buffered entries without writing to disk (caller holds us.mu).
 func (e *Engine) snapshotUserBufferLocked(username string, us *userLogState) []Entry {
 	if username == "" {
 		return nil
@@ -333,8 +355,8 @@ func (e *Engine) snapshotUserBufferLocked(username string, us *userLogState) []E
 	e.waitAndDrainUser(us)
 
 	e.bufMu.Lock()
-	entries := slices.Clone(e.buffers[username])
-	shouldNotify := len(entries) >= e.maxBatchSize
+	raw := slices.Clone(e.buffers[username])
+	shouldNotify := len(raw) >= e.maxBatchSize
 	e.bufMu.Unlock()
 
 	if shouldNotify {
@@ -343,7 +365,26 @@ func (e *Engine) snapshotUserBufferLocked(username string, us *userLogState) []E
 		default:
 		}
 	}
-	return entries
+	return e.filterLiveEntries(username, raw)
+}
+
+// filterLiveEntries drops buffered entries belonging to a superseded or deleted account generation.
+func (e *Engine) filterLiveEntries(username string, raw []bufferedEntry) []Entry {
+	if len(raw) == 0 {
+		return nil
+	}
+	var liveGen uint64
+	if e.userAccountGen != nil {
+		liveGen = e.userAccountGen(username)
+	}
+	out := make([]Entry, 0, len(raw))
+	for _, be := range raw {
+		if be.accountGen != 0 && e.userAccountGen != nil && be.accountGen != liveGen {
+			continue
+		}
+		out = append(out, be.entry)
+	}
+	return out
 }
 
 // flushUserIfPendingLocked drains accepted events and writes a batch file to disk
@@ -451,11 +492,14 @@ func (e *Engine) waitAndDrainUser(us *userLogState) {
 	}
 }
 
-// bufferEventLocked appends ev if its clearGen is still current (caller holds e.bufMu).
+// bufferEventLocked appends ev if its clearGen and accountGen are still current (caller holds e.bufMu).
 func (e *Engine) bufferEventLocked(ev queuedEvent) {
 	us := e.userState(ev.username)
-	if ev.gen == us.clearGen.Load() {
-		e.buffers[ev.username] = append(e.buffers[ev.username], ev.entry)
+	if ev.gen == us.clearGen.Load() && e.accountGenMatches(ev.username, ev.accountGen) {
+		e.buffers[ev.username] = append(e.buffers[ev.username], bufferedEntry{
+			accountGen: ev.accountGen,
+			entry:      ev.entry,
+		})
 	}
 	us.processed.Add(1)
 }
@@ -473,17 +517,27 @@ func (e *Engine) drainQueueLocked() {
 }
 
 // writeUserBatchLocked writes entries grouped by UTC day (caller holds us.mu), returning unwritten entries on error.
-func (e *Engine) writeUserBatchLocked(username string, entries []Entry) ([]Entry, error) {
+func (e *Engine) writeUserBatchLocked(username string, entries []bufferedEntry) ([]bufferedEntry, error) {
 	// Never recreate log directories for users that have already been deleted.
 	if !e.userExists(username) {
 		return nil, nil
 	}
+	var liveGen uint64
+	if e.userAccountGen != nil {
+		liveGen = e.userAccountGen(username)
+	}
 
-	// Group rows by UTC date so each file lives in the matching YYYY-MM-DD folder.
-	byDay := make(map[string][]Entry)
-	for _, entry := range entries {
-		day := time.Unix(entry.TS, 0).UTC().Format("2006-01-02")
-		byDay[day] = append(byDay[day], entry)
+	// Group live rows by UTC date so each file lives in the matching YYYY-MM-DD folder.
+	byDay := make(map[string][]bufferedEntry)
+	for _, be := range entries {
+		if be.accountGen != 0 && e.userAccountGen != nil && be.accountGen != liveGen {
+			continue
+		}
+		day := time.Unix(be.entry.TS, 0).UTC().Format("2006-01-02")
+		byDay[day] = append(byDay[day], be)
+	}
+	if len(byDay) == 0 {
+		return nil, nil
 	}
 	days := make([]string, 0, len(byDay))
 	for day := range byDay {
@@ -492,18 +546,22 @@ func (e *Engine) writeUserBatchLocked(username string, entries []Entry) ([]Entry
 	slices.Sort(days)
 
 	var (
-		unwritten []Entry
+		unwritten []bufferedEntry
 		firstErr  error
 	)
 	for _, day := range days {
-		dayEntries := byDay[day]
+		dayBuffered := byDay[day]
+		dayEntries := make([]Entry, len(dayBuffered))
+		for i, be := range dayBuffered {
+			dayEntries[i] = be.entry
+		}
 		filename := fmt.Sprintf("%d.parquet", e.nextNano())
 		targetPath := filepath.Join(e.logsDir, username, day, filename)
 		if err := writeParquetAtomic(targetPath, dayEntries); err != nil {
 			if firstErr == nil {
 				firstErr = fmt.Errorf("write query log batch %q: %w", targetPath, err)
 			}
-			unwritten = append(unwritten, dayEntries...)
+			unwritten = append(unwritten, dayBuffered...)
 		}
 	}
 	return unwritten, firstErr

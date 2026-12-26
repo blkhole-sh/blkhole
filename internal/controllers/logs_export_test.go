@@ -61,13 +61,13 @@ func TestLogsExportControllerSessionAndBearerAuth(t *testing.T) {
 
 	// Seed logs on 2026-12-20 and 2026-12-21 for ari, plus a log for bob.
 	now = time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
-	ql.Enqueue("ari", "macbook", "old.example", true, "ads", "baseline", "old.example")
-	ql.Enqueue("bob", "linux", "bob-secret.example", false, "", "", "")
+	ql.Enqueue("ari", 0, "macbook", "old.example", true, "ads", "baseline", "old.example")
+	ql.Enqueue("bob", 0, "linux", "bob-secret.example", false, "", "", "")
 	if err := ql.FlushAll(); err != nil {
 		t.Fatal(err)
 	}
 	now = time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
-	ql.Enqueue("ari", "iphone", "today.example", false, "", "", "")
+	ql.Enqueue("ari", 0, "iphone", "today.example", false, "", "", "")
 
 	ctrl := NewLogsExportController(ql)
 	r := chi.NewRouter()

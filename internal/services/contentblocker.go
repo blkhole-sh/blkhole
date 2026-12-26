@@ -315,6 +315,7 @@ func (cb *contentBlocker) rebuild(ctx context.Context, forceRefreshRemote bool) 
 			}
 			cDev := &CompiledDevice{
 				Username:   u.Username,
+				AccountGen: u.AccountGen,
 				DeviceName: devName,
 				DeviceHash: devHash,
 				Timezone:   loc,

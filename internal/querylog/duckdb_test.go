@@ -140,7 +140,7 @@ func TestQuerySQLEmptyLogsAndMissingBinary(t *testing.T) {
 	}
 
 	// Once at least one Parquet file exists, missing duckdb binary returns ErrDuckDBUnavailable.
-	eng.Enqueue("ari", "macbook", "example.com", false, "", "", "")
+	eng.Enqueue("ari", 0, "macbook", "example.com", false, "", "", "")
 	_, err = eng.QuerySQL(context.Background(), "ari", "SELECT * FROM logs")
 	if !errors.Is(err, ErrDuckDBUnavailable) {
 		t.Fatalf("QuerySQL with missing binary error = %v, want ErrDuckDBUnavailable", err)
@@ -163,7 +163,7 @@ func TestQuerySQLSubprocessControls(t *testing.T) {
 
 	seedUserLog := func(t *testing.T, eng *Engine) {
 		t.Helper()
-		eng.Enqueue("ari", "macbook", "example.com", true, "ads", "baseline", "example.com")
+		eng.Enqueue("ari", 0, "macbook", "example.com", true, "ads", "baseline", "example.com")
 		if err := eng.FlushUser("ari"); err != nil {
 			t.Fatal(err)
 		}
@@ -323,7 +323,7 @@ exit 1
 		}
 
 		// First query with pending row flushes 1 batch file.
-		eng.Enqueue("ari", "macbook", "first.example", true, "ads", "baseline", "first.example")
+		eng.Enqueue("ari", 0, "macbook", "first.example", true, "ads", "baseline", "first.example")
 		if _, err := eng.QuerySQL(context.Background(), "ari", "SELECT count(*) AS c FROM logs"); err != nil {
 			t.Fatalf("first QuerySQL: %v", err)
 		}
@@ -344,7 +344,7 @@ exit 1
 		}
 
 		// New pending traffic triggers exactly 1 new batch flush on the next QuerySQL.
-		eng.Enqueue("ari", "iphone", "second.example", false, "", "", "")
+		eng.Enqueue("ari", 0, "iphone", "second.example", false, "", "", "")
 		if _, err := eng.QuerySQL(context.Background(), "ari", "SELECT count(*) AS c FROM logs"); err != nil {
 			t.Fatalf("second pending QuerySQL: %v", err)
 		}
@@ -375,7 +375,7 @@ printf '[]\n'
 			DuckDBPath: mock,
 			Now:        func() time.Time { return now },
 		})
-		eng.Enqueue("ari", "iphone", "live.example", false, "", "", "")
+		eng.Enqueue("ari", 0, "iphone", "live.example", false, "", "", "")
 
 		queryErrCh := make(chan error, 1)
 		go func() {
@@ -414,9 +414,9 @@ func TestDuckDBLiveAnalyticsAndSandboxIsolation(t *testing.T) {
 	})
 
 	// Seed compacted yesterday file + live today batch for ari, plus sibling user bob.
-	eng.Enqueue("ari", "macbook", "ads.example.com", true, "ads", "baseline", "example.com")
-	eng.Enqueue("ari", "macbook", "ads.example.com", true, "ads", "baseline", "example.com")
-	eng.Enqueue("bob", "linux", "bob-only.secret", false, "", "", "")
+	eng.Enqueue("ari", 0, "macbook", "ads.example.com", true, "ads", "baseline", "example.com")
+	eng.Enqueue("ari", 0, "macbook", "ads.example.com", true, "ads", "baseline", "example.com")
+	eng.Enqueue("bob", 0, "linux", "bob-only.secret", false, "", "", "")
 	if err := eng.FlushAll(); err != nil {
 		t.Fatal(err)
 	}
@@ -425,8 +425,8 @@ func TestDuckDBLiveAnalyticsAndSandboxIsolation(t *testing.T) {
 	if err := eng.CompactAndPrune(); err != nil {
 		t.Fatal(err)
 	}
-	eng.Enqueue("ari", "iphone", "docs.example.com", false, "", "", "")
-	eng.Enqueue("ari", "iphone", "tracker.example.com", true, "trackers", "schedule:focus", "tracker.example.com")
+	eng.Enqueue("ari", 0, "iphone", "docs.example.com", false, "", "", "")
+	eng.Enqueue("ari", 0, "iphone", "tracker.example.com", true, "trackers", "schedule:focus", "tracker.example.com")
 
 	// 1. Complex CTE + GROUP BY + window function across compacted + live batch files.
 	res, err := eng.QuerySQL(context.Background(), "ari", `
@@ -566,7 +566,7 @@ func TestDuckDBLiveSchemaCompatibility(t *testing.T) {
 		writeLegacyParquet(t, filepath.Join(logsDir, "ari", "2026-12-20.parquet"), []legacyEntry{
 			{TS: dayOld.Unix(), Device: "macbook", Domain: "a-legacy.example", Blocked: true},
 		})
-		eng.Enqueue("ari", "iphone", "b-new.example", true, "deep-work", "schedule:focus", "new.example")
+		eng.Enqueue("ari", 0, "iphone", "b-new.example", true, "deep-work", "schedule:focus", "new.example")
 		res, err := eng.QuerySQL(context.Background(), "ari", query)
 		if err != nil {
 			t.Fatalf("QuerySQL mixed: %v", err)
@@ -584,8 +584,8 @@ func TestDuckDBLiveSchemaCompatibility(t *testing.T) {
 
 	t.Run("new_only", func(t *testing.T) {
 		eng := NewEngine(Options{LogsDir: t.TempDir(), Now: func() time.Time { return dayNow }})
-		eng.Enqueue("ari", "iphone", "a-allowed.example", false, "", "", "")
-		eng.Enqueue("ari", "iphone", "b-blocked.example", true, "ads", "baseline", "blocked.example")
+		eng.Enqueue("ari", 0, "iphone", "a-allowed.example", false, "", "", "")
+		eng.Enqueue("ari", 0, "iphone", "b-blocked.example", true, "ads", "baseline", "blocked.example")
 		res, err := eng.QuerySQL(context.Background(), "ari", query)
 		if err != nil {
 			t.Fatalf("QuerySQL new_only: %v", err)
