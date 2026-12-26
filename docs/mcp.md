@@ -6,7 +6,13 @@ Requests authenticate with a per-user Bearer token (`Authorization: Bearer <toke
 
 ## Connecting an MCP Client
 
-After finishing the invite flow at `/i/<hash>` (or regenerating your token on `/`), configure any MCP client that supports Streamable HTTP and custom headers:
+After finishing the invite flow at `/i/<hash>` (or regenerating your token on `/`), use the built-in client selector (`Raw MCP`, `fx`, `Claude`, `ChatGPT`, `Gemini`) on the web setup page to copy or download configs pre-filled with your server's MCP URL, or use the canonical repository distributions under [`agent/clients/`](../agent/clients/).
+
+> **Token handling:** Bearer tokens are revealed only once on invite completion and token regeneration. Persistent web setup views, client tab switches, and downloaded files always use `<YOUR_MCP_TOKEN>` as a placeholder.
+
+### Raw MCP (Generic Streamable HTTP)
+
+Configure any MCP client that supports Streamable HTTP and custom headers:
 
 - URL: `https://blkhole.example.com/mcp`
 - Transport: Streamable HTTP
@@ -24,9 +30,33 @@ Generic JSON config:
 }
 ```
 
+### fx
+
+- Artifacts: [`agent/clients/fx/blkhole.md`](../agent/clients/fx/blkhole.md) (generic Markdown profile bundling persona, `onboarding`, and `verify`) and [`agent/clients/fx/mcp.json`](../agent/clients/fx/mcp.json) (generic Streamable HTTP JSON).
+- Portable format until `fx`'s native profile schema is finalized.
+
+### Claude (Claude Code, Web, Desktop, Mobile)
+
+- Artifacts: [`agent/clients/claude/`](../agent/clients/claude/) (see [`agent/clients/claude/README.md`](../agent/clients/claude/README.md)).
+- **Claude Code:** load the plugin bundle (`.claude-plugin/plugin.json`, `agents/blkhole.md`, `skills/onboarding/SKILL.md`, `skills/verify/SKILL.md`, `.mcp.json`) and set your Bearer token in `.mcp.json` (or `claude mcp add --transport http blkhole https://<domain>/mcp --header "Authorization: Bearer <YOUR_MCP_TOKEN>"`).
+- **Claude Web / Desktop / Mobile:** connect `https://<domain>/mcp` as a remote MCP connector (uses OAuth 2.1 when enabled on your server — see issue #216) and paste [`agent/clients/claude/project-instructions.md`](../agent/clients/claude/project-instructions.md) into a Claude Project.
+
+### ChatGPT
+
+- Artifacts: [`agent/clients/chatgpt/instructions.md`](../agent/clients/chatgpt/instructions.md) and [`agent/clients/chatgpt/README.md`](../agent/clients/chatgpt/README.md).
+- Connect `https://<domain>/mcp` as a remote MCP server (OAuth 2.1, issue #216) and paste `instructions.md` into a ChatGPT Project or Custom GPT. It bundles blkhole's persona, one-step onboarding, and the non-shell verification workflow.
+
+### Gemini (Gemini CLI & Gemini Gems)
+
+- Artifacts: [`agent/clients/gemini/`](../agent/clients/gemini/) (`gemini-extension.json`, `GEMINI.md`, `skills/onboarding/SKILL.md`, `skills/verify/SKILL.md`, and `gem-instructions.md`).
+- **Gemini CLI:** install the extension directory (`gemini-extension.json` + `GEMINI.md` + `skills/`) and fill in your MCP URL and Bearer token.
+- **Gemini Gems:** paste [`agent/clients/gemini/gem-instructions.md`](../agent/clients/gemini/gem-instructions.md) into your Gem instructions.
+
+All client artifacts under `agent/clients/` are generated from canonical [`agent/persona.md`](../agent/persona.md), [`agent/instructions.md`](../agent/instructions.md), [`agent/skills/onboarding/SKILL.md`](../agent/skills/onboarding/SKILL.md), and [`agent/skills/verify/SKILL.md`](../agent/skills/verify/SKILL.md) via `go generate ./agent/...` (or `just agent-sync`) and verified in CI by `internal/agent/sync_test.go`.
+
 ## Onboarding Prompt
 
-The server provides an `onboarding` prompt (typically invoked as `/onboarding`). It inspects available lists with `get_config`, sets your timezone, adds your devices (including Apple `.mobileconfig` download links and QR codes), configures baseline/schedules, and verifies incoming DNS traffic with `get_logs`.
+The server provides an `onboarding` prompt (typically invoked as `/onboarding`, or triggered naturally by asking to "set up blkhole") and sends blkhole's canonical persona and instructions via MCP `ServerOptions.Instructions`. Onboarding moves strictly one step and one question per turn: it inspects available lists silently with `get_config`, sets your timezone, discusses focus goals, adds your first device (including Apple `.mobileconfig` download links and QR codes), configures baseline/lists/schedules, and verifies live DNS traffic with `get_logs` and `check_domain`.
 
 ## Tools
 

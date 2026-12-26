@@ -1,0 +1,42 @@
+{{- define "partial-mcp-client" -}}
+<div id="mcp-client-panel">
+	<nav aria-label="MCP client setup">
+		{{- range $i, $tab := .Tabs -}}
+			{{- if $i }} · {{ end -}}
+			<button
+				type="button"
+				hx-get="/setup/mcp/client/{{ $tab.ID }}"
+				hx-target="#mcp-client-panel"
+				hx-swap="outerHTML"
+				aria-pressed="{{ if eq $.Active.ID $tab.ID }}true{{ else }}false{{ end }}"
+				class="inline p-0 border-0 bg-transparent cursor-pointer{{ if eq $.Active.ID $tab.ID }} font-semibold underline underline-offset-4{{ else }} text-neutral-600{{ end }}"
+			>{{ $tab.Label }}</button>
+		{{- end -}}
+	</nav>
+	<p class="text-sm text-neutral-600">{{ .Active.Summary }}</p>
+	{{- if .Active.ConfigSnippet }}
+	<details>
+		<summary>{{ .Active.ConfigLabel }}</summary>
+		<pre><code id="mcp-snippet"{{ if eq .Active.ID "raw" }} data-mcp-snippet{{ end }}>{{ .Active.ConfigSnippet }}</code></pre>
+		<p>
+			<button type="button" data-copy-target="#mcp-snippet">Copy</button>
+			{{- if .Active.ConfigDownload }}
+			 · <a href="{{ .Active.ConfigDownload }}" class="underline underline-offset-4">Download</a>
+			{{- end }}
+		</p>
+	</details>
+	{{- end }}
+	{{- if .Active.PromptContent }}
+	<details>
+		<summary>{{ .Active.PromptLabel }}</summary>
+		<pre><code id="mcp-client-prompt">{{ .Active.PromptContent }}</code></pre>
+		<p>
+			<button type="button" data-copy-target="#mcp-client-prompt">Copy</button>
+			{{- if .Active.PromptDownload }}
+			 · <a href="{{ .Active.PromptDownload }}" class="underline underline-offset-4">Download</a>
+			{{- end }}
+		</p>
+	</details>
+	{{- end }}
+</div>
+{{- end -}}

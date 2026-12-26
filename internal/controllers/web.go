@@ -1,8 +1,8 @@
 package controllers
 
 import (
-	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"mime"
 	"net/http"
@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/blkhole-sh/blkhole/agent"
 	"github.com/blkhole-sh/blkhole/internal/config"
 	"github.com/blkhole-sh/blkhole/internal/middleware"
 	"github.com/blkhole-sh/blkhole/internal/services"
@@ -30,6 +31,8 @@ type WebController interface {
 
 	Logout(w http.ResponseWriter, r *http.Request)
 	RegenerateMCPToken(w http.ResponseWriter, r *http.Request)
+	MCPClientPartial(w http.ResponseWriter, r *http.Request)
+	DownloadMCPClientFile(w http.ResponseWriter, r *http.Request)
 	PasskeysPartial(w http.ResponseWriter, r *http.Request)
 	DeletePasskey(w http.ResponseWriter, r *http.Request)
 	DeleteDevice(w http.ResponseWriter, r *http.Request)
@@ -102,10 +105,15 @@ type landingPageData struct {
 	LoginHintURL string
 }
 
+type mcpClientPanelData struct {
+	Tabs   []agent.ClientTab
+	Active agent.ClientSetupView
+}
+
 type mcpSectionData struct {
 	MCPURL        string
 	RevealedToken string
-	Snippet       string
+	Client        mcpClientPanelData
 	Error         string
 }
 
@@ -146,6 +154,7 @@ type invitePageData struct {
 	Username    string
 	PreviewHost string
 	Expired     bool
+	MCPClient   mcpClientPanelData
 }
 
 type blockedPageData struct {
@@ -260,6 +269,7 @@ func (c *webController) Invite(w http.ResponseWriter, r *http.Request) {
 		Mode:         invitePublicMode(inv),
 		Username:     inv.Username,
 		PreviewHost:  previewHost,
+		MCPClient:    c.buildMCPClientPanel("raw", ""),
 	})
 }
 
@@ -314,6 +324,48 @@ func (c *webController) RegenerateMCPToken(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	c.renderer.RenderPartial(w, http.StatusOK, "partial-mcp", c.buildMCPData(token, ""))
+}
+
+// MCPClientPartial renders the client-specific MCP setup panel for HTMX tab switches.
+// It always uses the placeholder token and never exposes any stored credentials.
+func (c *webController) MCPClientPartial(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if _, ok := middleware.SessionUsername(r.Context()); !ok {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	clientID := chi.URLParam(r, "client")
+	view, ok := agent.ClientSetup(clientID, c.mcpURL(), "")
+	if !ok {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	c.renderer.RenderPartial(w, http.StatusOK, "partial-mcp-client", mcpClientPanelData{
+		Tabs:   agent.ClientTabs,
+		Active: view,
+	})
+}
+
+// DownloadMCPClientFile serves an allowlisted client artifact pre-filled with MCPURL
+// and a placeholder token (never real credentials).
+func (c *webController) DownloadMCPClientFile(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if _, ok := middleware.SessionUsername(r.Context()); !ok {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	clientID := chi.URLParam(r, "client")
+	fileName := chi.URLParam(r, "file")
+	content, contentType, downloadName, ok := agent.DownloadableClientFile(clientID, fileName, c.mcpURL())
+	if !ok {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", downloadName))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(content))
 }
 
 // PasskeysPartial renders the current user's passkeys section for HTMX refresh.
@@ -450,32 +502,29 @@ func (c *webController) buildHomeData(userCfg *config.UserConfig, userAuth *conf
 	}
 }
 
-type mcpSnippet struct {
-	URL       string            `json:"url"`
-	Transport string            `json:"transport"`
-	Headers   map[string]string `json:"headers"`
+func (c *webController) mcpURL() string {
+	if c.baseURL != "" {
+		return c.baseURL + "/mcp"
+	}
+	return "/mcp"
+}
+
+func (c *webController) buildMCPClientPanel(clientID, revealedToken string) mcpClientPanelData {
+	view, ok := agent.ClientSetup(clientID, c.mcpURL(), revealedToken)
+	if !ok {
+		view, _ = agent.ClientSetup("raw", c.mcpURL(), revealedToken)
+	}
+	return mcpClientPanelData{
+		Tabs:   agent.ClientTabs,
+		Active: view,
+	}
 }
 
 func (c *webController) buildMCPData(revealedToken, errMsg string) mcpSectionData {
-	mcpURL := "/mcp"
-	if c.baseURL != "" {
-		mcpURL = c.baseURL + "/mcp"
-	}
-	token := "<YOUR_MCP_TOKEN>"
-	if revealedToken != "" {
-		token = revealedToken
-	}
-	snippetBytes, _ := json.MarshalIndent(mcpSnippet{
-		URL:       mcpURL,
-		Transport: "streamable-http",
-		Headers: map[string]string{
-			"Authorization": "Bearer " + token,
-		},
-	}, "", "  ")
 	return mcpSectionData{
-		MCPURL:        mcpURL,
+		MCPURL:        c.mcpURL(),
 		RevealedToken: revealedToken,
-		Snippet:       string(snippetBytes),
+		Client:        c.buildMCPClientPanel("raw", revealedToken),
 		Error:         errMsg,
 	}
 }

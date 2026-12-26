@@ -7,11 +7,7 @@
 	{{- if .RevealedToken }}
 	<p>Bearer token (shown once): <code id="mcp-token">{{ .RevealedToken }}</code> <button type="button" data-copy-target="#mcp-token">Copy</button></p>
 	{{- end }}
-	<details>
-		<summary>JSON config</summary>
-		<pre><code id="mcp-snippet">{{ .Snippet }}</code></pre>
-		<button type="button" data-copy-target="#mcp-snippet">Copy JSON</button>
-	</details>
+	{{ template "partial-mcp-client" .Client }}
 	{{- if .Error }}
 	<p role="alert">{{ .Error }}</p>
 	{{- end }}

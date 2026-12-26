@@ -53,6 +53,7 @@ coverage.html
 CLAUDE.md
 .claude
 GEMINI.md
+!agent/clients/gemini/GEMINI.md
 .cursorrules
 .github/copilot-instructions.md
 .aider*
