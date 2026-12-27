@@ -6,7 +6,7 @@ Self-hosted encrypted DNS that blocks ads, trackers, and distractions. One Go bi
 
 - DNS-over-HTTPS, DNS-over-TLS, and DNS-over-QUIC (port 853 TCP/UDP) with per-device endpoints and automatic Let's Encrypt certificates.
 - Private Root CA (bundled in Apple `.mobileconfig` profiles) that serves a local `/blocked` page for top-level navigations and HTTP 204 for blocked subresources without logging foreign URLs.
-- Plain YAML config (`config.yml` and `users/<name>.yml`) with automatic live reload on file changes or SIGHUP.
+- Plain YAML config (`config/config.yml` and `config/users/<name>/config.yml`) with automatic live reload on file changes or SIGHUP.
 - Passkey-only web login (WebAuthn Level 3) for setup and security actions.
 - Stateless Streamable HTTP MCP server at `/mcp` with 13 non-destructive tools and an `/onboarding` prompt for any compatible MCP client.
 - Per-user Parquet query logs with daily compaction, built-in log/stats queries, Parquet export, and optional read-only SQL via a sandboxed DuckDB CLI.

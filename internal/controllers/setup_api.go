@@ -431,7 +431,7 @@ func (c *setupController) DeleteDevice(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 
-// SetLogging toggles settings.logging in users/<name>.yml.
+// SetLogging toggles settings.logging in config/users/<name>/config.yml.
 func (c *setupController) SetLogging(w http.ResponseWriter, r *http.Request) {
 	username, ok := middleware.SessionUsername(r.Context())
 	if !ok {

@@ -297,15 +297,68 @@ baseline: [ads]
 func TestSecurityBoundaryLocalPathsAndURLs(t *testing.T) {
 	global := DefaultGlobalConfig()
 
-	// Local paths rejected in user config.
-	for _, src := range []string{"./lists/custom.hosts", "/etc/passwd", "../config.yml", "custom.txt"} {
+	// Local paths rejected in user config (except strictly scoped ./lists/<valid-list-name>.yml).
+	for _, src := range []string{
+		"./lists/custom.hosts",
+		"./lists/custom.yaml",
+		"./lists/sub/a.yml",
+		"./lists/../other.yml",
+		"./lists/..yml",
+		"./lists/BadUpper.yml",
+		"./lists/-bad.yml",
+		"./lists\\foo.yml",
+		"lists\\foo.yml",
+		"../bob/lists/foo.yml",
+		"/etc/passwd",
+		"/lists/foo.yml",
+		"../config.yml",
+		"custom.txt",
+		"custom.yml",
+		"./lists/foo\x00.yml",
+		"./lists/foo\n.yml",
+	} {
+		if _, ok := ParseUserListSource(src); ok {
+			t.Errorf("ParseUserListSource accepted invalid path %q", src)
+		}
+		u := &UserConfig{Lists: map[string]ListDef{"mine": {Source: src}}}
+		if err := ValidateUserConfig(u, global); err == nil {
+			t.Errorf("user config accepted invalid local path %q", src)
+		}
+	}
+
+	// Valid user-scoped YAML list paths accepted in user config.
+	for _, src := range []string{"./lists/deep-work.yml", "lists/deep-work.yml", "./lists/a1-b2.yml"} {
+		fn, ok := ParseUserListSource(src)
+		if !ok || !strings.HasSuffix(fn, ".yml") {
+			t.Fatalf("ParseUserListSource(%q) = (%q, %v), want valid .yml", src, fn, ok)
+		}
 		u, err := ParseUserConfig([]byte("lists:\n  mine: " + src + "\n"))
 		if err != nil {
 			t.Fatalf("parse %s: %v", src, err)
 		}
-		if err := ValidateUserConfig(u, global); err == nil {
-			t.Errorf("user config accepted local path %q", src)
+		if err := ValidateUserConfig(u, global); err != nil {
+			t.Errorf("user config rejected valid user list path %q: %v", src, err)
 		}
+	}
+
+	// ValidateListFile & MarshalListFile round-trip.
+	if err := ValidateListFile(&ListFile{}); err == nil {
+		t.Error("expected empty ListFile to fail validation")
+	}
+	if err := ValidateListFile(&ListFile{Block: []string{"not a domain"}}); err == nil {
+		t.Error("expected invalid domain in ListFile to fail validation")
+	}
+	lf := &ListFile{Block: []string{"ads.example.com"}, Allow: []string{"ok.ads.example.com"}}
+	if err := ValidateListFile(lf); err != nil {
+		t.Fatalf("ValidateListFile(valid): %v", err)
+	}
+	rawLF, err := MarshalListFile(lf)
+	if err != nil {
+		t.Fatalf("MarshalListFile: %v", err)
+	}
+	parsedLF, err := ParseListFile(rawLF)
+	if err != nil || !slices.Equal(parsedLF.Block, lf.Block) || !slices.Equal(parsedLF.Allow, lf.Allow) {
+		t.Fatalf("MarshalListFile round-trip failed: parsed=%+v err=%v", parsedLF, err)
 	}
 
 	// Non-HTTPS or credentialed URLs rejected in both global and user configs.
@@ -553,5 +606,19 @@ func TestApplyEnvOverrides(t *testing.T) {
 	}
 	if err := ValidateGlobalConfig(cfg); err == nil {
 		t.Fatal("expected mutual-exclusion error when both BLKHOLE_DOMAIN and BLKHOLE_PORT are set")
+	}
+}
+
+func TestValidateListFileMaxEntries(t *testing.T) {
+	over := make([]string, MaxListEntries+1)
+	for i := range over {
+		over[i] = "a.co"
+	}
+	if err := ValidateListFile(&ListFile{Block: over}); err == nil {
+		t.Fatalf("expected ValidateListFile to reject %d entries", len(over))
+	}
+	exact := over[:MaxListEntries]
+	if err := ValidateListFile(&ListFile{Block: exact[:MaxListEntries-1], Allow: exact[MaxListEntries-1:]}); err != nil {
+		t.Fatalf("expected ValidateListFile to accept %d combined entries, got: %v", MaxListEntries, err)
 	}
 }

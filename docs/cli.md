@@ -7,7 +7,7 @@ One binary handles both the server (`blkhole serve`) and local administration. W
 | Flag | Env var | Default |
 |---|---|---|
 | `--data-dir <path>` | `BLKHOLE_DATA_DIR` | `~/.config/blkhole` (`/data` in Docker) |
-| `--config <path>` | `BLKHOLE_CONFIG` | `<data-dir>/config.yml` |
+| `--config <path>` | `BLKHOLE_CONFIG` | `<data-dir>/config/config.yml` |
 | `--socket <path>` | `BLKHOLE_SOCKET` | `<data-dir>/admin.sock` (`/tmp/blkhole.sock` in Docker) |
 
 ## Server
@@ -37,7 +37,7 @@ Prints uptime, listener URL, user/device/invite counts, and last reload time fro
 
 ### `blkhole config validate`
 
-Checks `config.yml` and all `users/*.yml` files offline with line/column error messages. For local list paths it validates path syntax without reading external files.
+Checks `config/config.yml` and all `config/users/*/config.yml` files offline with line/column error messages, and fails fast if legacy top-level paths exist in `<data-dir>`. For local list paths it validates path syntax without reading external files.
 
 ```sh
 blkhole config validate
@@ -46,7 +46,7 @@ blkhole config validate --config /etc/blkhole/config.yml
 
 ### `blkhole config reload` (alias: `reload`)
 
-Reloads `config.yml` and local list files in the running server. If validation fails, the active DNS snapshot stays unchanged and the error is returned. Sending SIGHUP to the server process triggers the same reload.
+Reloads `config/config.yml` and local list files in the running server. If validation fails, the active DNS snapshot stays unchanged and the error is returned. Sending SIGHUP to the server process triggers the same reload.
 
 ## Users (alias: `u`)
 
@@ -65,7 +65,7 @@ Lists users (device count, passkey count, logging state) and active invites. Use
 
 ### `blkhole user remove <username>` (alias: `rm`)
 
-Deletes `users/<name>.yml`, `users/<name>.auth.yml`, and `logs/<name>/`, and immediately refuses queries from that user's devices. Offline deletion is allowed only if the exclusive lock on `blkhole.lock` can be acquired.
+Deletes `config/users/<name>/` and `logs/<name>/`, and immediately refuses queries from that user's devices. Offline deletion is allowed only if the exclusive lock on `blkhole.lock` can be acquired.
 
 ### `blkhole user reset <username> --auth | --all [--ttl 24h] [--qr]`
 

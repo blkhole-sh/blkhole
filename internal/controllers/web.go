@@ -201,7 +201,7 @@ func (c *webController) Invite(w http.ResponseWriter, r *http.Request) {
 	}, hash, invitePublicMode(inv), inv.Username, previewHost, false))
 }
 
-// Login renders the Passkey sign-in page for /{username}.
+// Login renders the Passkey sign-in page for /{username}, or redirects to / when already signed in as that user.
 func (c *webController) Login(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	username := chi.URLParam(r, "username")
@@ -210,6 +210,12 @@ func (c *webController) Login(w http.ResponseWriter, r *http.Request) {
 			Revision: c.revision,
 		}, username, true))
 		return
+	}
+	if c.auth != nil {
+		if sessionUser, err := c.auth.VerifySessionRequest(r); err == nil && sessionUser == username {
+			http.Redirect(w, r, "/", http.StatusSeeOther)
+			return
+		}
 	}
 	views.Render(w, r, http.StatusOK, pages.Login(layouts.PageProps{
 		Revision: c.revision,

@@ -71,8 +71,14 @@ func TestCLIServeFlagDispatchAndHelp(t *testing.T) {
 
 func TestCLIConfigValidateOffline(t *testing.T) {
 	dir := t.TempDir()
-	cfgPath := filepath.Join(dir, "config.yml")
-	if err := os.WriteFile(cfgPath, config.DefaultConfigYAML(), 0o644); err != nil {
+	paths, err := store.ResolvePaths(dir, "", "", func(string) (string, bool) { return "", false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(paths.ConfigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.ConfigPath, config.DefaultConfigYAML(), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -81,12 +87,48 @@ func TestCLIConfigValidateOffline(t *testing.T) {
 		t.Fatalf("validate valid config: out=%q err=%v", out, err)
 	}
 
-	// Unknown field fails offline validation with contextual line/column error.
-	if err := os.WriteFile(cfgPath, []byte("bad_key: 1\n"), 0o644); err != nil {
+	// Valid per-user config/users/<name>/config.yml is counted and validated.
+	if err := os.MkdirAll(paths.UserDir("ari"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.UserConfigPath("ari"), []byte("settings:\n  timezone: UTC\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err = runCLI(t, nil, "--data-dir", dir, "config", "validate")
+	if err != nil || !strings.Contains(out, "Config valid (5 global lists, 1 users)") {
+		t.Fatalf("validate with user: out=%q err=%v", out, err)
+	}
+
+	// Invalid user config fails offline validation with config/users/<name>/config.yml path.
+	if err := os.WriteFile(paths.UserConfigPath("ari"), []byte("bad_user_key: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runCLI(t, nil, "--data-dir", dir, "config", "validate"); err == nil || !strings.Contains(err.Error(), "config/users/ari/config.yml") {
+		t.Fatalf("expected invalid user config error, got %v", err)
+	}
+	if err := os.RemoveAll(paths.UserDir("ari")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unknown field in global config fails offline validation with contextual line/column error.
+	if err := os.WriteFile(paths.ConfigPath, []byte("bad_key: 1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := runCLI(t, nil, "--data-dir", dir, "config", "validate"); err == nil || !strings.Contains(err.Error(), "bad_key") {
 		t.Fatalf("expected unknown field error, got %v", err)
+	}
+
+	// Legacy layout inside <data-dir> fails fast unless --config explicitly targets <data-dir>/config.yml.
+	legacyDir := t.TempDir()
+	legacyCfg := filepath.Join(legacyDir, "config.yml")
+	if err := os.WriteFile(legacyCfg, config.DefaultConfigYAML(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runCLI(t, nil, "--data-dir", legacyDir, "config", "validate"); !errors.Is(err, store.ErrLegacyLayout) {
+		t.Fatalf("validate legacy layout = %v, want ErrLegacyLayout", err)
+	}
+	if out, _, err := runCLI(t, nil, "--data-dir", legacyDir, "--config", legacyCfg, "config", "validate"); err != nil || !strings.Contains(out, "Config valid (5 global lists, 0 users)") {
+		t.Fatalf("validate explicit --config at <data-dir>/config.yml: out=%q err=%v", out, err)
 	}
 }
 
@@ -271,7 +313,7 @@ func TestCLIOfflineFallbackAndFlockGuard(t *testing.T) {
 	if err != nil || !strings.Contains(out, `Removed user "ari".`) {
 		t.Fatalf("offline u rm: out=%q err=%v", out, err)
 	}
-	if _, err := os.Stat(paths.UserConfigPath("ari")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected ari.yml deleted offline, err=%v", err)
+	if _, err := os.Stat(paths.UserDir("ari")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected config/users/ari dir deleted offline, err=%v", err)
 	}
 }

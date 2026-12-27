@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/blkhole-sh/blkhole/internal/config"
 	"github.com/miekg/dns"
 )
 
@@ -32,6 +33,9 @@ type loggedEvent struct {
 	device   string
 	domain   string
 	blocked  bool
+	list     string
+	source   string
+	rule     string
 }
 
 type recordingLogSink struct {
@@ -39,9 +43,17 @@ type recordingLogSink struct {
 	events []loggedEvent
 }
 
-func (s *recordingLogSink) Enqueue(username, device, domain string, blocked bool) {
+func (s *recordingLogSink) Enqueue(username, device, domain string, blocked bool, list, source, rule string) {
 	s.mu.Lock()
-	s.events = append(s.events, loggedEvent{username: username, device: device, domain: domain, blocked: blocked})
+	s.events = append(s.events, loggedEvent{
+		username: username,
+		device:   device,
+		domain:   domain,
+		blocked:  blocked,
+		list:     list,
+		source:   source,
+		rule:     rule,
+	})
 	s.mu.Unlock()
 }
 
@@ -210,14 +222,22 @@ func TestResolver_LogAttributionAndOptOut(t *testing.T) {
 		questions []string
 		domain    string
 		blocked   bool
+		list      string
+		source    string
+		rule      string
 	}{
-		{[]string{"ALLOWED.example", "Blocked.EXAMPLE"}, "blocked.example", true},
-		{[]string{"invalid", "AlLowed.example", "other.example"}, "allowed.example", false},
-		{[]string{"invalid"}, "", false},
+		{[]string{"ALLOWED.example", "Blocked.EXAMPLE"}, "blocked.example", true, "test", "baseline", "blocked.example"},
+		{[]string{"sub.blocked.example"}, "sub.blocked.example", true, "test", "baseline", "blocked.example"},
+		{[]string{"ok.blocked.example"}, "ok.blocked.example", false, "test", "baseline", "ok.blocked.example"},
+		{[]string{"invalid", "AlLowed.example", "other.example"}, "allowed.example", false, "", "", ""},
+		{[]string{"invalid"}, "", false, "", "", ""},
 	} {
 		t.Run(strings.Join(tc.questions, "/"), func(t *testing.T) {
 			sink := &recordingLogSink{}
-			snap := testSnapshotWithDevice("missing-port", "dev", true, ListRule{Domain: "blocked.example"})
+			snap := testSnapshotWithDevice("missing-port", "dev", true,
+				ListRule{Domain: "blocked.example"},
+				ListRule{Domain: "ok.blocked.example", Allowed: true},
+			)
 			r := NewResolver(staticSnapshotBlocker{snap: snap}, sink, BlockIPs{})
 			msg := new(dns.Msg)
 			for _, name := range tc.questions {
@@ -234,16 +254,47 @@ func TestResolver_LogAttributionAndOptOut(t *testing.T) {
 				t.Fatalf("logged %d entries, want 1", len(sink.events))
 			}
 			e := sink.events[0]
-			if e.username != "ari" || e.device != "macbook" || e.domain != tc.domain || e.blocked != tc.blocked {
-				t.Fatalf("wrong log entry: %+v", e)
+			if e.username != "ari" || e.device != "macbook" || e.domain != tc.domain || e.blocked != tc.blocked ||
+				e.list != tc.list || e.source != tc.source || e.rule != tc.rule {
+				t.Fatalf("wrong log entry: got %+v, want domain=%q blocked=%v list=%q source=%q rule=%q",
+					e, tc.domain, tc.blocked, tc.list, tc.source, tc.rule)
 			}
 		})
 	}
 
-	// Verify logging: false suppresses query logs completely.
+	// Verify active schedule attribution for both blocked and explicitly allowed rules.
+	workWhen, err := config.ParseWhen(map[string]string{"mon": "09:00-17:00"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deepWork := CompileList("deep-work", []ListRule{
+		{Domain: "youtube.com", Allowed: false},
+		{Domain: "music.youtube.com", Allowed: true},
+	})
+	snap := testSnapshotWithDevice("missing-port", "dev", true)
+	snap.ByDeviceHash["dev"].Schedules = []CompiledSchedule{
+		{Name: "focus", When: workWhen, Lists: []*CompiledList{deepWork}},
+	}
 	sink := &recordingLogSink{}
-	snap := testSnapshotWithDevice("missing-port", "dev", false, ListRule{Domain: "blocked.example"})
 	r := NewResolver(staticSnapshotBlocker{snap: snap}, sink, BlockIPs{})
+	r.(*resolver).now = func() time.Time { return time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC) } // Monday 10:00 UTC
+
+	_, _ = r.Resolve(newTestDNSMsg("m.youtube.com"), "dev")
+	_, _ = r.Resolve(newTestDNSMsg("music.youtube.com"), "dev")
+	if len(sink.events) != 2 {
+		t.Fatalf("logged %d schedule entries, want 2: %+v", len(sink.events), sink.events)
+	}
+	if got := sink.events[0]; !got.blocked || got.domain != "m.youtube.com" || got.list != "deep-work" || got.source != "schedule:focus" || got.rule != "youtube.com" {
+		t.Fatalf("schedule block entry = %+v", got)
+	}
+	if got := sink.events[1]; got.blocked || got.domain != "music.youtube.com" || got.list != "deep-work" || got.source != "schedule:focus" || got.rule != "music.youtube.com" {
+		t.Fatalf("schedule allow entry = %+v", got)
+	}
+
+	// Verify logging: false suppresses query logs completely.
+	sink = &recordingLogSink{}
+	snap = testSnapshotWithDevice("missing-port", "dev", false, ListRule{Domain: "blocked.example"})
+	r = NewResolver(staticSnapshotBlocker{snap: snap}, sink, BlockIPs{})
 	_, _ = r.Resolve(newTestDNSMsg("blocked.example"), "dev")
 	if len(sink.events) != 0 {
 		t.Fatalf("expected 0 logged events when logging=false, got %+v", sink.events)

@@ -113,7 +113,7 @@ type webauthnUser struct {
 	credentials []webauthn.Credential
 }
 
-// WebAuthnID returns the stable opaque user handle stored in users/<name>.auth.yml.
+// WebAuthnID returns the stable opaque user handle stored in config/users/<name>/auth.yml.
 func (u *webauthnUser) WebAuthnID() []byte { return u.id }
 
 // WebAuthnName returns the account username shown in authenticator prompts.

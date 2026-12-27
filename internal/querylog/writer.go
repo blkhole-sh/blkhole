@@ -3,6 +3,7 @@ package querylog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/parquet-go/parquet-go"
@@ -18,7 +20,7 @@ import (
 
 const (
 	// DefaultFlushInterval controls how frequently pending per-user batches flush to disk.
-	DefaultFlushInterval = 30 * time.Second
+	DefaultFlushInterval = 5 * time.Minute
 	// DefaultMaxBatchSize triggers an immediate flush when a user accumulates this many entries.
 	DefaultMaxBatchSize = 500
 	// DefaultQueueSize bounds the non-blocking channel between DNS resolution and the writer.
@@ -33,6 +35,9 @@ type Entry struct {
 	Device  string `parquet:"device" json:"device"`
 	Domain  string `parquet:"domain" json:"domain"`
 	Blocked bool   `parquet:"blocked" json:"blocked"`
+	List    string `parquet:"list,optional" json:"list,omitempty"`
+	Source  string `parquet:"source,optional" json:"source,omitempty"`
+	Rule    string `parquet:"rule,optional" json:"rule,omitempty"`
 }
 
 // Options configures the Parquet query log Engine.
@@ -80,9 +85,10 @@ type Engine struct {
 	userTimezone        func(string) string
 	now                 func() time.Time
 
-	enqMu   sync.Mutex
-	ch      chan queuedEvent
-	dropped atomic.Int64
+	enqMu         sync.Mutex
+	ch            chan queuedEvent
+	flushNotifyCh chan struct{}
+	dropped       atomic.Int64
 
 	bufMu   sync.Mutex
 	buffers map[string][]Entry
@@ -144,6 +150,7 @@ func NewEngine(opts Options) *Engine {
 		userTimezone:        opts.UserTimezone,
 		now:                 opts.Now,
 		ch:                  make(chan queuedEvent, opts.QueueSize),
+		flushNotifyCh:       make(chan struct{}, 1),
 		buffers:             make(map[string][]Entry),
 		userStates:          make(map[string]*userLogState),
 	}
@@ -156,7 +163,7 @@ func (e *Engine) LogsDir() string { return e.logsDir }
 func (e *Engine) DroppedCount() int64 { return e.dropped.Load() }
 
 // Enqueue submits a query log event without blocking (implements services.QueryLogSink).
-func (e *Engine) Enqueue(username, device, domain string, blocked bool) {
+func (e *Engine) Enqueue(username, device, domain string, blocked bool, list, source, rule string) {
 	if username == "" || domain == "" {
 		return
 	}
@@ -172,6 +179,9 @@ func (e *Engine) Enqueue(username, device, domain string, blocked bool) {
 			Device:  device,
 			Domain:  domain,
 			Blocked: blocked,
+			List:    list,
+			Source:  source,
+			Rule:    rule,
 		},
 	}
 	select {
@@ -218,15 +228,33 @@ func (e *Engine) Stop() {
 	<-doneCh
 }
 
-// run drives background event ingestion, periodic flushes, and daily maintenance.
+// run drives background event ingestion and periodic flushes while running maintenance in a
+// separate goroutine so hourly compaction never stalls channel ingestion for other accounts.
 func (e *Engine) run(ctx context.Context, stopCh <-chan struct{}, doneCh chan<- struct{}) {
 	defer close(doneCh)
 
+	maintDone := make(chan struct{})
+	go func() {
+		defer close(maintDone)
+		maintTicker := time.NewTicker(e.maintenanceInterval)
+		defer maintTicker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-stopCh:
+				return
+			case <-maintTicker.C:
+				if err := e.CompactAndPrune(); err != nil {
+					log.Printf("querylog: maintenance error: %v", err)
+				}
+			}
+		}
+	}()
+	defer func() { <-maintDone }()
+
 	flushTicker := time.NewTicker(e.flushInterval)
 	defer flushTicker.Stop()
-
-	maintTicker := time.NewTicker(e.maintenanceInterval)
-	defer maintTicker.Stop()
 
 	for {
 		select {
@@ -255,14 +283,30 @@ func (e *Engine) run(ctx context.Context, stopCh <-chan struct{}, doneCh chan<- 
 					log.Printf("querylog: batch flush for %q failed: %v", ev.username, err)
 				}
 			}
+		case <-e.flushNotifyCh:
+			e.flushFullBuffers()
 		case <-flushTicker.C:
 			if err := e.FlushAll(); err != nil {
 				log.Printf("querylog: periodic flush error: %v", err)
 			}
-		case <-maintTicker.C:
-			if err := e.CompactAndPrune(); err != nil {
-				log.Printf("querylog: maintenance error: %v", err)
-			}
+		}
+	}
+}
+
+// flushFullBuffers flushes any user whose in-memory buffer has reached maxBatchSize.
+func (e *Engine) flushFullBuffers() {
+	var ready []string
+	e.bufMu.Lock()
+	for username, entries := range e.buffers {
+		if len(entries) >= e.maxBatchSize {
+			ready = append(ready, username)
+		}
+	}
+	e.bufMu.Unlock()
+
+	for _, username := range ready {
+		if err := e.FlushUser(username); err != nil {
+			log.Printf("querylog: batch flush for %q failed: %v", username, err)
 		}
 	}
 }
@@ -277,23 +321,49 @@ func (e *Engine) FlushUser(username string) error {
 	us.mu.Lock()
 	defer us.mu.Unlock()
 
-	return e.flushUserLocked(username, us)
+	return e.flushUserIfPendingLocked(username, us)
 }
 
-// flushUserLocked drains and writes entries for username while holding us.mu.
-func (e *Engine) flushUserLocked(username string, us *userLogState) error {
+// snapshotUserBufferLocked drains accepted channel events and returns a copy of
+// buffered entries without writing to disk (caller holds us.mu).
+func (e *Engine) snapshotUserBufferLocked(username string, us *userLogState) []Entry {
+	if username == "" {
+		return nil
+	}
+	e.waitAndDrainUser(us)
+
+	e.bufMu.Lock()
+	entries := slices.Clone(e.buffers[username])
+	shouldNotify := len(entries) >= e.maxBatchSize
+	e.bufMu.Unlock()
+
+	if shouldNotify {
+		select {
+		case e.flushNotifyCh <- struct{}{}:
+		default:
+		}
+	}
+	return entries
+}
+
+// flushUserIfPendingLocked drains accepted events and writes a batch file to disk
+// only when pending buffered entries exist (caller holds us.mu).
+func (e *Engine) flushUserIfPendingLocked(username string, us *userLogState) error {
+	if username == "" {
+		return nil
+	}
 	// Wait until all previously accepted events for this user are drained into e.buffers.
 	e.waitAndDrainUser(us)
 
 	e.bufMu.Lock()
-	startGen := us.clearGen.Load()
 	entries := e.buffers[username]
-	delete(e.buffers, username)
-	e.bufMu.Unlock()
-
 	if len(entries) == 0 {
+		e.bufMu.Unlock()
 		return nil
 	}
+	startGen := us.clearGen.Load()
+	delete(e.buffers, username)
+	e.bufMu.Unlock()
 
 	unwritten, err := e.writeUserBatchLocked(username, entries)
 	if len(unwritten) > 0 {
@@ -531,5 +601,25 @@ func writeParquetAtomic(targetPath string, entries []Entry, extraOpts ...parquet
 		return fmt.Errorf("rename parquet file: %w", err)
 	}
 	cleanup = false
+	if err := syncDir(filepath.Dir(targetPath)); err != nil {
+		return fmt.Errorf("sync parquet dir: %w", err)
+	}
 	return nil
+}
+
+// syncDir fsyncs a directory, ignoring filesystems that do not support directory sync.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	syncErr := d.Sync()
+	closeErr := d.Close()
+	if syncErr != nil {
+		if errors.Is(syncErr, syscall.EINVAL) || errors.Is(syncErr, syscall.ENOTSUP) || errors.Is(syncErr, syscall.EOPNOTSUPP) {
+			return closeErr
+		}
+		return syncErr
+	}
+	return closeErr
 }

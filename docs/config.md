@@ -4,24 +4,28 @@ All state lives in plain YAML and Parquet files under the data directory (defaul
 
 ```text
 <data-dir>/
-├── config.yml                  # Server settings, shared lists, default baseline
-├── lists/                      # Optional local blocklist files
-├── users/
-│   ├── ari.yml                 # User devices, lists, baseline, schedules
-│   └── ari.auth.yml            # Passkeys, MCP token hash, device hashes (0600)
+├── config/
+│   ├── config.yml                  # Server settings, shared lists, default baseline
+│   ├── lists/                      # Optional local blocklist files
+│   └── users/
+│       └── ari/
+│           ├── config.yml          # User devices, lists, baseline, schedules
+│           ├── auth.yml            # Passkeys, MCP token hash, device hashes (0600)
+│           └── lists/              # Per-user list directory
 ├── logs/
 │   └── ari/
 │       ├── 2026-12-20.parquet          # Compacted daily file
 │       └── 2026-12-21/
 │           └── 1734740100123456.parquet # Live batch files
-├── certs/                      # Let's Encrypt cache
-├── ca/                         # Private Root CA
-├── session.key                 # Auto-generated HMAC key (0600)
-├── blkhole.lock                # Exclusive server lock
-└── admin.sock                  # Admin IPC Unix socket (0600)
+├── tls/
+│   ├── acme/                       # Let's Encrypt cache (regenerable)
+│   └── ca/                         # Private Root CA (backup-critical)
+├── session.key                     # Auto-generated HMAC key (0600)
+├── blkhole.lock                    # Exclusive server lock
+└── admin.sock                      # Admin IPC Unix socket (0600)
 ```
 
-## `config.yml`
+## `config/config.yml`
 
 Admin-owned server configuration. If missing on first start in a writable directory, blkhole writes a starter file with five StevenBlack lists (`ads`, `social`, `gambling`, `fakenews`, `porn`) and `baseline: [ads]`.
 
@@ -75,7 +79,7 @@ Runtime paths and secret (env / CLI flag only):
 | Env var | Flag | Default | Notes |
 |---|---|---|---|
 | `BLKHOLE_DATA_DIR` | `--data-dir` | `~/.config/blkhole` | Root data directory (`/data` in Docker). |
-| `BLKHOLE_CONFIG` | `--config` | `<data-dir>/config.yml` | Explicit `config.yml` path (for read-only GitOps mounts). |
+| `BLKHOLE_CONFIG` | `--config` | `<data-dir>/config/config.yml` | Explicit `config.yml` path (for read-only GitOps mounts). |
 | `BLKHOLE_SOCKET` | `--socket` | `<data-dir>/admin.sock` | Admin IPC socket (`/tmp/blkhole.sock` in Docker). |
 | `BLKHOLE_SECRET` | — | auto (`session.key`) | Optional hex-encoded 32–64 byte session signing key. |
 
@@ -91,13 +95,13 @@ Supported source formats:
 - Wildcard domains (leading `*.` stripped; subdomains always match)
 - YAML files (`.yml` / `.yaml` with `block` and `allow` arrays, local admin paths only)
 
-Local file paths are allowed only in `config.yml` (resolved relative to the directory containing `config.yml`). User configs only accept HTTPS URLs (with SSRF checks blocking private/loopback/reserved IPs) and inline rules.
+Local file paths in any supported format are allowed in `config/config.yml` (resolved relative to the directory containing `config.yml`). User configs accept HTTPS URLs (with SSRF checks blocking private/loopback/reserved IPs), inline rules, and user-scoped YAML list files (`./lists/<list-name>.yml`, confined inside `config/users/<name>/lists/`).
 
 ### Baseline
 
 List names active 24/7 for every user who does not override `baseline`. Schedules belong in user configs, not `config.yml`.
 
-## `users/<name>.yml`
+## `config/users/<name>/config.yml`
 
 Per-user settings, devices, lists, baseline override, and schedules. Usually edited via MCP (except `settings.logging`, which is web-only); manual edits reload automatically.
 
@@ -136,7 +140,7 @@ schedules:
 
 - **settings**: `timezone` (IANA name, default UTC) and `logging` (bool, default true, web-only).
 - **devices**: `<name>: <os>`. Names must match `^[a-z0-9][a-z0-9-]{0,31}$` and cannot be `all`. Allowed OS values: `macos`, `ios`, `android`, `linux`, `windows`, `other`.
-- **lists**: Same syntax as `config.yml`, without local file paths. A user list with the same name overrides the global list for that user.
+- **lists**: Supports inline `block`/`allow` rules, remote HTTPS URLs, and per-user YAML domain list files (`./lists/<list-name>.yml` stored inside `config/users/<name>/lists/` in `{ block, allow }` YAML format; manual edits reload automatically). A user list with the same name overrides the global list for that user.
 - **baseline**: Omit to inherit `config.yml`, set `[]` to disable, or list explicit names to replace.
 - **schedules**: `devices` (`"all"` or device list), `lists` (one or more list names), `when` (day-to-time map in user's timezone), and optional `enabled` (default true).
 
@@ -145,7 +149,7 @@ schedules:
 - Day keys: comma-separated `mon`..`sun`, or `weekdays`, `weekend`, `daily`.
 - Time values: `HH:MM-HH:MM` (24-hour, start != end), `24h`, or comma-separated windows (e.g. `09:00-12:00, 13:30-17:00`). When end < start (e.g. `22:00-07:00`), the window spans overnight into the next day.
 
-## `users/<name>.auth.yml`
+## `config/users/<name>/auth.yml`
 
 Server-managed credentials file (mode 0600, never exposed over MCP). Stores `auth_revision`, per-device DNS hashes (`devices`), the SHA-256 `mcp_token` hash, and WebAuthn `user_id` + `passkeys`.
 

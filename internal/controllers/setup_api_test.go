@@ -170,7 +170,7 @@ func newSetupTestHarness(t *testing.T) *setupTestHarness {
 		t.Fatal(err)
 	}
 	// Write a minimal empty config.yml so Init() does not hit external network URLs.
-	if err := os.MkdirAll(paths.DataDir, 0o755); err != nil {
+	if err := os.MkdirAll(paths.ConfigDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(paths.ConfigPath, []byte("settings:\n  domain: blkhole.example\nlists: {}\nbaseline: []\n"), 0o644); err != nil {

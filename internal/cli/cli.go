@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -171,7 +170,7 @@ func (r *Runner) runConfig(ctx context.Context, g globalFlags, args []string) er
 	}
 }
 
-// runConfigValidate performs offline validation of config.yml and all users/*.yml files.
+// runConfigValidate performs offline validation of config/config.yml and all config/users/*/config.yml files.
 func (r *Runner) runConfigValidate(g globalFlags, args []string) error {
 	if len(args) > 0 && isHelpArg(args[0]) {
 		fmt.Fprintln(r.Stdout, "Usage: blkhole config validate")
@@ -179,6 +178,9 @@ func (r *Runner) runConfigValidate(g globalFlags, args []string) error {
 	}
 	paths, err := store.ResolvePaths(g.dataDir, g.configPath, g.socketPath, r.LookupEnv)
 	if err != nil {
+		return err
+	}
+	if err := store.DetectLegacyLayout(paths); err != nil {
 		return err
 	}
 
@@ -203,7 +205,7 @@ func (r *Runner) runConfigValidate(g globalFlags, args []string) error {
 		return fmt.Errorf("%s: %w", paths.ConfigPath, err)
 	}
 
-	// Validate every users/<name>.yml file against global config.
+	// Validate every config/users/<name>/config.yml file against global config.
 	userCount := 0
 	entries, err := os.ReadDir(paths.UsersDir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -211,23 +213,22 @@ func (r *Runner) runConfigValidate(g globalFlags, args []string) error {
 	}
 	for _, de := range entries {
 		name := de.Name()
-		if de.IsDir() || strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".auth.yml") || !strings.HasSuffix(name, ".yml") {
+		if !de.IsDir() || strings.HasPrefix(name, ".") {
 			continue
 		}
-		username := strings.TrimSuffix(name, ".yml")
-		if err := config.ValidateUsername(username); err != nil {
-			return fmt.Errorf("users/%s: %w", name, err)
+		if err := config.ValidateUsername(name); err != nil {
+			return fmt.Errorf("config/users/%s: %w", name, err)
 		}
-		uData, err := os.ReadFile(filepath.Join(paths.UsersDir, name))
+		uData, err := os.ReadFile(paths.UserConfigPath(name))
 		if err != nil {
-			return fmt.Errorf("read users/%s: %w", name, err)
+			return fmt.Errorf("read config/users/%s/config.yml: %w", name, err)
 		}
 		uCfg, err := config.ParseUserConfig(uData)
 		if err != nil {
-			return fmt.Errorf("users/%s: %w", name, err)
+			return fmt.Errorf("config/users/%s/config.yml: %w", name, err)
 		}
 		if err := config.ValidateUserConfig(uCfg, global); err != nil {
-			return fmt.Errorf("users/%s: %w", name, err)
+			return fmt.Errorf("config/users/%s/config.yml: %w", name, err)
 		}
 		userCount++
 	}
@@ -609,8 +610,8 @@ Usage:
 Commands:
   serve                   Start the DNS, HTTPS, and admin IPC server
   status                  Show running server status
-  config validate         Validate config.yml and users/*.yml offline
-  config reload           Reload config.yml in the running server (alias: reload)
+  config validate         Validate config/config.yml and config/users/*/config.yml offline
+  config reload           Reload config/config.yml in the running server (alias: reload)
   user (alias: u)         Manage users and invites (new, list, remove, reset)
 `
 
@@ -630,8 +631,8 @@ Flags:
 const configUsage = `Usage: blkhole config <subcommand>
 
 Subcommands:
-  validate                Validate config.yml and users/*.yml offline
-  reload                  Reload config.yml in the running server
+  validate                Validate config/config.yml and config/users/*/config.yml offline
+  reload                  Reload config/config.yml in the running server
 `
 
 const userUsage = `Usage: blkhole user <subcommand> [args]   (alias: u)
