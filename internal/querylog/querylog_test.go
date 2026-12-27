@@ -25,7 +25,7 @@ func TestEngineNonBlockingEnqueueAndGracefulDrain(t *testing.T) {
 		Now:       func() time.Time { return fixed },
 	})
 	for i := 0; i < 10; i++ {
-		tiny.Enqueue("ari", "macbook", "example.com", false, "", "", "")
+		tiny.Enqueue("ari", 0, "macbook", "example.com", false, "", "", "")
 	}
 	if tiny.DroppedCount() != 8 {
 		t.Fatalf("DroppedCount = %d, want 8", tiny.DroppedCount())
@@ -41,7 +41,7 @@ func TestEngineNonBlockingEnqueueAndGracefulDrain(t *testing.T) {
 	})
 	eng.Start(context.Background())
 	for i := 0; i < 40; i++ {
-		eng.Enqueue("ari", "iphone", "tracker.example", i%2 == 0, "ads", "baseline", "tracker.example")
+		eng.Enqueue("ari", 0, "iphone", "tracker.example", i%2 == 0, "ads", "baseline", "tracker.example")
 	}
 	eng.Stop()
 
@@ -73,8 +73,8 @@ func TestEngineFlushUserAndDeletedUserSkipped(t *testing.T) {
 	})
 
 	// Freshly enqueued entries become immediately visible via GetLogs (from the in-memory buffer without flushing to disk).
-	eng.Enqueue("ari", "macbook", "ads.example", true, "ads", "baseline", "ads.example")
-	eng.Enqueue("ari", "macbook", "docs.example", false, "", "", "")
+	eng.Enqueue("ari", 0, "macbook", "ads.example", true, "ads", "baseline", "ads.example")
+	eng.Enqueue("ari", 0, "macbook", "docs.example", false, "", "", "")
 
 	got, err := eng.GetLogs("ari", LogFilter{})
 	if err != nil {
@@ -89,7 +89,7 @@ func TestEngineFlushUserAndDeletedUserSkipped(t *testing.T) {
 	if err := eng.DeleteUserLogs("ari"); err != nil {
 		t.Fatalf("DeleteUserLogs: %v", err)
 	}
-	eng.Enqueue("ari", "macbook", "after-delete.example", true, "ads", "baseline", "after-delete.example")
+	eng.Enqueue("ari", 0, "macbook", "after-delete.example", true, "ads", "baseline", "after-delete.example")
 	if err := eng.FlushUser("ari"); err != nil {
 		t.Fatalf("FlushUser deleted: %v", err)
 	}
@@ -122,26 +122,26 @@ func TestEngineDailyCompactionAndRetention(t *testing.T) {
 
 	// Day 1 (2026-12-16): 1 batch (will be pruned when retention=3 and today=2026-12-21).
 	setNow(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
-	eng.Enqueue("ari", "macbook", "old.example", true, "ads", "baseline", "old.example")
+	eng.Enqueue("ari", 0, "macbook", "old.example", true, "ads", "baseline", "old.example")
 	if err := eng.FlushUser("ari"); err != nil {
 		t.Fatal(err)
 	}
 
 	// Day 2 (2026-12-20): 2 separate batch files (will be compacted into 2026-12-20.parquet).
 	setNow(time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC))
-	eng.Enqueue("ari", "macbook", "day2-a.example", true, "ads", "baseline", "day2-a.example")
+	eng.Enqueue("ari", 0, "macbook", "day2-a.example", true, "ads", "baseline", "day2-a.example")
 	if err := eng.FlushUser("ari"); err != nil {
 		t.Fatal(err)
 	}
 	setNow(time.Date(2026, 12, 20, 15, 0, 0, 0, time.UTC))
-	eng.Enqueue("ari", "iphone", "day2-b.example", false, "", "", "")
+	eng.Enqueue("ari", 0, "iphone", "day2-b.example", false, "", "", "")
 	if err := eng.FlushUser("ari"); err != nil {
 		t.Fatal(err)
 	}
 
 	// Today (2026-12-21): live batch folder (compacted into 2026-12-21.parquet during hourly runs).
 	setNow(time.Date(2026, 12, 21, 8, 0, 0, 0, time.UTC))
-	eng.Enqueue("ari", "iphone", "today.example", false, "", "", "")
+	eng.Enqueue("ari", 0, "iphone", "today.example", false, "", "", "")
 	if err := eng.FlushUser("ari"); err != nil {
 		t.Fatal(err)
 	}
@@ -211,8 +211,8 @@ func TestEngineGetLogsGetStatsTimezoneAndExport(t *testing.T) {
 	// Write yesterday's logs and compact them, then write today's live logs.
 	// 2026-12-20 23:30 UTC == 2026-12-21 00:30 Europe/Berlin (UTC+1)!
 	now = time.Date(2026, 12, 20, 23, 30, 0, 0, time.UTC)
-	eng.Enqueue("ari", "macbook", "ads.example.com", true, "ads", "baseline", "example.com")
-	eng.Enqueue("ari", "macbook", "ads.example.com", true, "ads", "baseline", "example.com")
+	eng.Enqueue("ari", 0, "macbook", "ads.example.com", true, "ads", "baseline", "example.com")
+	eng.Enqueue("ari", 0, "macbook", "ads.example.com", true, "ads", "baseline", "example.com")
 	if err := eng.FlushUser("ari"); err != nil {
 		t.Fatal(err)
 	}
@@ -221,8 +221,8 @@ func TestEngineGetLogsGetStatsTimezoneAndExport(t *testing.T) {
 	if err := eng.CompactAndPrune(); err != nil {
 		t.Fatal(err)
 	}
-	eng.Enqueue("ari", "iphone", "news.example.com", false, "", "", "")
-	eng.Enqueue("ari", "iphone", "tracker.ads.net", true, "trackers", "schedule:focus", "ads.net")
+	eng.Enqueue("ari", 0, "iphone", "news.example.com", false, "", "", "")
+	eng.Enqueue("ari", 0, "iphone", "tracker.ads.net", true, "trackers", "schedule:focus", "ads.net")
 
 	// GetLogs across compacted + live batch files, newest-first.
 	all, err := eng.GetLogs("ari", LogFilter{})
@@ -327,7 +327,7 @@ func TestEngineDeleteUserLogsUnderConcurrentTraffic(t *testing.T) {
 				case <-stop:
 					return
 				default:
-					eng.Enqueue("ari", "macbook", "example.com", false, "", "", "")
+					eng.Enqueue("ari", 0, "macbook", "example.com", false, "", "", "")
 				}
 			}
 		}()
@@ -371,9 +371,9 @@ func TestEngineFractionalFromLowerBoundNotRoundedDown(t *testing.T) {
 	})
 
 	now = time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
-	eng.Enqueue("ari", "macbook", "before.example", true, "ads", "baseline", "before.example")
+	eng.Enqueue("ari", 0, "macbook", "before.example", true, "ads", "baseline", "before.example")
 	now = time.Date(2026, 12, 21, 12, 0, 1, 0, time.UTC)
-	eng.Enqueue("ari", "macbook", "after.example", true, "ads", "baseline", "after.example")
+	eng.Enqueue("ari", 0, "macbook", "after.example", true, "ads", "baseline", "after.example")
 
 	// Fractional lower bound 12:00:00.500Z must NOT include 12:00:00Z.
 	from := time.Date(2026, 12, 21, 12, 0, 0, 500_000_000, time.UTC)
@@ -413,9 +413,9 @@ func TestEngineFlushRetainsOnlyUnwrittenDaysOnPartialFailure(t *testing.T) {
 
 	// Enqueue entries on two separate UTC days.
 	now = time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
-	eng.Enqueue("ari", "macbook", "day1.example", false, "", "", "")
+	eng.Enqueue("ari", 0, "macbook", "day1.example", false, "", "", "")
 	now = time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
-	eng.Enqueue("ari", "macbook", "day2.example", true, "ads", "baseline", "day2.example")
+	eng.Enqueue("ari", 0, "macbook", "day2.example", true, "ads", "baseline", "day2.example")
 
 	// Block only day2's directory by placing a regular file where logs/ari/2026-12-21 should be.
 	userDir := filepath.Join(logsDir, "ari")
@@ -625,13 +625,13 @@ func TestEngineLegacyMixedAndNewParquetSchema(t *testing.T) {
 			{TS: dayOld.Unix(), Device: "macbook", Domain: "legacy.example", Blocked: true},
 		})
 		now = dayOld.Add(time.Minute)
-		eng.Enqueue("ari", "macbook", "m.youtube.com", true, "deep-work", "schedule:focus", "youtube.com")
+		eng.Enqueue("ari", 0, "macbook", "m.youtube.com", true, "deep-work", "schedule:focus", "youtube.com")
 		if err := eng.FlushUser("ari"); err != nil {
 			t.Fatal(err)
 		}
 		now = dayNow
-		eng.Enqueue("ari", "iphone", "music.youtube.com", false, "deep-work", "schedule:focus", "music.youtube.com")
-		eng.Enqueue("ari", "iphone", "plain.example", false, "", "", "")
+		eng.Enqueue("ari", 0, "iphone", "music.youtube.com", false, "deep-work", "schedule:focus", "music.youtube.com")
+		eng.Enqueue("ari", 0, "iphone", "plain.example", false, "", "", "")
 
 		verify := func(phase string) {
 			t.Helper()
@@ -679,8 +679,8 @@ func TestEngineLegacyMixedAndNewParquetSchema(t *testing.T) {
 			Now:     func() time.Time { return now },
 		})
 		now = dayOld
-		eng.Enqueue("ari", "macbook", "ads.example", true, "ads", "baseline", "ads.example")
-		eng.Enqueue("ari", "macbook", "ok.example", false, "", "", "")
+		eng.Enqueue("ari", 0, "macbook", "ads.example", true, "ads", "baseline", "ads.example")
+		eng.Enqueue("ari", 0, "macbook", "ok.example", false, "", "", "")
 		if err := eng.FlushUser("ari"); err != nil {
 			t.Fatal(err)
 		}
@@ -720,7 +720,7 @@ func TestEngineRepeatedSameDayCompactionAndDefaultFlushInterval(t *testing.T) {
 	batchDir := filepath.Join(userDir, "2026-12-21")
 
 	// Round 1: flush batch 1 on today and compact into 2026-12-21.parquet.
-	eng.Enqueue("ari", "macbook", "hour1.example", true, "ads", "baseline", "hour1.example")
+	eng.Enqueue("ari", 0, "macbook", "hour1.example", true, "ads", "baseline", "hour1.example")
 	if err := eng.FlushUser("ari"); err != nil {
 		t.Fatal(err)
 	}
@@ -733,7 +733,7 @@ func TestEngineRepeatedSameDayCompactionAndDefaultFlushInterval(t *testing.T) {
 
 	// Round 2: new batch arrives later on the same UTC day; readable before and after compaction without duplicates.
 	now = now.Add(time.Hour)
-	eng.Enqueue("ari", "iphone", "hour2.example", false, "", "", "")
+	eng.Enqueue("ari", 0, "iphone", "hour2.example", false, "", "", "")
 	if err := eng.FlushUser("ari"); err != nil {
 		t.Fatal(err)
 	}
@@ -750,7 +750,7 @@ func TestEngineRepeatedSameDayCompactionAndDefaultFlushInterval(t *testing.T) {
 
 	// Round 3: third batch arrives later on the same day and merges cleanly with rounds 1 & 2.
 	now = now.Add(time.Hour)
-	eng.Enqueue("ari", "macbook", "hour3.example", true, "deep-work", "schedule:focus", "hour3.example")
+	eng.Enqueue("ari", 0, "macbook", "hour3.example", true, "deep-work", "schedule:focus", "hour3.example")
 	if err := eng.FlushUser("ari"); err != nil {
 		t.Fatal(err)
 	}
@@ -784,9 +784,9 @@ func TestEnginePureGoReadsDoNotFlushToDisk(t *testing.T) {
 	userDir := filepath.Join(eng.LogsDir(), "ari")
 
 	// 1. Live buffered entries only (nothing on disk yet): GetLogs, GetStats, ExportParquet see them without writing files.
-	eng.Enqueue("ari", "macbook", "live-blocked.example", true, "ads", "baseline", "live-blocked.example")
+	eng.Enqueue("ari", 0, "macbook", "live-blocked.example", true, "ads", "baseline", "live-blocked.example")
 	now = now.Add(time.Second)
-	eng.Enqueue("ari", "iphone", "live-ok.example", false, "", "", "")
+	eng.Enqueue("ari", 0, "iphone", "live-ok.example", false, "", "", "")
 
 	logs, err := eng.GetLogs("ari", LogFilter{})
 	if err != nil || len(logs) != 2 {
@@ -818,7 +818,7 @@ func TestEnginePureGoReadsDoNotFlushToDisk(t *testing.T) {
 	}
 
 	now = now.Add(time.Second)
-	eng.Enqueue("ari", "macbook", "live-after-compact.example", true, "ads", "baseline", "live-after-compact.example")
+	eng.Enqueue("ari", 0, "macbook", "live-after-compact.example", true, "ads", "baseline", "live-after-compact.example")
 
 	logs, err = eng.GetLogs("ari", LogFilter{})
 	if err != nil || len(logs) != 3 || logs[0].Domain != "live-after-compact.example" {
@@ -888,8 +888,8 @@ func TestSnapshotDrainNotifiesWorkerAtMaxBatchSize(t *testing.T) {
 	})
 
 	// Enqueue MaxBatchSize entries and drain them via GetLogs before Start().
-	eng.Enqueue("ari", "iphone", "one.example", false, "", "", "")
-	eng.Enqueue("ari", "iphone", "two.example", true, "ads", "baseline", "two.example")
+	eng.Enqueue("ari", 0, "iphone", "one.example", false, "", "", "")
+	eng.Enqueue("ari", 0, "iphone", "two.example", true, "ads", "baseline", "two.example")
 	logs, err := eng.GetLogs("ari", LogFilter{})
 	if err != nil || len(logs) != 2 {
 		t.Fatalf("GetLogs = (%d, %v), want 2", len(logs), err)
@@ -914,4 +914,97 @@ func TestSnapshotDrainNotifiesWorkerAtMaxBatchSize(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("worker did not flush full buffer after snapshot drain, files=%v err=%v", files, err)
+}
+
+func TestEngineAccountGenerationPreventsUsernameReuseLeak(t *testing.T) {
+	var liveGen atomic.Uint64
+	liveGen.Store(1)
+
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	logsDir := t.TempDir()
+	eng := NewEngine(Options{
+		LogsDir:       logsDir,
+		FlushInterval: time.Hour,
+		UserExists:    func(u string) bool { return u == "ari" && liveGen.Load() != 0 },
+		UserAccountGen: func(u string) uint64 {
+			if u != "ari" {
+				return 0
+			}
+			return liveGen.Load()
+		},
+		Now: func() time.Time { return now },
+	})
+
+	// 1. Account 1 (gen=1) logs an entry and is then deleted.
+	eng.Enqueue("ari", 1, "old-mac", "gen1-before-delete.example", true, "ads", "baseline", "ads.example")
+	liveGen.Store(0)
+	if err := eng.DeleteUserLogs("ari"); err != nil {
+		t.Fatalf("DeleteUserLogs: %v", err)
+	}
+
+	// Late in-flight resolver holding Account 1's snapshot enqueues after delete and after reuse.
+	eng.Enqueue("ari", 1, "old-mac", "gen1-late-after-delete.example", true, "ads", "baseline", "ads.example")
+
+	// Account 2 registers the same username (gen=2).
+	liveGen.Store(2)
+	eng.Enqueue("ari", 1, "old-mac", "gen1-late-after-reuse.example", false, "", "", "")
+
+	// None of Account 1's late entries may appear in GetLogs, GetStats, ExportParquet, or on disk.
+	gotLogs, err := eng.GetLogs("ari", LogFilter{})
+	if err != nil || len(gotLogs) != 0 {
+		t.Fatalf("GetLogs after reuse = (%+v, %v), want empty", gotLogs, err)
+	}
+	gotStats, err := eng.GetStats("ari", StatsOptions{GroupBy: "domain"})
+	if err != nil || gotStats.TotalQueries != 0 {
+		t.Fatalf("GetStats after reuse = (%+v, %v), want 0 total", gotStats, err)
+	}
+	var exportBuf bytes.Buffer
+	exported, err := eng.ExportParquet(t.Context(), &exportBuf, "ari", nil, nil)
+	if err != nil || exported != 0 {
+		t.Fatalf("ExportParquet after reuse = (%d, %v), want 0", exported, err)
+	}
+	if err := eng.FlushUser("ari"); err != nil {
+		t.Fatalf("FlushUser: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(logsDir, "ari")); !os.IsNotExist(err) {
+		t.Fatalf("expected logs/ari absent when only stale gen1 events arrived, err=%v", err)
+	}
+
+	// 2. Even if an older-generation entry is already buffered in RAM when the username is reused,
+	// snapshot/read/export/flush must filter it out and only expose/persist the active generation.
+	liveGen.Store(2)
+	eng.Enqueue("ari", 2, "gen2-mac", "gen2-buffered.example", false, "", "", "")
+	if logs, err := eng.GetLogs("ari", LogFilter{}); err != nil || len(logs) != 1 {
+		t.Fatalf("seed gen2 buffer: (%+v, %v)", logs, err)
+	}
+
+	// Advance directly to gen=3 without calling DeleteUserLogs to test in-buffer generation filtering.
+	liveGen.Store(3)
+	eng.Enqueue("ari", 3, "gen3-phone", "gen3-fresh.example", true, "ads", "baseline", "ads.example")
+
+	gotLogs, err = eng.GetLogs("ari", LogFilter{})
+	if err != nil || len(gotLogs) != 1 || gotLogs[0].Domain != "gen3-fresh.example" {
+		t.Fatalf("GetLogs(gen3) = (%+v, %v), want only gen3-fresh.example", gotLogs, err)
+	}
+	gotStats, err = eng.GetStats("ari", StatsOptions{GroupBy: "domain"})
+	if err != nil || gotStats.TotalQueries != 1 || len(gotStats.Buckets) != 1 || gotStats.Buckets[0].Key != "gen3-fresh.example" {
+		t.Fatalf("GetStats(gen3) = (%+v, %v), want only gen3-fresh.example", gotStats, err)
+	}
+	exportBuf.Reset()
+	exported, err = eng.ExportParquet(t.Context(), &exportBuf, "ari", nil, nil)
+	if err != nil || exported != 1 {
+		t.Fatalf("ExportParquet(gen3) = (%d, %v), want 1", exported, err)
+	}
+	if err := eng.FlushUser("ari"); err != nil {
+		t.Fatalf("FlushUser(gen3): %v", err)
+	}
+	// Verify disk files contain only gen3-fresh.example (not gen2-buffered.example).
+	files, err := listUserParquetFiles(filepath.Join(logsDir, "ari"), nil, nil)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("listUserParquetFiles = (%v, %v), want 1 file", files, err)
+	}
+	diskRows, err := readParquetEntries(files[0])
+	if err != nil || len(diskRows) != 1 || diskRows[0].Domain != "gen3-fresh.example" {
+		t.Fatalf("diskRows = (%+v, %v), want only gen3-fresh.example", diskRows, err)
+	}
 }

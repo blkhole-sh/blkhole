@@ -38,7 +38,7 @@ type Options struct {
 	LookupEnv func(string) (string, bool)
 	// OnChange is invoked serialized under rebuildMu after any persisted config/user change.
 	OnChange func()
-	// OnUserDeleted is invoked after a user is removed from memory so log buffers can drop entries.
+	// OnUserDeleted is invoked when a user is deleted and before registering a fresh account for a username so log buffers can drop entries.
 	OnUserDeleted func(username string)
 	// Now overrides time.Now for deterministic expiry tests.
 	Now func() time.Time
@@ -54,9 +54,10 @@ type UserSummary struct {
 
 // UserSnapshot bundles cloned config and auth state for a single user.
 type UserSnapshot struct {
-	Username string
-	Config   *config.UserConfig
-	Auth     *config.UserAuth
+	Username   string
+	AccountGen uint64
+	Config     *config.UserConfig
+	Auth       *config.UserAuth
 }
 
 const maxUserListFileBytes = 16 << 20
@@ -156,7 +157,7 @@ func (s *Store) SetOnChange(fn func()) {
 	s.rebuildMu.Unlock()
 }
 
-// SetOnUserDeleted registers a hook invoked when a user is deleted or reset --all.
+// SetOnUserDeleted registers a hook invoked on user deletion, reset --all, and fresh registration log cleanup.
 func (s *Store) SetOnUserDeleted(fn func(string)) {
 	s.rebuildMu.Lock()
 	s.onUserDeleted = fn
@@ -276,9 +277,10 @@ func (s *Store) SnapshotUsers() []UserSnapshot {
 		e.mu.Lock()
 		if !e.deleted {
 			out = append(out, UserSnapshot{
-				Username: e.username,
-				Config:   cloneUserConfig(e.cfg),
-				Auth:     cloneUserAuth(e.auth),
+				Username:   e.username,
+				AccountGen: e.gen,
+				Config:     cloneUserConfig(e.cfg),
+				Auth:       cloneUserAuth(e.auth),
 			})
 		}
 		e.mu.Unlock()
@@ -306,6 +308,15 @@ func (s *Store) ListUsers() []UserSummary {
 func (s *Store) UserExists(username string) bool {
 	_, ok := s.lookupEntry(username)
 	return ok
+}
+
+// UserAccountGen returns the active account generation for username, or 0 if not active.
+func (s *Store) UserAccountGen(username string) uint64 {
+	entry, ok := s.lookupEntry(username)
+	if !ok {
+		return 0
+	}
+	return entry.gen
 }
 
 // GetUser returns deep clones of a user's config and auth records.
@@ -1238,6 +1249,11 @@ func (s *Store) CompleteInviteRegistration(hash, chosenUsername, webauthnUserID 
 		},
 	}
 
+	// Snapshot cleanup hook before locking newEntry.mu (rebuildMu is never acquired under entry.mu).
+	s.rebuildMu.Lock()
+	delHook := s.onUserDeleted
+	s.rebuildMu.Unlock()
+
 	newEntry := &userEntry{
 		gen:      s.nextUserGen.Add(1),
 		username: targetUser,
@@ -1257,7 +1273,10 @@ func (s *Store) CompleteInviteRegistration(hash, chosenUsername, webauthnUserID 
 	s.users[targetUser] = newEntry
 	s.usersMu.Unlock()
 
-	// Clean any orphaned logs/<name>/ directory before creating the new account.
+	// Drop any orphaned in-memory query log buffers and on-disk logs/<name>/ before creating the new account.
+	if delHook != nil {
+		delHook(targetUser)
+	}
 	if err := os.RemoveAll(s.paths.UserLogsDir(targetUser)); err != nil {
 		s.rollbackNewUser(targetUser, newEntry)
 		restoreInvite()

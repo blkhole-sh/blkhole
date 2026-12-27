@@ -1007,13 +1007,7 @@ func TestConcurrentDeleteUserExclusiveCleanupOwnership(t *testing.T) {
 	// Block DeleteUser inside onUserDeleted so a second DeleteUser overlaps in-flight cleanup.
 	inCleanup := make(chan struct{})
 	releaseCleanup := make(chan struct{})
-	s, err := Open(paths, Options{
-		AutoSeedConfig: true,
-		OnUserDeleted: func(string) {
-			close(inCleanup)
-			<-releaseCleanup
-		},
-	})
+	s, err := Open(paths, Options{AutoSeedConfig: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1022,6 +1016,10 @@ func TestConcurrentDeleteUserExclusiveCleanupOwnership(t *testing.T) {
 	if _, _, err := s.CompleteInviteRegistration(inv.Hash, "", "uid-1", samplePasskey("pk1", "Mac")); err != nil {
 		t.Fatal(err)
 	}
+	s.SetOnUserDeleted(func(string) {
+		close(inCleanup)
+		<-releaseCleanup
+	})
 
 	firstDone := make(chan error, 1)
 	go func() {
@@ -1042,7 +1040,11 @@ func TestConcurrentDeleteUserExclusiveCleanupOwnership(t *testing.T) {
 
 func TestCompleteInviteRegistrationClearsOrphanedLogsDir(t *testing.T) {
 	paths := testPaths(t)
-	s, err := Open(paths, Options{AutoSeedConfig: true})
+	var cleared []string
+	s, err := Open(paths, Options{
+		AutoSeedConfig: true,
+		OnUserDeleted:  func(u string) { cleared = append(cleared, u) },
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1056,6 +1058,10 @@ func TestCompleteInviteRegistrationClearsOrphanedLogsDir(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if got := s.UserAccountGen("ari"); got != 0 {
+		t.Fatalf("UserAccountGen before registration = %d, want 0", got)
+	}
+
 	inv, err := s.CreateInvite(InviteNew, "ari", time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -1065,6 +1071,33 @@ func TestCompleteInviteRegistrationClearsOrphanedLogsDir(t *testing.T) {
 	}
 	if _, err := os.Stat(orphanFile); !os.IsNotExist(err) {
 		t.Fatalf("expected orphaned log file removed on fresh registration, err=%v", err)
+	}
+	if len(cleared) != 1 || cleared[0] != "ari" {
+		t.Fatalf("cleanup hook calls on fresh registration = %v, want [ari]", cleared)
+	}
+
+	gen1 := s.UserAccountGen("ari")
+	snaps := s.SnapshotUsers()
+	if gen1 == 0 || len(snaps) != 1 || snaps[0].AccountGen != gen1 {
+		t.Fatalf("account gen mismatch: UserAccountGen=%d snaps=%+v", gen1, snaps)
+	}
+
+	// Deleting and re-registering the same username advances AccountGen monotonically.
+	if err := s.DeleteUser("ari"); err != nil {
+		t.Fatalf("DeleteUser: %v", err)
+	}
+	if got := s.UserAccountGen("ari"); got != 0 {
+		t.Fatalf("UserAccountGen after delete = %d, want 0", got)
+	}
+	inv2, err := s.CreateInvite(InviteNew, "ari", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.CompleteInviteRegistration(inv2.Hash, "", "uid-second", samplePasskey("pk2", "Mac2")); err != nil {
+		t.Fatalf("CompleteInviteRegistration(2): %v", err)
+	}
+	if gen2 := s.UserAccountGen("ari"); gen2 <= gen1 {
+		t.Fatalf("re-registered AccountGen = %d, want > %d", gen2, gen1)
 	}
 }
 
