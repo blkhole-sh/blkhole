@@ -1,0 +1,17 @@
+package pages
+
+import "github.com/blkhole-sh/blkhole/internal/views/layouts"
+
+templ Blocked(page layouts.PageProps, quote, author string) {
+	@layouts.Page(page) {
+		<p class="mb-8 text-zinc-500 text-sm tracking-wider">
+			THIS PAGE HAS BEEN BLOCKED.
+		</p>
+		<p class="mb-4 font-display text-2xl">
+			&ldquo;{ quote }&rdquo;
+		</p>
+		<p class="mb-8 font-display text-zinc-500 text-lg">
+			~{ author }
+		</p>
+	}
+}

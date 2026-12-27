@@ -1,0 +1,22 @@
+package ui
+
+// UsernameInput renders a host-prefixed username input whose underline matches the displayed text width.
+templ UsernameInput(id, prefix string) {
+	<span>{ prefix }</span><span
+		data-autosize
+		class="relative inline-block align-baseline pb-0.5 border-b border-zinc-200 focus-within:border-black"
+	>
+		<span aria-hidden="true" data-autosize-mirror class="invisible whitespace-pre">username</span>
+		<input
+			id={ id }
+			name="username"
+			type="text"
+			autocomplete="username"
+			enterkeyhint="go"
+			aria-label="Username"
+			placeholder="username"
+			class="absolute inset-x-0 top-0 w-full bg-transparent outline-none placeholder:text-zinc-400"
+			required
+		/>
+	</span>
+}

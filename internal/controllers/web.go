@@ -1,11 +1,15 @@
 package controllers
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +20,9 @@ import (
 	"github.com/blkhole-sh/blkhole/internal/services"
 	"github.com/blkhole-sh/blkhole/internal/store"
 	"github.com/blkhole-sh/blkhole/internal/views"
+	"github.com/blkhole-sh/blkhole/internal/views/layouts"
+	"github.com/blkhole-sh/blkhole/internal/views/pages"
+	"github.com/blkhole-sh/blkhole/internal/views/partials"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -42,7 +49,6 @@ type WebControllerConfig struct {
 	BaseURL    string
 	Domain     string
 	Revision   string
-	Renderer   *views.Renderer
 	StaticFS   fs.FS
 	DeleteLogs func(username string) error
 }
@@ -51,7 +57,6 @@ type webController struct {
 	store      *store.Store
 	auth       services.AuthService
 	quotes     QuoteController
-	renderer   *views.Renderer
 	staticFS   fs.FS
 	baseURL    string
 	domain     string
@@ -59,12 +64,8 @@ type webController struct {
 	deleteLogs func(username string) error
 }
 
-// NewWebController creates a WebController backed by embedded Go templates and static assets.
+// NewWebController creates a WebController backed by templ views and embedded static assets.
 func NewWebController(st *store.Store, auth services.AuthService, quotes QuoteController, cfg WebControllerConfig) WebController {
-	renderer := cfg.Renderer
-	if renderer == nil {
-		renderer = views.MustNewRenderer()
-	}
 	staticFS := cfg.StaticFS
 	if staticFS == nil {
 		staticFS = views.StaticFS()
@@ -82,7 +83,6 @@ func NewWebController(st *store.Store, auth services.AuthService, quotes QuoteCo
 		store:      st,
 		auth:       auth,
 		quotes:     quotes,
-		renderer:   renderer,
 		staticFS:   staticFS,
 		baseURL:    strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
 		domain:     strings.TrimSpace(cfg.Domain),
@@ -91,80 +91,18 @@ func NewWebController(st *store.Store, auth services.AuthService, quotes QuoteCo
 	}
 }
 
-type basePageData struct {
-	Revision        string
-	NeedsJS         bool
-	NoExternalFonts bool
-}
-
-type landingPageData struct {
-	basePageData
-	LoginHintURL string
-}
-
-type mcpSectionData struct {
-	MCPURL        string
-	RevealedToken string
-	Snippet       string
-	Error         string
-}
-
-type passkeysSectionData struct {
-	Passkeys []passkeyView
-	Error    string
-}
-
-type devicesSectionData struct {
-	Devices []deviceView
-	Error   string
-}
-
-type loggingSectionData struct {
-	Enabled bool
-	Notice  string
-	Error   string
-}
-
-type homePageData struct {
-	basePageData
-	MCP      mcpSectionData
-	Passkeys passkeysSectionData
-	Devices  devicesSectionData
-	Logging  loggingSectionData
-}
-
-type loginPageData struct {
-	basePageData
-	Username string
-	NotFound bool
-}
-
-type invitePageData struct {
-	basePageData
-	Hash        string
-	Mode        string
-	Username    string
-	PreviewHost string
-	Expired     bool
-}
-
-type blockedPageData struct {
-	basePageData
-	Quote Quote
-}
-
 // Asset serves an embedded static asset from /assets/{file}.
 func (c *webController) Asset(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "file")
-	c.serveStaticFile(w, name)
+	c.serveStaticFile(w, r, name)
 }
 
 // Favicon serves the embedded /favicon.svg asset.
-func (c *webController) Favicon(w http.ResponseWriter, _ *http.Request) {
-	c.serveStaticFile(w, "favicon.svg")
+func (c *webController) Favicon(w http.ResponseWriter, r *http.Request) {
+	c.serveStaticFile(w, r, "favicon.svg")
 }
 
-func (c *webController) serveStaticFile(w http.ResponseWriter, name string) {
+func (c *webController) serveStaticFile(w http.ResponseWriter, r *http.Request, name string) {
 	if name == "" || strings.Contains(name, "/") || strings.Contains(name, "\\") || strings.Contains(name, "..") {
 		w.WriteHeader(http.StatusNotFound)
 		return
@@ -174,9 +112,17 @@ func (c *webController) serveStaticFile(w http.ResponseWriter, name string) {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
+	sum := sha256.Sum256(content)
+	etag := fmt.Sprintf(`"%s"`, hex.EncodeToString(sum[:8]))
+
 	setStaticContentType(w, name)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "no-cache")
+	if r != nil && strings.Contains(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(content)
 }
@@ -184,50 +130,47 @@ func (c *webController) serveStaticFile(w http.ResponseWriter, name string) {
 // Home renders the authenticated setup page or the public landing page.
 func (c *webController) Home(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if username := strings.TrimSpace(r.URL.Query().Get("username")); username != "" {
+		http.Redirect(w, r, "/"+url.PathEscape(username), http.StatusSeeOther)
+		return
+	}
 	if c.auth != nil && c.store != nil {
 		if username, err := c.auth.VerifySessionRequest(r); err == nil {
 			if userCfg, userAuth, err := c.store.GetUser(username); err == nil {
-				c.renderer.RenderPage(w, http.StatusOK, "home.html", c.buildHomeData(userCfg, userAuth))
+				views.Render(w, r, http.StatusOK, pages.Home(c.buildHomeData(userCfg, userAuth)))
 				return
 			}
 		}
 	}
-	c.renderer.RenderPage(w, http.StatusOK, "landing.html", landingPageData{
-		basePageData: basePageData{
-			Revision: c.revision,
-			NeedsJS:  false,
-		},
-		LoginHintURL: c.loginHintURL(r),
-	})
+	views.Render(w, r, http.StatusOK, pages.Landing(layouts.PageProps{
+		Revision: c.revision,
+		NeedsJS:  true,
+	}, c.loginPrefixURL(r)))
 }
 
-func (c *webController) loginHintURL(r *http.Request) string {
+func (c *webController) loginPrefixURL(r *http.Request) string {
 	switch {
-	case c.baseURL != "":
-		return c.baseURL + "/<username>"
 	case c.domain != "":
-		return "https://" + c.domain + "/<username>"
-	case r.Host != "":
-		scheme := "https"
-		if r.TLS == nil {
-			scheme = "http"
+		return c.domain + "/"
+	case c.baseURL != "":
+		if u, err := url.Parse(c.baseURL); err == nil && u.Host != "" {
+			return u.Host + "/"
 		}
-		return scheme + "://" + r.Host + "/<username>"
+		return c.baseURL + "/"
+	case r.Host != "":
+		return r.Host + "/"
 	default:
-		return "/<username>"
+		return "/"
 	}
 }
 
 // Blocked renders the zero-JS HTTPS block page with a stoic quote.
-func (c *webController) Blocked(w http.ResponseWriter, _ *http.Request) {
+func (c *webController) Blocked(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	c.renderer.RenderPage(w, http.StatusOK, "blocked.html", blockedPageData{
-		basePageData: basePageData{
-			Revision: c.revision,
-			NeedsJS:  false,
-		},
-		Quote: c.quotes.RandomQuote(),
-	})
+	quote := c.quotes.RandomQuote()
+	views.Render(w, r, http.StatusOK, pages.Blocked(layouts.PageProps{
+		Revision: c.revision,
+	}, quote.Quote, quote.Author))
 }
 
 // Invite renders the invite or recovery page for /i/{hash}.
@@ -235,18 +178,16 @@ func (c *webController) Invite(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	hash := chi.URLParam(r, "hash")
 	if c.store == nil {
-		c.renderer.RenderPage(w, http.StatusNotFound, "invite.html", invitePageData{
-			basePageData: basePageData{Revision: c.revision, NeedsJS: false},
-			Expired:      true,
-		})
+		views.Render(w, r, http.StatusNotFound, pages.Invite(layouts.PageProps{
+			Revision: c.revision,
+		}, "", "", "", "", true))
 		return
 	}
 	inv, ok := c.store.PeekInvite(hash)
 	if !ok {
-		c.renderer.RenderPage(w, http.StatusNotFound, "invite.html", invitePageData{
-			basePageData: basePageData{Revision: c.revision, NeedsJS: false},
-			Expired:      true,
-		})
+		views.Render(w, r, http.StatusNotFound, pages.Invite(layouts.PageProps{
+			Revision: c.revision,
+		}, "", "", "", "", true))
 		return
 	}
 
@@ -254,13 +195,10 @@ func (c *webController) Invite(w http.ResponseWriter, r *http.Request) {
 	if previewHost == "" {
 		previewHost = r.Host
 	}
-	c.renderer.RenderPage(w, http.StatusOK, "invite.html", invitePageData{
-		basePageData: basePageData{Revision: c.revision, NeedsJS: true},
-		Hash:         hash,
-		Mode:         invitePublicMode(inv),
-		Username:     inv.Username,
-		PreviewHost:  previewHost,
-	})
+	views.Render(w, r, http.StatusOK, pages.Invite(layouts.PageProps{
+		Revision: c.revision,
+		NeedsJS:  true,
+	}, hash, invitePublicMode(inv), inv.Username, previewHost, false))
 }
 
 // Login renders the Passkey sign-in page for /{username}.
@@ -268,17 +206,15 @@ func (c *webController) Login(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	username := chi.URLParam(r, "username")
 	if c.store == nil || !c.store.UserExists(username) {
-		c.renderer.RenderPage(w, http.StatusNotFound, "login.html", loginPageData{
-			basePageData: basePageData{Revision: c.revision, NeedsJS: false},
-			Username:     username,
-			NotFound:     true,
-		})
+		views.Render(w, r, http.StatusNotFound, pages.Login(layouts.PageProps{
+			Revision: c.revision,
+		}, username, true))
 		return
 	}
-	c.renderer.RenderPage(w, http.StatusOK, "login.html", loginPageData{
-		basePageData: basePageData{Revision: c.revision, NeedsJS: true},
-		Username:     username,
-	})
+	views.Render(w, r, http.StatusOK, pages.Login(layouts.PageProps{
+		Revision: c.revision,
+		NeedsJS:  true,
+	}, username, false))
 }
 
 // Logout clears the session cookie and redirects to /.
@@ -304,10 +240,10 @@ func (c *webController) RegenerateMCPToken(w http.ResponseWriter, r *http.Reques
 	}
 	token, err := c.store.RegenerateMCPToken(username)
 	if err != nil {
-		c.renderer.RenderPartial(w, http.StatusOK, "partial-mcp", c.buildMCPData("", err.Error()))
+		views.Render(w, r, http.StatusOK, partials.MCP(c.buildMCPData("", err.Error(), true)))
 		return
 	}
-	c.renderer.RenderPartial(w, http.StatusOK, "partial-mcp", c.buildMCPData(token, ""))
+	views.Render(w, r, http.StatusOK, partials.MCP(c.buildMCPData(token, "", true)))
 }
 
 // PasskeysPartial renders the current user's passkeys section for HTMX refresh.
@@ -324,7 +260,7 @@ func (c *webController) PasskeysPartial(w http.ResponseWriter, r *http.Request) 
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
-	c.renderer.RenderPartial(w, http.StatusOK, "partial-passkeys", buildPasskeysData(userAuth, ""))
+	views.Render(w, r, http.StatusOK, partials.Passkeys(buildPasskeysData(userAuth, "", true)))
 }
 
 // DeletePasskey removes a passkey and renders the updated passkeys partial.
@@ -346,7 +282,7 @@ func (c *webController) DeletePasskey(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
-	c.renderer.RenderPartial(w, http.StatusOK, "partial-passkeys", buildPasskeysData(userAuth, errMsg))
+	views.Render(w, r, http.StatusOK, partials.Passkeys(buildPasskeysData(userAuth, errMsg, true)))
 }
 
 // DeleteDevice removes a device and renders the updated devices partial.
@@ -368,7 +304,7 @@ func (c *webController) DeleteDevice(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
-	c.renderer.RenderPartial(w, http.StatusOK, "partial-devices", buildDevicesData(userCfg, errMsg))
+	views.Render(w, r, http.StatusOK, partials.Devices(buildDevicesData(userCfg, errMsg, true)))
 }
 
 // SetLogging toggles settings.logging from the HTMX checkbox and renders the logging partial.
@@ -396,10 +332,11 @@ func (c *webController) SetLogging(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
-	c.renderer.RenderPartial(w, http.StatusOK, "partial-logging", loggingSectionData{
+	views.Render(w, r, http.StatusOK, partials.Logging(partials.LoggingData{
 		Enabled: userCfg.Settings.LoggingEnabled(),
 		Error:   errMsg,
-	})
+		Open:    true,
+	}))
 }
 
 // DeleteLogs removes all query logs for the user and renders the logging partial.
@@ -424,23 +361,24 @@ func (c *webController) DeleteLogs(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
-	c.renderer.RenderPartial(w, http.StatusOK, "partial-logging", loggingSectionData{
+	views.Render(w, r, http.StatusOK, partials.Logging(partials.LoggingData{
 		Enabled: userCfg.Settings.LoggingEnabled(),
 		Notice:  notice,
 		Error:   errMsg,
-	})
+		Open:    true,
+	}))
 }
 
-func (c *webController) buildHomeData(userCfg *config.UserConfig, userAuth *config.UserAuth) homePageData {
-	return homePageData{
-		basePageData: basePageData{
+func (c *webController) buildHomeData(userCfg *config.UserConfig, userAuth *config.UserAuth) pages.HomeData {
+	return pages.HomeData{
+		Page: layouts.PageProps{
 			Revision: c.revision,
 			NeedsJS:  true,
 		},
-		MCP:      c.buildMCPData("", ""),
-		Passkeys: buildPasskeysData(userAuth, ""),
-		Devices:  buildDevicesData(userCfg, ""),
-		Logging:  loggingSectionData{Enabled: userCfg.Settings.LoggingEnabled()},
+		MCP:      c.buildMCPData("", "", false),
+		Passkeys: buildPasskeysData(userAuth, "", false),
+		Devices:  buildDevicesData(userCfg, "", false),
+		Logging:  partials.LoggingData{Enabled: userCfg.Settings.LoggingEnabled()},
 	}
 }
 
@@ -450,7 +388,7 @@ type mcpSnippet struct {
 	Headers   map[string]string `json:"headers"`
 }
 
-func (c *webController) buildMCPData(revealedToken, errMsg string) mcpSectionData {
+func (c *webController) buildMCPData(revealedToken, errMsg string, open bool) partials.MCPData {
 	mcpURL := "/mcp"
 	if c.baseURL != "" {
 		mcpURL = c.baseURL + "/mcp"
@@ -466,31 +404,32 @@ func (c *webController) buildMCPData(revealedToken, errMsg string) mcpSectionDat
 			"Authorization": "Bearer " + token,
 		},
 	}, "", "  ")
-	return mcpSectionData{
+	return partials.MCPData{
 		MCPURL:        mcpURL,
 		RevealedToken: revealedToken,
 		Snippet:       string(snippetBytes),
 		Error:         errMsg,
+		Open:          open,
 	}
 }
 
-func buildPasskeysData(userAuth *config.UserAuth, errMsg string) passkeysSectionData {
-	passkeys := make([]passkeyView, 0, len(userAuth.WebAuthn.Passkeys))
+func buildPasskeysData(userAuth *config.UserAuth, errMsg string, open bool) partials.PasskeysData {
+	passkeys := make([]partials.PasskeyItem, 0, len(userAuth.WebAuthn.Passkeys))
 	for _, pk := range userAuth.WebAuthn.Passkeys {
-		passkeys = append(passkeys, passkeyView{ID: pk.ID, Name: pk.Name})
+		passkeys = append(passkeys, partials.PasskeyItem{ID: pk.ID, Name: pk.Name})
 	}
-	return passkeysSectionData{Passkeys: passkeys, Error: errMsg}
+	return partials.PasskeysData{Passkeys: passkeys, Error: errMsg, Open: open}
 }
 
-func buildDevicesData(userCfg *config.UserConfig, errMsg string) devicesSectionData {
-	devices := make([]deviceView, 0, len(userCfg.Devices))
+func buildDevicesData(userCfg *config.UserConfig, errMsg string, open bool) partials.DevicesData {
+	devices := make([]partials.DeviceItem, 0, len(userCfg.Devices))
 	for name, osVal := range userCfg.Devices {
-		devices = append(devices, deviceView{Name: name, OS: osVal})
+		devices = append(devices, partials.DeviceItem{Name: name, OS: string(osVal)})
 	}
-	slices.SortFunc(devices, func(a, b deviceView) int {
+	slices.SortFunc(devices, func(a, b partials.DeviceItem) int {
 		return strings.Compare(a.Name, b.Name)
 	})
-	return devicesSectionData{Devices: devices, Error: errMsg}
+	return partials.DevicesData{Devices: devices, Error: errMsg, Open: open}
 }
 
 func setStaticContentType(w http.ResponseWriter, name string) {

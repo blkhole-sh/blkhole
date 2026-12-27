@@ -1,0 +1,17 @@
+package pages
+
+import "github.com/blkhole-sh/blkhole/internal/views/layouts"
+
+templ QR(page layouts.PageProps, deviceName, downloadPath, qrSVG string) {
+	@layouts.Page(page) {
+		<p class="mb-2 text-xs text-zinc-500 tracking-wider">APPLE DNS PROFILE</p>
+		<h1 class="mb-6 font-display text-2xl">{ deviceName }</h1>
+		<div class="inline-block p-4 border border-zinc-200 bg-white [&>svg]:block [&>svg]:w-60 [&>svg]:h-60">
+			@templ.Raw(qrSVG)
+		</div>
+		<p class="mt-5 text-sm text-zinc-500">
+			Scan to install, or <a class="text-black underline underline-offset-4" href={ templ.SafeURL(downloadPath) }>download the profile</a>
+		</p>
+		<p class="mt-2 text-xs text-zinc-500">Link expires in 5 minutes.</p>
+	}
+}

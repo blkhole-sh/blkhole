@@ -1,0 +1,48 @@
+package ui
+
+// TextButton renders an inline text-styled action button matching the editorial link style.
+templ TextButton(label string, attrs templ.Attributes) {
+	<button
+		type="button"
+		class="inline p-0 border-0 bg-transparent text-black underline underline-offset-4 cursor-pointer"
+		{ attrs... }
+	>{ label }</button>
+}
+
+// MutedButton renders a quiet utility action button without underline.
+templ MutedButton(label string, attrs templ.Attributes) {
+	<button
+		type="button"
+		class="inline p-0 border-0 bg-transparent text-zinc-500 hover:text-black cursor-pointer disabled:opacity-40 disabled:cursor-default"
+		{ attrs... }
+	>{ label }</button>
+}
+
+// PasskeyButtonConfig wires a TextButton to webauthn.js for login or registration.
+type PasskeyButtonConfig struct {
+	Mode       string
+	Begin      string
+	Finish     string
+	Redirect   string
+	InviteDone bool
+}
+
+func passkeyAttrs(cfg PasskeyButtonConfig) templ.Attributes {
+	attrs := templ.Attributes{
+		"data-wa":     cfg.Mode,
+		"data-begin":  cfg.Begin,
+		"data-finish": cfg.Finish,
+	}
+	if cfg.Redirect != "" {
+		attrs["data-redirect"] = cfg.Redirect
+	}
+	if cfg.InviteDone {
+		attrs["data-invite-done"] = true
+	}
+	return attrs
+}
+
+// PasskeyButton renders an inline TextButton wired to a WebAuthn ceremony.
+templ PasskeyButton(label string, cfg PasskeyButtonConfig) {
+	@TextButton(label, passkeyAttrs(cfg))
+}

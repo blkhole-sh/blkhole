@@ -1,10 +1,13 @@
 dev:
     air
 
-css:
-    bunx --bun -p @unocss/cli -p unocss unocss "internal/views/templates/**/*.html" -o internal/views/static/app.css --minify
+templ:
+    templ generate
 
-build:
+css:
+    bunx --bun -p @unocss/cli -p unocss unocss "internal/views/**/*.templ" -o internal/views/static/app.css --minify
+
+build: templ
     CGO_ENABLED=0 go build -ldflags='-s -w' -trimpath -o blkhole .
 
 test:

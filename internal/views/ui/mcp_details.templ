@@ -1,0 +1,59 @@
+package ui
+
+// MCPDetailsProps configures the shared MCP connection details block used on setup and invite pages.
+type MCPDetailsProps struct {
+	URLID           string
+	URL             string
+	TokenID         string
+	Token           string
+	ShowTokenBox    bool
+	SnippetID       string
+	Snippet         string
+	ClientPopulated bool
+}
+
+func mcpDataAttr(enabled bool, name string) templ.Attributes {
+	if !enabled {
+		return nil
+	}
+	return templ.Attributes{name: true}
+}
+
+// MCPDetails renders the URL, transport, optional one-time Bearer token box, and JSON config accordion.
+templ MCPDetails(props MCPDetailsProps) {
+	<div class="space-y-4">
+		<div class="space-y-2">
+			<div class="flex items-baseline justify-between gap-4">
+				<div class="flex items-baseline gap-4 min-w-0">
+					<span class="text-zinc-500 w-20 shrink-0">URL</span>
+					<code id={ props.URLID } class="font-mono text-black break-all" { mcpDataAttr(props.ClientPopulated, "data-mcp-url")... }>{ props.URL }</code>
+				</div>
+				@MutedButton("Copy", templ.Attributes{"data-copy-target": "#" + props.URLID})
+			</div>
+			<div class="flex items-baseline gap-4">
+				<span class="text-zinc-500 w-20 shrink-0">Transport</span>
+				<code class="font-mono text-black">Streamable HTTP</code>
+			</div>
+		</div>
+		if props.ShowTokenBox {
+			<div class="border border-zinc-200 p-4 space-y-2">
+				<p class="text-xs text-zinc-500">Bearer token (shown once):</p>
+				<div class="flex items-baseline justify-between gap-4">
+					<code id={ props.TokenID } class="font-mono text-sm text-black break-all" { mcpDataAttr(props.ClientPopulated, "data-mcp-token")... }>{ props.Token }</code>
+					@MutedButton("Copy", templ.Attributes{"data-copy-target": "#" + props.TokenID})
+				</div>
+			</div>
+		}
+		<details class="group/accordion">
+			<summary class="flex items-center justify-between py-1 cursor-pointer list-none [&::-webkit-details-marker]:hidden text-black">
+				<span>JSON config</span>
+				<span aria-hidden="true" class="text-zinc-400 group-open/accordion:hidden">+</span>
+				<span aria-hidden="true" class="text-zinc-400 hidden group-open/accordion:inline">−</span>
+			</summary>
+			<div class="pt-3 space-y-3">
+				<pre class="font-mono text-xs text-black overflow-x-auto"><code id={ props.SnippetID } { mcpDataAttr(props.ClientPopulated, "data-mcp-snippet")... }>{ props.Snippet }</code></pre>
+				@MutedButton("Copy JSON", templ.Attributes{"data-copy-target": "#" + props.SnippetID})
+			</div>
+		</details>
+	</div>
+}

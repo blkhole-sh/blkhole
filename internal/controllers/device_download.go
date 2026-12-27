@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/xml"
 	"fmt"
-	"html/template"
 	"net/http"
 	"strings"
 	texttmpl "text/template"
@@ -15,6 +14,8 @@ import (
 	"github.com/blkhole-sh/blkhole/internal/services"
 	"github.com/blkhole-sh/blkhole/internal/store"
 	"github.com/blkhole-sh/blkhole/internal/views"
+	"github.com/blkhole-sh/blkhole/internal/views/layouts"
+	"github.com/blkhole-sh/blkhole/internal/views/pages"
 	"github.com/go-chi/chi/v5"
 	qrcode "github.com/skip2/go-qrcode"
 )
@@ -41,13 +42,11 @@ type DeviceDownloadConfig struct {
 	Domain   string
 	Port     string
 	Revision string
-	Renderer *views.Renderer
 }
 
 type deviceDownloadController struct {
 	store    *store.Store
 	ca       services.RootCAService
-	renderer *views.Renderer
 	baseURL  string
 	domain   string
 	port     string
@@ -56,14 +55,9 @@ type deviceDownloadController struct {
 
 // NewDeviceDownloadController creates a controller for /d/{token} and /d/{token}/qr.
 func NewDeviceDownloadController(st *store.Store, ca services.RootCAService, cfg DeviceDownloadConfig) DeviceDownloadController {
-	renderer := cfg.Renderer
-	if renderer == nil {
-		renderer = views.MustNewRenderer()
-	}
 	return &deviceDownloadController{
 		store:    st,
 		ca:       ca,
-		renderer: renderer,
 		baseURL:  strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
 		domain:   strings.TrimSpace(cfg.Domain),
 		port:     strings.TrimSpace(cfg.Port),
@@ -79,15 +73,6 @@ type mobileconfigData struct {
 	CAUUID     string
 	ServerURL  string
 	RootCACert string
-}
-
-type qrPageData struct {
-	Revision        string
-	NeedsJS         bool
-	NoExternalFonts bool
-	DeviceName      string
-	DownloadPath    string
-	QRSVG           template.HTML
 }
 
 // DownloadProfile serves an Apple .mobileconfig profile (with embedded Root CA
@@ -182,14 +167,10 @@ func (c *deviceDownloadController) QRPage(w http.ResponseWriter, r *http.Request
 	}
 
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	c.renderer.RenderPage(w, http.StatusOK, "qr_page.html", qrPageData{
+	views.Render(w, r, http.StatusOK, pages.QR(layouts.PageProps{
 		Revision:        c.revision,
-		NeedsJS:         false,
 		NoExternalFonts: true,
-		DeviceName:      deviceName,
-		DownloadPath:    downloadPath,
-		QRSVG:           template.HTML(svg),
-	})
+	}, deviceName, downloadPath, svg))
 }
 
 // resolveActiveToken validates the RAM download token and verifies that both

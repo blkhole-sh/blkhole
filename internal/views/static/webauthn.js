@@ -161,9 +161,19 @@ async function postJSON(url, body) {
  * @param {string} message
  */
 function setCeremonyError(trigger, message) {
+	const scope = trigger.closest("section, main") || document;
+	const failedEl = scope.querySelector("[data-wa-failed]");
+	if (failedEl) {
+		if (message) {
+			scope.querySelector("[data-wa-prompt]")?.setAttribute("hidden", "");
+			failedEl.removeAttribute("hidden");
+		}
+		return;
+	}
+
 	const el =
 		trigger.closest("form")?.querySelector("[data-wa-error]") ||
-		(trigger.closest("section, main") || document).querySelector("[data-wa-error]");
+		scope.querySelector("[data-wa-error]");
 	if (!el) return;
 	el.textContent = message;
 	if (message) {
@@ -287,7 +297,16 @@ async function runCeremony(trigger) {
 
 document.addEventListener("submit", (event) => {
 	const form = /** @type {HTMLElement | null} */ (event.target);
-	if (!form || !form.matches("form[data-wa]")) return;
+	if (!form) return;
+	if (form.matches("form[data-username-nav]")) {
+		event.preventDefault();
+		const input = /** @type {HTMLInputElement | null} */ (form.querySelector('input[name="username"]'));
+		const username = input ? input.value.trim() : "";
+		if (!username) return;
+		window.location.assign(`/${encodeURIComponent(username)}`);
+		return;
+	}
+	if (!form.matches("form[data-wa]")) return;
 	event.preventDefault();
 	void runCeremony(form);
 });
@@ -328,7 +347,7 @@ document.addEventListener("click", (event) => {
 	if (openBtn) {
 		const id = openBtn.dataset.confirmOpen;
 		if (!id) return;
-		openBtn.setAttribute("hidden", "");
+		(openBtn.closest("[data-confirm-hide]") || openBtn).setAttribute("hidden", "");
 		document.getElementById(id)?.removeAttribute("hidden");
 		return;
 	}
@@ -338,6 +357,32 @@ document.addEventListener("click", (event) => {
 		const id = cancelBtn.dataset.confirmCancel;
 		if (!id) return;
 		document.getElementById(id)?.setAttribute("hidden", "");
-		document.querySelector(`[data-confirm-open="${CSS.escape(id)}"]`)?.removeAttribute("hidden");
+		const trigger = document.querySelector(`[data-confirm-open="${CSS.escape(id)}"]`);
+		(trigger?.closest("[data-confirm-hide]") || trigger)?.removeAttribute("hidden");
 	}
 });
+
+/**
+ * Keep an autosized input wrapper's mirror span synced to its input text or placeholder.
+ * @param {HTMLInputElement} input
+ */
+function syncAutosize(input) {
+	const wrap = input.closest("[data-autosize]");
+	const mirror = wrap?.querySelector("[data-autosize-mirror]");
+	if (mirror) {
+		mirror.textContent = input.value || input.placeholder || "";
+	}
+}
+
+document.addEventListener("input", (event) => {
+	const target = event.target;
+	if (target instanceof HTMLInputElement && target.closest("[data-autosize]")) {
+		syncAutosize(target);
+	}
+});
+
+for (const input of document.querySelectorAll("[data-autosize] input")) {
+	if (input instanceof HTMLInputElement) {
+		syncAutosize(input);
+	}
+}

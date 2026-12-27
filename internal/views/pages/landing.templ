@@ -1,0 +1,22 @@
+package pages
+
+import (
+	"github.com/blkhole-sh/blkhole/internal/views/layouts"
+	"github.com/blkhole-sh/blkhole/internal/views/ui"
+)
+
+templ Landing(page layouts.PageProps, loginPrefix string) {
+	{{
+		page.HideLogo = true
+	}}
+	@layouts.Page(page) {
+		<form method="get" action="/" data-username-nav class="w-full flex flex-col items-center">
+			@ui.LogoSized("mb-4", "h-8")
+			<p class="text-sm text-zinc-500">Self-hosted encrypted DNS blocker.</p>
+			<p class="mt-6 text-sm text-zinc-500">
+				Sign in at{ " " }<span class="font-mono text-black">@ui.UsernameInput("landing-username", loginPrefix)</span>
+			</p>
+			<button type="submit" class="sr-only">Continue</button>
+		</form>
+	}
+}
