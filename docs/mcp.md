@@ -38,19 +38,19 @@ Generic JSON config:
 ### Claude (Claude Code, Web, Desktop, Mobile)
 
 - Artifacts: [`agent/clients/claude/`](../agent/clients/claude/) (see [`agent/clients/claude/README.md`](../agent/clients/claude/README.md)).
-- **Claude Code:** load the plugin bundle (`.claude-plugin/plugin.json`, `agents/blkhole.md`, `skills/onboarding/SKILL.md`, `skills/verify/SKILL.md`, `.mcp.json`) and set your Bearer token in `.mcp.json` (or `claude mcp add --transport http blkhole https://<domain>/mcp --header "Authorization: Bearer <YOUR_MCP_TOKEN>"`).
-- **Claude Web / Desktop / Mobile:** connect `https://<domain>/mcp` as a remote MCP connector (uses OAuth 2.1 when enabled on your server — see issue #216) and paste [`agent/clients/claude/project-instructions.md`](../agent/clients/claude/project-instructions.md) into a Claude Project.
+- **Claude Code:** copy the plugin bundle (`.claude-plugin/plugin.json`, `agents/blkhole.md`, `skills/onboarding/SKILL.md`, `skills/verify/SKILL.md`, `.mcp.json`) to a private directory outside the repository so `just agent-sync` never overwrites your credentials, then replace both `https://<your-blkhole-domain>/mcp` (or download `.mcp.json` pre-filled from the web setup page) and `<YOUR_MCP_TOKEN>` in `.mcp.json` (or run `claude mcp add --transport http blkhole https://<domain>/mcp --header "Authorization: Bearer <YOUR_MCP_TOKEN>"`).
+- **Claude Web / Desktop / Mobile:** native remote MCP connectors require OAuth 2.1 in standalone HTTPS mode (tracked in issue #216; not yet enabled in this revision). Once OAuth 2.1 is enabled, connect `https://<domain>/mcp` and paste [`agent/clients/claude/project-instructions.md`](../agent/clients/claude/project-instructions.md) into a Claude Project.
 
 ### ChatGPT
 
 - Artifacts: [`agent/clients/chatgpt/instructions.md`](../agent/clients/chatgpt/instructions.md) and [`agent/clients/chatgpt/README.md`](../agent/clients/chatgpt/README.md).
-- Connect `https://<domain>/mcp` as a remote MCP server (OAuth 2.1, issue #216) and paste `instructions.md` into a ChatGPT Project or Custom GPT. It bundles blkhole's persona, one-step onboarding, and the non-shell verification workflow.
+- Native remote MCP connectors require OAuth 2.1 in standalone HTTPS mode (tracked in issue #216; not yet enabled in this revision—use a Bearer-token client such as `fx`, Claude Code, or Gemini CLI until enabled). Add `instructions.md` to a ChatGPT Project or Custom GPT (attach as a Knowledge file if a Custom GPT hits the ~8,000-character instruction limit).
 
 ### Gemini (Gemini CLI & Gemini Gems)
 
 - Artifacts: [`agent/clients/gemini/`](../agent/clients/gemini/) (`gemini-extension.json`, `GEMINI.md`, `skills/onboarding/SKILL.md`, `skills/verify/SKILL.md`, and `gem-instructions.md`).
-- **Gemini CLI:** install the extension directory (`gemini-extension.json` + `GEMINI.md` + `skills/`) and fill in your MCP URL and Bearer token.
-- **Gemini Gems:** paste [`agent/clients/gemini/gem-instructions.md`](../agent/clients/gemini/gem-instructions.md) into your Gem instructions.
+- **Gemini CLI:** copy the extension directory (`gemini-extension.json` + `GEMINI.md` + `skills/`) outside the repository before filling in your MCP URL (or downloading the pre-filled `gemini-extension.json` from the web setup page) and Bearer token.
+- **Gemini Gems:** paste [`agent/clients/gemini/gem-instructions.md`](../agent/clients/gemini/gem-instructions.md) into your Gem instructions. Without an attached MCP server, Gems provide local-only guidance and copy-paste diagnostic commands rather than live MCP tool checks; use Gemini CLI for live MCP management.
 
 All client artifacts under `agent/clients/` are generated from canonical [`agent/persona.md`](../agent/persona.md), [`agent/instructions.md`](../agent/instructions.md), [`agent/skills/onboarding/SKILL.md`](../agent/skills/onboarding/SKILL.md), and [`agent/skills/verify/SKILL.md`](../agent/skills/verify/SKILL.md) via `go generate ./agent/...` (or `just agent-sync`) and verified in CI by `internal/agent/sync_test.go`.
 

@@ -109,7 +109,7 @@ Verify a computer's local blkhole setup in blkhole's voice: short, clear sentenc
 ### 1. OS Detection & MCP Correlation
 
 - Detect the local OS (macOS, Linux, or Windows). If you have no shell access, ask which OS and browsers they use.
-- Call MCP `get_config` to inspect configured devices, active baseline/schedules, and `base_url`.
+- Call MCP `get_config` to inspect configured devices, `config.logging`, active baseline/schedules, and `base_url`.
 - Call MCP `get_device_setup` for the device being checked to get its expected DoH, DoT, DoQ endpoints, and `root_ca_url` (`/api/ca.cer`).
 
 ### 2. OS DNS Inspection
@@ -131,8 +131,9 @@ Inspect active system DNS settings and check whether they point to this device's
 
 - Pick one allowed domain (for example `example.com`) and one domain that should be blocked for this device—confirm both expectations via MCP `check_domain`.
 - Run a targeted DNS lookup for each domain (`dig`, `nslookup`, or PowerShell `Resolve-DnsName`).
-- Call MCP `get_logs` filtered by `device` and a recent `from` timestamp to verify that both queries reached blkhole and the blocked query recorded `blocked: true` with its expected `list`, `source`, and `rule`.
-- If queries do not appear in `get_logs`, DNS is bypassing blkhole (check OS DNS, VPNs, or browser Secure DNS).
+- Check `config.logging` from `get_config` before inspecting logs:
+  - If `config.logging` is `false`, report that log-based verification is unavailable (direct the user to the web setup page to enable logging) and do not infer DNS bypass from missing log entries alone.
+  - If `config.logging` is `true`, call MCP `get_logs` filtered by `device` and a recent `from` timestamp to verify that both queries reached blkhole and the blocked query recorded `blocked: true` with its expected `list`, `source`, and `rule`. If queries do not appear in `get_logs`, DNS is bypassing blkhole (check OS DNS, VPNs, or browser Secure DNS).
 
 ### 4. Root CA & Trust Store Verification
 
@@ -140,10 +141,10 @@ Required for clean HTTPS `/blocked` pages without browser TLS errors (standalone
 
 - Download the PEM Root CA from `<root_ca_url>` (`<base_url>/api/ca.cer`) and compute its expected SHA-256 fingerprint:
   - macOS / Linux: `curl -fsSL <root_ca_url> | openssl x509 -noout -fingerprint -sha256`
-  - Windows (PowerShell): `$b = (Invoke-WebRequest -UseBasicParsing '<root_ca_url>').Content; ([System.Security.Cryptography.X509Certificates.X509Certificate2]::new([System.Text.Encoding]::ASCII.GetBytes($b))).GetCertHashString('SHA256')`
+  - Windows (PowerShell): `$b = (Invoke-WebRequest -UseBasicParsing '<root_ca_url>').RawContentStream.ToArray(); ([System.Security.Cryptography.X509Certificates.X509Certificate2]::new([byte[]]$b)).GetCertHashString('SHA256')`
 - Verify the exact SHA-256 fingerprint is both **installed and explicitly trusted** in the OS trust store:
   - **macOS:** `security find-certificate -a -Z /Library/Keychains/System.keychain` (and login keychain) to confirm installation, plus `security dump-trust-settings -d` and `security verify-cert -c <ca.cer>` to confirm explicit trust. Installed without trust still fails HTTPS.
-  - **Linux:** inspect `/etc/ssl/certs/`, `/usr/local/share/ca-certificates/`, and `/etc/pki/ca-trust/` for a certificate matching the SHA-256 fingerprint.
+  - **Linux:** check certificate file presence and active trust separately. Inspect staging directories (`/usr/local/share/ca-certificates/`, `/etc/pki/ca-trust/source/anchors/`) for installed files, and independently verify the active system trust bundle (`/etc/ssl/certs/ca-certificates.crt` on Debian/Ubuntu or `/etc/pki/tls/certs/ca-bundle.crt` on RHEL/Fedora/Arch, for example via `openssl verify -CAfile <bundle> <ca.cer>` or matching the SHA-256 fingerprint inside the active bundle). A staged file without `update-ca-certificates` / `update-ca-trust` is not yet trusted.
   - **Windows (PowerShell):** inspect `Cert:\LocalMachine\Root` and `Cert:\CurrentUser\Root` for a certificate whose `GetCertHashString('SHA256')` matches.
 - Optionally probe an actively blocked HTTPS domain (for example `curl -I --max-time 5 https://<blocked-domain>`) to confirm `/blocked` is served cleanly without TLS trust errors.
 
