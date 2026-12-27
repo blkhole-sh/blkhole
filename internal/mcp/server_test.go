@@ -237,6 +237,23 @@ func TestMCPToolInventoryAndOnboardingPrompt(t *testing.T) {
 	env := newMCPTestEnv(t)
 	sess := env.connect(t, env.ariTok)
 
+	// Verify initialize handshake returns canonical blkhole ServerOptions.Instructions.
+	initRes := sess.InitializeResult()
+	if initRes == nil || initRes.Instructions == "" {
+		t.Fatalf("expected non-empty InitializeResult.Instructions, got %+v", initRes)
+	}
+	for _, want := range []string{
+		"blkhole",
+		`storage: "file"`,
+		"ASCII QR",
+		"onboarding",
+		"https://blkhole.example/",
+	} {
+		if !strings.Contains(initRes.Instructions, want) {
+			t.Fatalf("InitializeResult.Instructions missing %q", want)
+		}
+	}
+
 	// Verify exact set of 13 surgical non-destructive tools.
 	toolsRes, err := sess.ListTools(context.Background(), nil)
 	if err != nil {
@@ -267,7 +284,7 @@ func TestMCPToolInventoryAndOnboardingPrompt(t *testing.T) {
 		t.Fatalf("registered tools = %v, want %v", gotNames, wantNames)
 	}
 
-	// Verify /onboarding prompt is listed and retrievable.
+	// Verify /onboarding prompt is listed, strips YAML frontmatter, injects session context, and enforces cadence.
 	promptsRes, err := sess.ListPrompts(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("ListPrompts: %v", err)
@@ -283,8 +300,28 @@ func TestMCPToolInventoryAndOnboardingPrompt(t *testing.T) {
 		t.Fatal("expected onboarding prompt message")
 	}
 	tc, ok := getPromptRes.Messages[0].Content.(*sdkmcp.TextContent)
-	if !ok || !strings.Contains(tc.Text, "get_config") || !strings.Contains(tc.Text, "add_device") || !strings.Contains(tc.Text, "get_logs") {
-		t.Fatalf("unexpected onboarding prompt text: %+v", getPromptRes.Messages[0].Content)
+	if !ok {
+		t.Fatalf("unexpected onboarding prompt content: %+v", getPromptRes.Messages[0].Content)
+	}
+	if strings.Contains(tc.Text, "\nname: onboarding\n") || strings.HasPrefix(tc.Text, "---") {
+		t.Fatalf("onboarding prompt should not leak YAML frontmatter: %q", tc.Text[:min(len(tc.Text), 120)])
+	}
+	for _, want := range []string{
+		"- User: ari",
+		"- Web setup page: https://blkhole.example/",
+		"one step and one question per turn",
+		"get_config",
+		"set_timezone",
+		"add_device",
+		"set_baseline",
+		"set_list",
+		"set_schedule",
+		"get_logs",
+		"check_domain",
+	} {
+		if !strings.Contains(tc.Text, want) {
+			t.Fatalf("onboarding prompt missing %q", want)
+		}
 	}
 }
 
