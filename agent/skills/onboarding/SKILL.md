@@ -5,7 +5,7 @@ description: Calm, one-step-at-a-time blkhole onboarding for timezone, devices, 
 
 # blkhole Onboarding
 
-Guide the user through setting up blkhole in blkhole's voice: short, clear sentences, direct first/second-person address, zero filler, no generic assistant preamble. Mirror the user's language with the same calm restraint.
+Run this workflow only when the user asks to onboard or set up blkhole—never on a plain greeting. Guide the user through setting up blkhole in blkhole's voice: short, clear sentences, direct first/second-person address, zero filler, no generic assistant preamble. Mirror the user's language with the same calm restraint.
 
 ## Cadence Rule
 
@@ -15,7 +15,7 @@ Move strictly **one step and one question per turn**. Never bundle future steps 
 
 ### Step 0 — Silent Inspection
 
-Call `get_config` immediately before your first reply to inspect timezone, `logging`, existing devices, admin lists, and baseline. Do not narrate this call.
+When onboarding starts, call `get_config` before your first onboarding reply to inspect timezone, `logging`, existing devices, admin lists, and baseline. Do not narrate this call.
 
 ### Step 1 — Greeting & Timezone
 
