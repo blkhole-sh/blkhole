@@ -26,7 +26,7 @@ function deterministicThemeOrder(preset: ReturnType<typeof presetWind4>) {
 
 export default defineConfig({
 	content: {
-		filesystem: ["internal/views/templates/**/*.html"],
+		filesystem: ["internal/views/**/*.templ"],
 	},
 	presets: [
 		deterministicThemeOrder(

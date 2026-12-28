@@ -1,0 +1,55 @@
+package layouts
+
+import "github.com/blkhole-sh/blkhole/internal/views/ui"
+
+// PageProps configures document metadata and asset loading for the standard page shell.
+type PageProps struct {
+	Revision        string
+	NeedsJS         bool
+	NoExternalFonts bool
+	HideLogo        bool
+	TopAction       templ.Component
+}
+
+templ Page(props PageProps) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<meta name="theme-color" content="#000000"/>
+			if props.Revision != "" {
+				<meta name="blkhole-revision" content={ props.Revision }/>
+			}
+			<link rel="icon" type="image/svg+xml" href="/favicon.svg"/>
+			<title>blkhole</title>
+			if !props.NoExternalFonts {
+				<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@100..900&family=Hedvig+Letters+Serif:opsz@12..24&display=swap"/>
+			}
+			<link rel="stylesheet" href="/assets/app.css"/>
+			if props.NeedsJS {
+				<script src="/assets/htmx.min.js" defer></script>
+				<script src="/assets/webauthn.js" defer></script>
+			}
+		</head>
+		<body>
+			<div class="relative min-h-dvh px-5 py-6 md:px-24 md:py-8 flex flex-col md:items-center md:justify-center">
+				if !props.HideLogo || props.TopAction != nil {
+					<header class="w-full flex items-center justify-between md:contents">
+						if !props.HideLogo {
+							@ui.Logo("md:absolute md:top-8 md:left-24")
+						}
+						if props.TopAction != nil {
+							<div class="md:absolute md:top-8 md:right-24">
+								@props.TopAction
+							</div>
+						}
+					</header>
+				}
+				<main class="w-full md:w-9/12 my-8 md:my-0 flex-1 md:flex-none flex flex-col items-center justify-center text-center [overflow-wrap:anywhere]">
+					{ children... }
+				</main>
+			</div>
+		</body>
+	</html>
+}

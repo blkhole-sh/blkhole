@@ -1,0 +1,17 @@
+package ui
+
+// Section renders a collapsible editorial setup section backed by native HTML <details>.
+templ Section(id, headingID, title string, open bool, attrs templ.Attributes) {
+	<section id={ id } aria-labelledby={ headingID } { attrs... }>
+		<details class="group/section" open?={ open }>
+			<summary class="flex items-center justify-between py-5 cursor-pointer list-none [&::-webkit-details-marker]:hidden">
+				<h2 id={ headingID } class="font-display text-xl text-black">{ title }</h2>
+				<span aria-hidden="true" class="text-sm leading-none text-zinc-400 group-open/section:hidden">+</span>
+				<span aria-hidden="true" class="text-sm leading-none text-zinc-400 hidden group-open/section:inline">−</span>
+			</summary>
+			<div class="pb-6 space-y-5 text-sm">
+				{ children... }
+			</div>
+		</details>
+	</section>
+}
