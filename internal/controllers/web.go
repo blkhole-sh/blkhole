@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -415,17 +416,21 @@ func (c *webController) buildMCPData(revealedToken, errMsg string, open bool) pa
 	if revealedToken != "" {
 		token = revealedToken
 	}
-	snippetBytes, _ := json.MarshalIndent(mcpSnippet{
+	var snippetBuf bytes.Buffer
+	enc := json.NewEncoder(&snippetBuf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(mcpSnippet{
 		URL:       mcpURL,
 		Transport: "streamable-http",
 		Headers: map[string]string{
 			"Authorization": "Bearer " + token,
 		},
-	}, "", "  ")
+	})
 	return partials.MCPData{
 		MCPURL:        mcpURL,
 		RevealedToken: revealedToken,
-		Snippet:       string(snippetBytes),
+		Snippet:       strings.TrimRight(snippetBuf.String(), "\n"),
 		Error:         errMsg,
 		Open:          open,
 	}

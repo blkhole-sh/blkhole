@@ -266,13 +266,16 @@ func TestWebAuthenticatedHomeAndHTMXPartials(t *testing.T) {
 	if w.Code != http.StatusOK || !strings.Contains(body, "macbook (macos)") || !strings.Contains(body, "MacBook Touch ID") || !strings.Contains(body, "https://blkhole.example/mcp") || !strings.Contains(body, "streamable-http") {
 		t.Fatalf("GET / (auth) = %d missing expected setup sections", w.Code)
 	}
+	if strings.Contains(body, `\u003c`) || !strings.Contains(body, "Bearer &lt;YOUR_MCP_TOKEN&gt;") {
+		t.Fatalf("GET / (auth) MCP snippet should not JSON-escape angle brackets")
+	}
 
 	// Regenerate MCP token returns plaintext token once inside partial-mcp.
 	req = httptest.NewRequest(http.MethodPost, "/setup/mcp/regenerate", nil)
 	req.AddCookie(cookie)
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Bearer token (shown once):") {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Bearer token") || !strings.Contains(w.Body.String(), "Shown once") {
 		t.Fatalf("POST /setup/mcp/regenerate = %d body=%s", w.Code, w.Body.String())
 	}
 

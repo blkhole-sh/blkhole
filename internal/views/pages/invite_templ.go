@@ -187,7 +187,7 @@ func Invite(page layouts.PageProps, hash, mode, username, previewHost string, ex
 						return templ_7745c5c3_Err
 					}
 				}
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 13, "</section><section data-step=\"mcp\" hidden class=\"w-full max-w-lg text-left text-sm space-y-6\"><div class=\"space-y-2\"><h1 class=\"font-display text-2xl text-black\">Connect your agent.</h1><p class=\"text-zinc-500\">Add a remote Streamable HTTP MCP server in your agent using this URL and Bearer token (shown once).</p></div>")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 13, "</section><section data-step=\"mcp\" hidden class=\"w-full max-w-xl text-left text-sm space-y-6\"><div class=\"space-y-2\"><h1 class=\"font-display text-2xl text-black\">Connect your agent.</h1><p class=\"text-zinc-500\">Add a remote Streamable HTTP MCP server in your agent using this URL and Bearer token (shown once).</p></div>")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
