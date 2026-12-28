@@ -119,12 +119,24 @@ func (c *webController) serveStaticFile(w http.ResponseWriter, r *http.Request, 
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "no-cache")
-	if r != nil && strings.Contains(r.Header.Get("If-None-Match"), etag) {
+	if r != nil && etagMatches(r.Header.Values("If-None-Match"), etag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(content)
+}
+
+func etagMatches(headers []string, etag string) bool {
+	for _, h := range headers {
+		for part := range strings.SplitSeq(h, ",") {
+			tag := strings.TrimSpace(part)
+			if tag == "*" || strings.TrimPrefix(tag, "W/") == etag {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Home renders the authenticated setup page or the public landing page.
@@ -150,13 +162,13 @@ func (c *webController) Home(w http.ResponseWriter, r *http.Request) {
 
 func (c *webController) loginPrefixURL(r *http.Request) string {
 	switch {
-	case c.domain != "":
-		return c.domain + "/"
 	case c.baseURL != "":
 		if u, err := url.Parse(c.baseURL); err == nil && u.Host != "" {
 			return u.Host + "/"
 		}
 		return c.baseURL + "/"
+	case c.domain != "":
+		return c.domain + "/"
 	case r.Host != "":
 		return r.Host + "/"
 	default:

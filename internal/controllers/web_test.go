@@ -144,6 +144,45 @@ func TestWebPublicPagesAndStaticAssets(t *testing.T) {
 		t.Fatalf("GET /assets/missing.js = %d, want 404", w.Code)
 	}
 
+	// Conditional GET on static assets handles exact, weak, repeated, and wildcard ETags.
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/assets/app.css", nil))
+	etag := w.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("expected ETag header on static asset")
+	}
+	for _, tc := range []struct {
+		name    string
+		headers []string
+		want    int
+	}{
+		{"wildcard", []string{"*"}, http.StatusNotModified},
+		{"weak", []string{"W/" + etag}, http.StatusNotModified},
+		{"repeated", []string{`"other"`, etag}, http.StatusNotModified},
+		{"substring_non_match", []string{etag + "extra"}, http.StatusOK},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/assets/app.css", nil)
+		for _, hv := range tc.headers {
+			req.Header.Add("If-None-Match", hv)
+		}
+		w = httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != tc.want {
+			t.Fatalf("If-None-Match %s: status = %d, want %d", tc.name, w.Code, tc.want)
+		}
+	}
+
+	// Landing page preserves non-default port from BaseURL when Domain is localhost.
+	localWC := NewWebController(nil, nil, NewQuoteController(), WebControllerConfig{
+		BaseURL: "http://localhost:8080",
+		Domain:  "localhost",
+	})
+	w = httptest.NewRecorder()
+	localWC.Home(w, httptest.NewRequest(http.MethodGet, "http://localhost:8080/", nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "localhost:8080/") {
+		t.Fatalf("local Home = %d body=%s", w.Code, w.Body.String())
+	}
+
 	// Invite pages: expired (404) vs open (200).
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/i/expired1", nil))
