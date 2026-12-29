@@ -1,0 +1,95 @@
+package pages
+
+import (
+	"github.com/blkhole-sh/blkhole/agent"
+	"github.com/blkhole-sh/blkhole/internal/views/layouts"
+	"github.com/blkhole-sh/blkhole/internal/views/ui"
+)
+
+templ Invite(page layouts.PageProps, hash, mode, username, previewHost string, expired bool, mcpTabs []agent.ClientTab, mcpClient agent.ClientSetupView) {
+	@layouts.Page(page) {
+		if expired {
+			<h1 class="font-display text-2xl">Too late. That invite is gone.</h1>
+		} else {
+			<section data-step="identity" class="w-full font-display text-2xl">
+				switch mode {
+					case "open":
+						<form
+							data-wa="registration"
+							data-begin={ "/api/invites/" + hash + "/begin" }
+							data-finish={ "/api/invites/" + hash + "/finish" }
+							data-username-input="#invite-username"
+							data-invite-done
+						>
+							<h1>Hi. You’ve been invited by admin. Pick a username.</h1>
+							<p class="mt-6 font-mono text-sm text-black">
+								@ui.UsernameInput("invite-username", previewHost+"/")
+							</p>
+							<button type="submit" class="sr-only">Continue</button>
+						</form>
+					case "named":
+						{{
+							passkey := ui.PasskeyButtonConfig{
+								Mode:       "registration",
+								Begin:      "/api/invites/" + hash + "/begin",
+								Finish:     "/api/invites/" + hash + "/finish",
+								InviteDone: true,
+							}
+						}}
+						<div data-wa-prompt>
+							<h1>
+								{ "Hi, " + username + ". You’ve been invited by admin. " }
+								@ui.PasskeyButton("Continue", passkey)
+							</h1>
+						</div>
+						<div role="alert" data-wa-failed hidden>
+							<p>
+								That didn’t work.{ " " }
+								@ui.PasskeyButton("Try again", passkey)
+								.
+							</p>
+						</div>
+					case "recovery":
+						{{
+							passkey := ui.PasskeyButtonConfig{
+								Mode:       "registration",
+								Begin:      "/api/invites/" + hash + "/begin",
+								Finish:     "/api/invites/" + hash + "/finish",
+								InviteDone: true,
+							}
+						}}
+						<div data-wa-prompt>
+							<h1>
+								{ "Welcome back, " + username + ". Your devices and rules are still here. " }
+								@ui.PasskeyButton("Continue", passkey)
+							</h1>
+						</div>
+						<div role="alert" data-wa-failed hidden>
+							<p>
+								That didn’t work.{ " " }
+								@ui.PasskeyButton("Try again", passkey)
+								.
+							</p>
+						</div>
+				}
+			</section>
+			<section data-step="mcp" hidden class="w-full max-w-xl text-left text-sm space-y-6">
+				<div class="space-y-2">
+					<h1 class="font-display text-2xl text-black">Connect your agent.</h1>
+					<p class="text-zinc-500">Add a remote Streamable HTTP MCP server in your agent using this URL and Bearer token (shown once).</p>
+				</div>
+				@ui.MCPDetails(ui.MCPDetailsProps{
+					URLID:           "invite-mcp-url",
+					TokenID:         "invite-mcp-token",
+					ShowTokenBox:    true,
+					ClientTabs:      mcpTabs,
+					ActiveClient:    mcpClient,
+					ClientPopulated: true,
+				})
+				<p class="pt-5 border-t border-zinc-200 text-zinc-500">
+					Run <code class="font-mono text-black">/onboarding</code> in your agent, or go to <a href="/" class="text-black underline underline-offset-4">setup</a>.
+				</p>
+			</section>
+		}
+	}
+}

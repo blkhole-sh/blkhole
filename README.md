@@ -60,10 +60,10 @@ blkhole u new ari --qr
 
 ## Documentation
 
-- [Configuration](docs/config.md) — config files, blocklist formats, inheritance, schedules, and validation
-- [Admin CLI](docs/cli.md) — server flags, config reload, user invites, and account resets
-- [MCP & Analytics](docs/mcp.md) — connecting any MCP client, tool reference, and DuckDB SQL queries
-- [Docker](docs/docker.md) — image targets, Compose setups, and GitOps mounts
+- [Configuration](docs/config.md): config files, blocklist formats, inheritance, schedules, and validation
+- [Admin CLI](docs/cli.md): server flags, config reload, user invites, and account resets
+- [MCP & Analytics](docs/mcp.md): connecting any MCP client, tool reference, and DuckDB SQL queries
+- [Docker](docs/docker.md): image targets, Compose setups, and GitOps mounts
 
 ## Development
 

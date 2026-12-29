@@ -3,6 +3,7 @@ module github.com/blkhole-sh/blkhole
 go 1.26.10
 
 require (
+	github.com/a-h/templ v0.3.1020
 	github.com/armon/go-radix v1.0.0
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/go-chi/chi/v5 v5.5.0

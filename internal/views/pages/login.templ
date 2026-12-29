@@ -1,0 +1,39 @@
+package pages
+
+import (
+	"github.com/blkhole-sh/blkhole/internal/views/layouts"
+	"github.com/blkhole-sh/blkhole/internal/views/ui"
+)
+
+templ Login(page layouts.PageProps, username string, notFound bool) {
+	@layouts.Page(page) {
+		<div class="font-display text-2xl">
+			if notFound {
+				<h1>Sorry. I don’t know you.</h1>
+			} else {
+				{{
+					passkey := ui.PasskeyButtonConfig{
+						Mode:     "assertion",
+						Begin:    "/api/login/" + username + "/begin",
+						Finish:   "/api/login/" + username + "/finish",
+						Redirect: "/",
+					}
+				}}
+				<div data-wa-prompt>
+					<h1>
+						{ "Hi, " + username + ". Please " }
+						@ui.PasskeyButton("confirm", passkey)
+						{ " " }it’s you.
+					</h1>
+				</div>
+				<div role="alert" data-wa-failed hidden>
+					<p>
+						That didn’t work.{ " " }
+						@ui.PasskeyButton("Try again", passkey)
+						.
+					</p>
+				</div>
+			}
+		</div>
+	}
+}

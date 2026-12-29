@@ -1,0 +1,127 @@
+package ui
+
+import "github.com/blkhole-sh/blkhole/agent"
+
+// MCPDetailsProps configures the shared MCP connection details block used on setup and invite pages.
+type MCPDetailsProps struct {
+	URLID           string
+	URL             string
+	TokenID         string
+	Token           string
+	ShowTokenBox    bool
+	ClientTabs      []agent.ClientTab
+	ActiveClient    agent.ClientSetupView
+	ClientPopulated bool
+}
+
+func mcpDataAttr(enabled bool, name string) templ.Attributes {
+	if !enabled {
+		return nil
+	}
+	return templ.Attributes{name: true}
+}
+
+func clientDownloadURL(clientID, file string) string {
+	if clientID == "" || file == "" {
+		return ""
+	}
+	return "/setup/mcp/download/" + clientID + "/" + file
+}
+
+func clientTabClass(active bool) string {
+	if active {
+		return "inline p-0 border-0 bg-transparent text-black underline underline-offset-4 cursor-pointer"
+	}
+	return "inline p-0 border-0 bg-transparent text-zinc-500 hover:text-black cursor-pointer"
+}
+
+func ariaPressed(active bool) string {
+	if active {
+		return "true"
+	}
+	return "false"
+}
+
+templ copyAccordion(id, label, content, downloadURL string, clientPopulated bool) {
+	<details class="group/accordion">
+		<summary class="flex items-center justify-between py-1 cursor-pointer list-none [&::-webkit-details-marker]:hidden text-black">
+			<span>{ label }</span>
+			<span aria-hidden="true" class="text-zinc-400 group-open/accordion:hidden">+</span>
+			<span aria-hidden="true" class="text-zinc-400 hidden group-open/accordion:inline">−</span>
+		</summary>
+		<div class="pt-3 space-y-3">
+			<pre class="font-mono text-xs leading-relaxed text-black whitespace-pre-wrap break-all"><code id={ id } { mcpDataAttr(clientPopulated, "data-mcp-snippet")... }>{ content }</code></pre>
+			<div class="flex items-baseline justify-end gap-3 text-sm">
+				@MutedButton("Copy", templ.Attributes{"data-copy-target": "#" + id})
+				if downloadURL != "" {
+					<span aria-hidden="true" class="text-zinc-300">·</span>
+					<a href={ templ.SafeURL(downloadURL) } class="text-zinc-500 hover:text-black">Download</a>
+				}
+			</div>
+		</div>
+	</details>
+}
+
+// MCPClientPanel renders the HTMX-swappable client selector, summary, and config/prompt accordions.
+templ MCPClientPanel(tabs []agent.ClientTab, active agent.ClientSetupView, clientPopulated bool) {
+	<div id="mcp-client-panel" class="space-y-4">
+		if len(tabs) > 0 {
+			<nav aria-label="MCP client setup" class="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm">
+				for i, tab := range tabs {
+					if i > 0 {
+						<span aria-hidden="true" class="text-zinc-300">·</span>
+					}
+					<button
+						type="button"
+						hx-get={ "/setup/mcp/client/" + tab.ID }
+						hx-target="#mcp-client-panel"
+						hx-swap="outerHTML"
+						aria-pressed={ ariaPressed(active.ID == tab.ID) }
+						class={ clientTabClass(active.ID == tab.ID) }
+					>{ tab.Label }</button>
+				}
+			</nav>
+		}
+		if active.Summary != "" {
+			<p class="text-xs text-zinc-500 leading-relaxed">{ active.Summary }</p>
+		}
+		if active.ConfigSnippet != "" {
+			@copyAccordion("mcp-snippet", active.ConfigLabel, active.ConfigSnippet, clientDownloadURL(active.ID, active.ConfigFile), clientPopulated && active.ID == "raw")
+		}
+		if active.PromptContent != "" {
+			@copyAccordion("mcp-client-prompt", active.PromptLabel, active.PromptContent, clientDownloadURL(active.ID, active.PromptFile), false)
+		}
+	</div>
+}
+
+// MCPDetails renders the URL, transport, optional one-time Bearer token box, and client setup panel.
+templ MCPDetails(props MCPDetailsProps) {
+	<div class="space-y-5">
+		<div class="space-y-2">
+			<div class="flex items-baseline justify-between gap-4">
+				<div class="flex items-baseline gap-4 min-w-0">
+					<span class="text-zinc-500 w-20 shrink-0">URL</span>
+					<code id={ props.URLID } class="font-mono text-xs text-black break-all" { mcpDataAttr(props.ClientPopulated, "data-mcp-url")... }>{ props.URL }</code>
+				</div>
+				@MutedButton("Copy", templ.Attributes{"data-copy-target": "#" + props.URLID})
+			</div>
+			<div class="flex items-baseline gap-4">
+				<span class="text-zinc-500 w-20 shrink-0">Transport</span>
+				<code class="font-mono text-xs text-black">Streamable HTTP</code>
+			</div>
+		</div>
+		if props.ShowTokenBox {
+			<div class="border border-zinc-200 p-4 space-y-2">
+				<div class="flex items-baseline justify-between gap-4 text-xs">
+					<span class="text-zinc-500">Bearer token</span>
+					<span class="text-zinc-400">Shown once</span>
+				</div>
+				<div class="flex items-baseline justify-between gap-4">
+					<code id={ props.TokenID } class="font-mono text-xs text-black break-all" { mcpDataAttr(props.ClientPopulated, "data-mcp-token")... }>{ props.Token }</code>
+					@MutedButton("Copy", templ.Attributes{"data-copy-target": "#" + props.TokenID})
+				</div>
+			</div>
+		}
+		@MCPClientPanel(props.ClientTabs, props.ActiveClient, props.ClientPopulated)
+	</div>
+}

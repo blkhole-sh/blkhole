@@ -72,6 +72,7 @@ type CompiledSchedule struct {
 // CompiledDevice holds the immutable effective filter configuration for one device hash.
 type CompiledDevice struct {
 	Username   string
+	AccountGen uint64
 	DeviceName string
 	DeviceHash string
 	Timezone   *time.Location

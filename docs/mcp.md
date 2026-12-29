@@ -32,8 +32,8 @@ Generic JSON config:
 
 ### fx
 
-- Artifacts: [`agent/clients/fx/blkhole.md`](../agent/clients/fx/blkhole.md) (generic Markdown profile bundling persona, `onboarding`, and `verify`) and [`agent/clients/fx/mcp.json`](../agent/clients/fx/mcp.json) (generic Streamable HTTP JSON).
-- Portable format until `fx`'s native profile schema is finalized.
+- Artifacts: [`agent/clients/fx/`](../agent/clients/fx/) (`profile.json`, `prompt.md`, `mcp.json`, and `README.md`).
+- Copy `profile.json` and `prompt.md` into `~/.fx/agents/blkhole/`, add the `blkhole` server entry from `mcp.json` to `~/.fx/mcp.json` with your MCP URL and Bearer token, and run `fx --profile blkhole`.
 
 ### Claude (Claude Code, Web, Desktop, Mobile)
 

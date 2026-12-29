@@ -1,0 +1,63 @@
+package partials
+
+import "github.com/blkhole-sh/blkhole/internal/views/ui"
+
+// PasskeyItem represents a single registered passkey row.
+type PasskeyItem struct {
+	ID   string
+	Name string
+}
+
+// PasskeysData holds view data for the Passkeys setup section.
+type PasskeysData struct {
+	Passkeys []PasskeyItem
+	Error    string
+	Open     bool
+}
+
+func passkeyRemoveAttrs(id string) templ.Attributes {
+	return templ.Attributes{
+		"hx-delete": "/setup/passkeys/" + id,
+		"hx-target": "#section-passkeys",
+		"hx-swap":   "outerHTML",
+	}
+}
+
+templ Passkeys(data PasskeysData) {
+	@ui.Section("section-passkeys", "heading-passkeys", "Passkeys", data.Open, nil) {
+		if data.Error != "" {
+			<p role="alert" class="text-xs text-zinc-500">{ data.Error }</p>
+		}
+		<ul class="space-y-3">
+			for _, pk := range data.Passkeys {
+				<li class="flex items-baseline justify-between gap-4">
+					<span class="text-black">{ pk.Name }</span>
+					if len(data.Passkeys) > 1 {
+						@ui.MutedButton("Remove", passkeyRemoveAttrs(pk.ID))
+					}
+				</li>
+			}
+		</ul>
+		<form
+			data-wa="registration"
+			data-begin="/api/passkeys/begin"
+			data-finish="/api/passkeys/finish"
+			data-label-input="#passkey-label"
+			data-refresh="/setup/passkeys"
+			data-target="#section-passkeys"
+			class="flex items-baseline gap-4 pb-1.5 border-b border-zinc-200 focus-within:border-black"
+		>
+			<input
+				id="passkey-label"
+				type="text"
+				aria-label="Label"
+				placeholder="e.g. iPhone Face ID"
+				class="flex-1 min-w-0 bg-transparent outline-none text-sm text-black placeholder:text-zinc-400"
+			/>
+			<button
+				type="submit"
+				class="inline p-0 border-0 bg-transparent text-sm text-zinc-500 hover:text-black cursor-pointer shrink-0"
+			>Add passkey</button>
+		</form>
+	}
+}

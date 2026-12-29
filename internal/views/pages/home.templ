@@ -1,0 +1,39 @@
+package pages
+
+import (
+	"github.com/blkhole-sh/blkhole/internal/views/layouts"
+	"github.com/blkhole-sh/blkhole/internal/views/partials"
+)
+
+// HomeData bundles all section models for the authenticated setup page.
+type HomeData struct {
+	Page     layouts.PageProps
+	MCP      partials.MCPData
+	Passkeys partials.PasskeysData
+	Devices  partials.DevicesData
+	Logging  partials.LoggingData
+}
+
+templ signOutButton() {
+	<form method="post" action="/setup/logout">
+		<button type="submit" class="inline p-0 border-0 bg-transparent text-sm text-zinc-500 hover:text-black cursor-pointer">Sign out</button>
+	</form>
+}
+
+templ Home(data HomeData) {
+	{{
+		page := data.Page
+		page.TopAction = signOutButton()
+	}}
+	@layouts.Page(page) {
+		<div class="w-full max-w-xl md:py-16 text-left">
+			<div class="divide-y divide-zinc-200">
+				@partials.MCP(data.MCP)
+				@partials.Passkeys(data.Passkeys)
+				@partials.Devices(data.Devices)
+				@partials.Logging(data.Logging)
+				@partials.Danger()
+			</div>
+		</div>
+	}
+}

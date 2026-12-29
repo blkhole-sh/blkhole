@@ -29,107 +29,153 @@ var ClientTabs = []ClientTab{
 	{ID: "gemini", Label: "Gemini"},
 }
 
-// ClientSetupView holds copy-ready snippets and download links for one web UI client tab.
+// ClientSetupView holds copy-ready snippets and logical downloadable filenames for one client tab.
 type ClientSetupView struct {
-	ID             string
-	Label          string
-	Summary        string
-	ConfigLabel    string
-	ConfigSnippet  string
-	ConfigDownload string
-	PromptLabel    string
-	PromptContent  string
-	PromptDownload string
-	ExtraNote      string
+	ID            string
+	Label         string
+	Summary       string
+	ConfigLabel   string
+	ConfigSnippet string
+	ConfigFile    string
+	PromptLabel   string
+	PromptContent string
+	PromptFile    string
 }
 
-// ClientFiles deterministically renders all client-specific artifacts under agent/clients/
-// from canonical Persona, Instructions, OnboardingSkill, and VerifySkill sources.
-// It always uses PlaceholderMCPToken and never embeds real credentials.
-func ClientFiles(mcpURL string) map[string]string {
-	url := strings.TrimSpace(mcpURL)
-	if url == "" {
-		url = PlaceholderMCPURL
-	}
+type canonicalSources struct {
+	personaAndInstructions string
+	fullPrompt             string
+	onboardingSkill        string
+	verifySkill            string
+	onboardingBody         string
+	verifyBody             string
+}
 
+func loadCanonicalSources() canonicalSources {
 	persona := strings.TrimSpace(Persona)
 	instructions := strings.TrimSpace(Instructions)
-	onboardingSkill := strings.TrimSpace(OnboardingSkill) + "\n"
-	verifySkill := strings.TrimSpace(VerifySkill) + "\n"
 	onboardingBody := OnboardingPrompt()
 	verifyBody := VerifyPrompt()
-
 	personaAndInstructions := persona + "\n\n" + instructions
-	fullPrompt := personaAndInstructions + "\n\n" + onboardingBody + "\n\n" + verifyBody
+	return canonicalSources{
+		personaAndInstructions: personaAndInstructions,
+		fullPrompt:             personaAndInstructions + "\n\n" + onboardingBody + "\n\n" + verifyBody,
+		onboardingSkill:        strings.TrimSpace(OnboardingSkill) + "\n",
+		verifySkill:            strings.TrimSpace(VerifySkill) + "\n",
+		onboardingBody:         onboardingBody,
+		verifyBody:             verifyBody,
+	}
+}
 
+type rawMCPConfig struct {
+	URL       string            `json:"url"`
+	Transport string            `json:"transport"`
+	Headers   map[string]string `json:"headers"`
+}
+
+type fxProfileConfig struct {
+	Description string   `json:"description"`
+	Tools       []string `json:"tools"`
+	MCPServers  []string `json:"mcp_servers"`
+}
+
+type fxMCPConfig struct {
+	MCPServers map[string]rawMCPConfig `json:"mcpServers"`
+}
+
+type claudePluginMeta struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Version     string `json:"version"`
+}
+
+type claudeMCPServer struct {
+	Type    string            `json:"type"`
+	URL     string            `json:"url"`
+	Headers map[string]string `json:"headers"`
+}
+
+type claudeMCPConfig struct {
+	MCPServers map[string]claudeMCPServer `json:"mcpServers"`
+}
+
+type geminiMCPServer struct {
+	HTTPURL string            `json:"httpUrl"`
+	Headers map[string]string `json:"headers"`
+}
+
+type geminiExtensionConfig struct {
+	Name            string                     `json:"name"`
+	Version         string                     `json:"version"`
+	Description     string                     `json:"description"`
+	ContextFileName string                     `json:"contextFileName"`
+	MCPServers      map[string]geminiMCPServer `json:"mcpServers"`
+}
+
+func normalizeMCPURL(mcpURL, fallback string) string {
+	if u := strings.TrimSpace(mcpURL); u != "" {
+		return u
+	}
+	return fallback
+}
+
+func bearerHeaders(token string) map[string]string {
+	return map[string]string{"Authorization": "Bearer " + token}
+}
+
+func fxFiles(url string, src canonicalSources) map[string]string {
 	return map[string]string{
-		// fx (generic Markdown profile + generic MCP JSON until fx native profile schema is finalized)
-		"fx/blkhole.md": "# blkhole Agent Profile (fx)\n\n" +
-			"> Generic Markdown agent profile for `fx` (portable format until `fx`'s native profile schema is finalized).\n" +
-			"> Pair with `mcp.json` to connect blkhole's Streamable HTTP MCP server.\n\n" +
-			fullPrompt + "\n",
-		"fx/mcp.json": mustJSON(struct {
-			MCPServers map[string]struct {
-				URL       string            `json:"url"`
-				Transport string            `json:"transport"`
-				Headers   map[string]string `json:"headers"`
-			} `json:"mcpServers"`
-		}{
-			MCPServers: map[string]struct {
-				URL       string            `json:"url"`
-				Transport string            `json:"transport"`
-				Headers   map[string]string `json:"headers"`
-			}{
+		"profile.json": mustJSON(fxProfileConfig{
+			Description: "blkhole DNS agent with MCP and read-only local verification",
+			Tools:       []string{"toolbox", "shell", "read_file", "!skill"},
+			MCPServers:  []string{"blkhole"},
+		}),
+		"prompt.md": src.fullPrompt + "\n",
+		"mcp.json": mustJSON(fxMCPConfig{
+			MCPServers: map[string]rawMCPConfig{
 				"blkhole": {
 					URL:       url,
 					Transport: "streamable-http",
-					Headers: map[string]string{
-						"Authorization": "Bearer " + PlaceholderMCPToken,
-					},
+					Headers:   bearerHeaders(PlaceholderMCPToken),
 				},
 			},
 		}),
+		"README.md": fmt.Sprintf(`# blkhole for fx
 
-		// Claude (Claude Code plugin + Claude Web/Desktop/Mobile Project instructions)
-		"claude/.claude-plugin/plugin.json": mustJSON(struct {
-			Name        string `json:"name"`
-			Description string `json:"description"`
-			Version     string `json:"version"`
-		}{
+## Agent Profile + Bearer Token
+
+1. Copy `+"`profile.json`"+` and `+"`prompt.md`"+` into `+"`~/.fx/agents/blkhole/`"+`. Do not edit credentials in place inside the repository checkout—`+"`just agent-sync`"+` regenerates `+"`agent/clients/`"+`.
+2. Add the `+"`blkhole`"+` entry from `+"`mcp.json`"+` to `+"`~/.fx/mcp.json`"+`, replacing both `+"`%s`"+` (unless downloaded pre-filled from your blkhole web setup page) and `+"`%s`"+` with your server's MCP URL and Bearer token.
+3. Start with `+"`fx --profile blkhole`"+` and ask to set up or verify blkhole.
+`, PlaceholderMCPURL, PlaceholderMCPToken),
+	}
+}
+
+func claudeFiles(url string, src canonicalSources) map[string]string {
+	return map[string]string{
+		".claude-plugin/plugin.json": mustJSON(claudePluginMeta{
 			Name:        "blkhole",
 			Description: "blkhole encrypted DNS blocker agent persona with calm one-step onboarding and read-only local verification skills.",
 			Version:     "1.0.0",
 		}),
-		"claude/agents/blkhole.md": "---\n" +
+		"agents/blkhole.md": "---\n" +
 			"name: blkhole\n" +
 			"description: Manage your blkhole encrypted DNS blocker in blkhole's voice—onboarding, devices, lists, schedules, logs, and read-only verification.\n" +
 			"---\n\n" +
-			personaAndInstructions + "\n",
-		"claude/skills/onboarding/SKILL.md": onboardingSkill,
-		"claude/skills/verify/SKILL.md":     verifySkill,
-		"claude/.mcp.json": mustJSON(struct {
-			MCPServers map[string]struct {
-				Type    string            `json:"type"`
-				URL     string            `json:"url"`
-				Headers map[string]string `json:"headers"`
-			} `json:"mcpServers"`
-		}{
-			MCPServers: map[string]struct {
-				Type    string            `json:"type"`
-				URL     string            `json:"url"`
-				Headers map[string]string `json:"headers"`
-			}{
+			src.personaAndInstructions + "\n",
+		"skills/onboarding/SKILL.md": src.onboardingSkill,
+		"skills/verify/SKILL.md":     src.verifySkill,
+		".mcp.json": mustJSON(claudeMCPConfig{
+			MCPServers: map[string]claudeMCPServer{
 				"blkhole": {
-					Type: "http",
-					URL:  url,
-					Headers: map[string]string{
-						"Authorization": "Bearer " + PlaceholderMCPToken,
-					},
+					Type:    "http",
+					URL:     url,
+					Headers: bearerHeaders(PlaceholderMCPToken),
 				},
 			},
 		}),
-		"claude/project-instructions.md": fullPrompt + "\n",
-		"claude/README.md": fmt.Sprintf(`# blkhole for Claude
+		"project-instructions.md": src.fullPrompt + "\n",
+		"README.md": fmt.Sprintf(`# blkhole for Claude
 
 ## Claude Code (Plugin + Bearer Token)
 
@@ -145,14 +191,17 @@ func ClientFiles(mcpURL string) map[string]string {
 2. Create a Claude Project and paste `+"`project-instructions.md`"+` into the Project instructions.
 3. Ask "set up blkhole" to run onboarding or "verify my blkhole setup" for guided read-only verification.
 `, PlaceholderMCPURL, PlaceholderMCPToken, url, PlaceholderMCPToken, url),
+	}
+}
 
-		// ChatGPT (Custom GPT / Project instructions + remote MCP connector guide)
-		"chatgpt/instructions.md": personaAndInstructions + "\n\n" +
-			onboardingBody + "\n\n" +
+func chatgptFiles(url string, src canonicalSources) map[string]string {
+	return map[string]string{
+		"instructions.md": src.personaAndInstructions + "\n\n" +
+			src.onboardingBody + "\n\n" +
 			"## Verification (Non-Shell Workflow)\n\n" +
 			"ChatGPT does not have local shell access on the user's device. Always follow the non-shell fallback below: run all MCP checks directly (`get_config`, `get_device_setup`, `check_domain`, `get_logs`), give one short OS-specific copy-paste block of read-only commands, and interpret the user's pasted output.\n\n" +
-			verifyBody + "\n",
-		"chatgpt/README.md": fmt.Sprintf(`# blkhole for ChatGPT
+			src.verifyBody + "\n",
+		"README.md": fmt.Sprintf(`# blkhole for ChatGPT
 
 ## Remote MCP Connector + Project / Custom GPT
 
@@ -162,80 +211,93 @@ func ClientFiles(mcpURL string) map[string]string {
 2. Create a ChatGPT Project or Custom GPT and add `+"`instructions.md`"+` (if a Custom GPT hits the ~8,000-character instruction limit, attach `+"`instructions.md`"+` as a Knowledge file instead).
 3. Ask "set up blkhole" to run onboarding or "verify my blkhole setup" to run MCP checks and receive read-only local diagnostic commands.
 `, url),
+	}
+}
 
-		// Gemini (Gemini CLI extension + Gemini Gems instructions)
-		"gemini/gemini-extension.json": mustJSON(struct {
-			Name            string `json:"name"`
-			Version         string `json:"version"`
-			Description     string `json:"description"`
-			ContextFileName string `json:"contextFileName"`
-			MCPServers      map[string]struct {
-				HTTPURL string            `json:"httpUrl"`
-				Headers map[string]string `json:"headers"`
-			} `json:"mcpServers"`
-		}{
+func geminiFiles(url string, src canonicalSources) map[string]string {
+	return map[string]string{
+		"gemini-extension.json": mustJSON(geminiExtensionConfig{
 			Name:            "blkhole",
 			Version:         "1.0.0",
 			Description:     "blkhole encrypted DNS blocker agent persona with calm one-step onboarding and read-only local verification skills.",
 			ContextFileName: "GEMINI.md",
-			MCPServers: map[string]struct {
-				HTTPURL string            `json:"httpUrl"`
-				Headers map[string]string `json:"headers"`
-			}{
+			MCPServers: map[string]geminiMCPServer{
 				"blkhole": {
 					HTTPURL: url,
-					Headers: map[string]string{
-						"Authorization": "Bearer " + PlaceholderMCPToken,
-					},
+					Headers: bearerHeaders(PlaceholderMCPToken),
 				},
 			},
 		}),
-		"gemini/GEMINI.md":                  personaAndInstructions + "\n",
-		"gemini/skills/onboarding/SKILL.md": onboardingSkill,
-		"gemini/skills/verify/SKILL.md":     verifySkill,
-		"gemini/gem-instructions.md": personaAndInstructions + "\n\n" +
-			onboardingBody + "\n\n" +
+		"GEMINI.md":                  src.personaAndInstructions + "\n",
+		"skills/onboarding/SKILL.md": src.onboardingSkill,
+		"skills/verify/SKILL.md":     src.verifySkill,
+		"gem-instructions.md": src.personaAndInstructions + "\n\n" +
+			src.onboardingBody + "\n\n" +
 			"## Verification (Gemini Gems)\n\n" +
 			"A Gemini Gem without an attached MCP server has neither local shell access nor live blkhole MCP tools (`get_config`, `get_device_setup`, `check_domain`, `get_logs`). In that local-only mode, do not claim live DNS or rule verification ran: give one short OS-specific copy-paste block of read-only commands and interpret the user's pasted output, and direct them to Gemini CLI (with `gemini-extension.json`) for live MCP management and log verification.\n\n" +
-			verifyBody + "\n",
+			src.verifyBody + "\n",
 	}
+}
+
+func clientFilesFor(clientID, url string) (map[string]string, bool) {
+	src := loadCanonicalSources()
+	switch clientID {
+	case "fx":
+		return fxFiles(url, src), true
+	case "claude":
+		return claudeFiles(url, src), true
+	case "chatgpt":
+		return chatgptFiles(url, src), true
+	case "gemini":
+		return geminiFiles(url, src), true
+	default:
+		return nil, false
+	}
+}
+
+// ClientFiles deterministically renders all client-specific artifacts under agent/clients/
+// from canonical Persona, Instructions, OnboardingSkill, and VerifySkill sources.
+// It always uses PlaceholderMCPToken and never embeds real credentials.
+func ClientFiles(mcpURL string) map[string]string {
+	url := normalizeMCPURL(mcpURL, PlaceholderMCPURL)
+	src := loadCanonicalSources()
+	out := make(map[string]string, 18)
+	for _, group := range []struct {
+		prefix string
+		files  map[string]string
+	}{
+		{"fx/", fxFiles(url, src)},
+		{"claude/", claudeFiles(url, src)},
+		{"chatgpt/", chatgptFiles(url, src)},
+		{"gemini/", geminiFiles(url, src)},
+	} {
+		for name, body := range group.files {
+			out[group.prefix+name] = body
+		}
+	}
+	return out
 }
 
 // RawMCPSnippet formats the generic Streamable HTTP MCP JSON config.
 // Pass revealedToken only for one-time reveal responses; pass "" to use PlaceholderMCPToken.
 func RawMCPSnippet(mcpURL, revealedToken string) string {
-	url := strings.TrimSpace(mcpURL)
-	if url == "" {
-		url = "/mcp"
-	}
+	url := normalizeMCPURL(mcpURL, "/mcp")
 	token := PlaceholderMCPToken
 	if revealedToken != "" {
 		token = revealedToken
 	}
-	return strings.TrimRight(mustJSON(struct {
-		URL       string            `json:"url"`
-		Transport string            `json:"transport"`
-		Headers   map[string]string `json:"headers"`
-	}{
+	return strings.TrimRight(mustJSON(rawMCPConfig{
 		URL:       url,
 		Transport: "streamable-http",
-		Headers: map[string]string{
-			"Authorization": "Bearer " + token,
-		},
+		Headers:   bearerHeaders(token),
 	}), "\n")
 }
 
 // ClientSetup builds the web setup UI view for a client ID ("raw", "fx", "claude", "chatgpt", "gemini").
 // Only "raw" may substitute a one-time revealedToken; all other client views strictly use PlaceholderMCPToken.
 func ClientSetup(id, mcpURL, revealedToken string) (ClientSetupView, bool) {
-	url := strings.TrimSpace(mcpURL)
-	if url == "" {
-		url = "/mcp"
-	}
-	files := ClientFiles(url)
-
-	switch id {
-	case "raw":
+	url := normalizeMCPURL(mcpURL, "/mcp")
+	if id == "raw" {
 		return ClientSetupView{
 			ID:            "raw",
 			Label:         "Raw MCP",
@@ -243,50 +305,58 @@ func ClientSetup(id, mcpURL, revealedToken string) (ClientSetupView, bool) {
 			ConfigLabel:   "JSON config",
 			ConfigSnippet: RawMCPSnippet(url, revealedToken),
 		}, true
+	}
+
+	files, ok := clientFilesFor(id, url)
+	if !ok {
+		return ClientSetupView{}, false
+	}
+
+	switch id {
 	case "fx":
 		return ClientSetupView{
-			ID:             "fx",
-			Label:          "fx",
-			Summary:        "Generic Markdown profile and Streamable HTTP MCP JSON (portable format until fx's native profile schema is finalized).",
-			ConfigLabel:    "MCP config (mcp.json)",
-			ConfigSnippet:  strings.TrimRight(files["fx/mcp.json"], "\n"),
-			ConfigDownload: "/setup/mcp/download/fx/mcp.json",
-			PromptLabel:    "Agent profile (blkhole.md)",
-			PromptContent:  strings.TrimRight(files["fx/blkhole.md"], "\n"),
-			PromptDownload: "/setup/mcp/download/fx/blkhole.md",
+			ID:            "fx",
+			Label:         "fx",
+			Summary:       "Copy profile.json and prompt.md into ~/.fx/agents/blkhole/, add the MCP entry below to ~/.fx/mcp.json with your Bearer token, and run fx --profile blkhole.",
+			ConfigLabel:   "MCP config (mcp.json)",
+			ConfigSnippet: strings.TrimRight(files["mcp.json"], "\n"),
+			ConfigFile:    "mcp.json",
+			PromptLabel:   "Agent prompt (prompt.md)",
+			PromptContent: strings.TrimRight(files["prompt.md"], "\n"),
+			PromptFile:    "prompt.md",
 		}, true
 	case "claude":
 		return ClientSetupView{
-			ID:             "claude",
-			Label:          "Claude",
-			Summary:        "Claude Code: copy the plugin bundle under agent/clients/claude outside the repo, replace the MCP URL (or download .mcp.json below) and Bearer token. Claude Web/Desktop/Mobile remote connectors require OAuth 2.1 in standalone HTTPS mode (tracked in #216; not yet enabled in this revision).",
-			ConfigLabel:    "Claude Code (.mcp.json)",
-			ConfigSnippet:  strings.TrimRight(files["claude/.mcp.json"], "\n"),
-			ConfigDownload: "/setup/mcp/download/claude/mcp.json",
-			PromptLabel:    "Claude Project instructions",
-			PromptContent:  strings.TrimRight(files["claude/project-instructions.md"], "\n"),
-			PromptDownload: "/setup/mcp/download/claude/project-instructions.md",
+			ID:            "claude",
+			Label:         "Claude",
+			Summary:       "Claude Code: copy the plugin bundle under agent/clients/claude outside the repo, replace the MCP URL (or download .mcp.json below) and Bearer token. Claude Web/Desktop/Mobile remote connectors require OAuth 2.1 in standalone HTTPS mode (tracked in #216; not yet enabled in this revision).",
+			ConfigLabel:   "Claude Code (.mcp.json)",
+			ConfigSnippet: strings.TrimRight(files[".mcp.json"], "\n"),
+			ConfigFile:    "mcp.json",
+			PromptLabel:   "Claude Project instructions",
+			PromptContent: strings.TrimRight(files["project-instructions.md"], "\n"),
+			PromptFile:    "project-instructions.md",
 		}, true
 	case "chatgpt":
 		return ClientSetupView{
-			ID:             "chatgpt",
-			Label:          "ChatGPT",
-			Summary:        "ChatGPT remote MCP connectors (" + url + ") require OAuth 2.1 in standalone HTTPS mode (tracked in #216; not yet enabled in this revision—use a Bearer-token client until enabled). Paste or attach these instructions in a ChatGPT Project or Custom GPT.",
-			PromptLabel:    "Project / Custom GPT instructions",
-			PromptContent:  strings.TrimRight(files["chatgpt/instructions.md"], "\n"),
-			PromptDownload: "/setup/mcp/download/chatgpt/instructions.md",
+			ID:            "chatgpt",
+			Label:         "ChatGPT",
+			Summary:       "ChatGPT remote MCP connectors (" + url + ") require OAuth 2.1 in standalone HTTPS mode (tracked in #216; not yet enabled in this revision—use a Bearer-token client until enabled). Paste or attach these instructions in a ChatGPT Project or Custom GPT.",
+			PromptLabel:   "Project / Custom GPT instructions",
+			PromptContent: strings.TrimRight(files["instructions.md"], "\n"),
+			PromptFile:    "instructions.md",
 		}, true
 	case "gemini":
 		return ClientSetupView{
-			ID:             "gemini",
-			Label:          "Gemini",
-			Summary:        "Gemini CLI: copy agent/clients/gemini outside the repo and use the pre-filled gemini-extension.json below with your Bearer token for live MCP tools. Gemini Gems (without MCP): paste the Gem instructions for local-only guidance.",
-			ConfigLabel:    "Gemini CLI (gemini-extension.json)",
-			ConfigSnippet:  strings.TrimRight(files["gemini/gemini-extension.json"], "\n"),
-			ConfigDownload: "/setup/mcp/download/gemini/gemini-extension.json",
-			PromptLabel:    "Gemini Gem instructions",
-			PromptContent:  strings.TrimRight(files["gemini/gem-instructions.md"], "\n"),
-			PromptDownload: "/setup/mcp/download/gemini/gem-instructions.md",
+			ID:            "gemini",
+			Label:         "Gemini",
+			Summary:       "Gemini CLI: copy agent/clients/gemini outside the repo and use the pre-filled gemini-extension.json below with your Bearer token for live MCP tools. Gemini Gems (without MCP): paste the Gem instructions for local-only guidance.",
+			ConfigLabel:   "Gemini CLI (gemini-extension.json)",
+			ConfigSnippet: strings.TrimRight(files["gemini-extension.json"], "\n"),
+			ConfigFile:    "gemini-extension.json",
+			PromptLabel:   "Gemini Gem instructions",
+			PromptContent: strings.TrimRight(files["gem-instructions.md"], "\n"),
+			PromptFile:    "gem-instructions.md",
 		}, true
 	default:
 		return ClientSetupView{}, false
@@ -301,21 +371,20 @@ type downloadSpec struct {
 
 var downloadableClientFiles = map[string]map[string]downloadSpec{
 	"fx": {
-		"mcp.json":   {key: "fx/mcp.json", contentType: "application/json; charset=utf-8", filename: "mcp.json"},
-		"blkhole.md": {key: "fx/blkhole.md", contentType: "text/markdown; charset=utf-8", filename: "blkhole.md"},
+		"mcp.json":     {key: "mcp.json", contentType: "application/json; charset=utf-8", filename: "mcp.json"},
+		"profile.json": {key: "profile.json", contentType: "application/json; charset=utf-8", filename: "profile.json"},
+		"prompt.md":    {key: "prompt.md", contentType: "text/markdown; charset=utf-8", filename: "prompt.md"},
 	},
 	"claude": {
-		"mcp.json":                {key: "claude/.mcp.json", contentType: "application/json; charset=utf-8", filename: ".mcp.json"},
-		"project-instructions.md": {key: "claude/project-instructions.md", contentType: "text/markdown; charset=utf-8", filename: "project-instructions.md"},
-		"blkhole.md":              {key: "claude/agents/blkhole.md", contentType: "text/markdown; charset=utf-8", filename: "blkhole.md"},
+		"mcp.json":                {key: ".mcp.json", contentType: "application/json; charset=utf-8", filename: ".mcp.json"},
+		"project-instructions.md": {key: "project-instructions.md", contentType: "text/markdown; charset=utf-8", filename: "project-instructions.md"},
 	},
 	"chatgpt": {
-		"instructions.md": {key: "chatgpt/instructions.md", contentType: "text/markdown; charset=utf-8", filename: "instructions.md"},
+		"instructions.md": {key: "instructions.md", contentType: "text/markdown; charset=utf-8", filename: "instructions.md"},
 	},
 	"gemini": {
-		"gemini-extension.json": {key: "gemini/gemini-extension.json", contentType: "application/json; charset=utf-8", filename: "gemini-extension.json"},
-		"gem-instructions.md":   {key: "gemini/gem-instructions.md", contentType: "text/markdown; charset=utf-8", filename: "gem-instructions.md"},
-		"GEMINI.md":             {key: "gemini/GEMINI.md", contentType: "text/markdown; charset=utf-8", filename: "GEMINI.md"},
+		"gemini-extension.json": {key: "gemini-extension.json", contentType: "application/json; charset=utf-8", filename: "gemini-extension.json"},
+		"gem-instructions.md":   {key: "gem-instructions.md", contentType: "text/markdown; charset=utf-8", filename: "gem-instructions.md"},
 	},
 }
 
@@ -330,7 +399,10 @@ func DownloadableClientFile(clientID, name, mcpURL string) (content, contentType
 	if !exists {
 		return "", "", "", false
 	}
-	files := ClientFiles(mcpURL)
+	files, exists := clientFilesFor(clientID, normalizeMCPURL(mcpURL, PlaceholderMCPURL))
+	if !exists {
+		return "", "", "", false
+	}
 	content, exists = files[spec.key]
 	if !exists {
 		return "", "", "", false

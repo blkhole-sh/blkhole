@@ -1,0 +1,69 @@
+package partials
+
+import "github.com/blkhole-sh/blkhole/internal/views/ui"
+
+// LoggingData holds view data for the Query logging setup section.
+type LoggingData struct {
+	Enabled bool
+	Notice  string
+	Error   string
+	Open    bool
+}
+
+func loggingStatusText(enabled bool) string {
+	if enabled {
+		return "Logging is on. "
+	}
+	return "Logging is off. "
+}
+
+func loggingToggleLabel(enabled bool) string {
+	if enabled {
+		return "Turn off"
+	}
+	return "Turn on"
+}
+
+func loggingToggleVals(enabled bool) string {
+	if enabled {
+		return `{"enabled":"false"}`
+	}
+	return `{"enabled":"true"}`
+}
+
+templ Logging(data LoggingData) {
+	@ui.Section("section-logging", "heading-logging", "Query logging", data.Open, templ.Attributes{
+		"hx-sync":         "#section-logging:drop",
+		"hx-disabled-elt": "#section-logging button",
+	}) {
+		if data.Error != "" {
+			<p role="alert" class="text-xs text-zinc-500">{ data.Error }</p>
+		}
+		if data.Notice != "" {
+			<p class="text-xs text-zinc-500">{ data.Notice }</p>
+		}
+		<p data-confirm-hide class="text-zinc-500">
+			{ loggingStatusText(data.Enabled) }
+			@ui.TextButton(loggingToggleLabel(data.Enabled), templ.Attributes{
+				"hx-put":    "/setup/logging",
+				"hx-vals":   loggingToggleVals(data.Enabled),
+				"hx-target": "#section-logging",
+				"hx-swap":   "outerHTML",
+			})
+			{ " or " }
+			@ui.TextButton("delete all logs", templ.Attributes{"data-confirm-open": "confirm-delete-logs"})
+			.
+		</p>
+		<p id="confirm-delete-logs" hidden class="text-zinc-500">
+			Permanently delete all stored Parquet logs?{ " " }
+			@ui.TextButton("Confirm", templ.Attributes{
+				"hx-delete": "/setup/logs",
+				"hx-target": "#section-logging",
+				"hx-swap":   "outerHTML",
+			})
+			{ " or " }
+			@ui.MutedButton("cancel", templ.Attributes{"data-confirm-cancel": "confirm-delete-logs"})
+			.
+		</p>
+	}
+}

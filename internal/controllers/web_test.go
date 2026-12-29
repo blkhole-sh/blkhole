@@ -97,17 +97,19 @@ func seedAuthenticatedUser(t *testing.T, st *store.Store, authSvc services.AuthS
 func TestWebPublicPagesAndStaticAssets(t *testing.T) {
 	st, _, r, _ := newTestWebRouter(t)
 
-	// Landing page (unauthenticated, zero JS, login URL hint instead of form).
+	// Landing page (unauthenticated, host-prefixed username input + server fallback redirect).
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "https://blkhole.example/&lt;username&gt;") || strings.Contains(w.Body.String(), "<form") {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "blkhole.example/") || !strings.Contains(w.Body.String(), `id="landing-username"`) {
 		t.Fatalf("GET / = %d, body=%s", w.Code, w.Body.String())
-	}
-	if strings.Contains(w.Body.String(), "<script") {
-		t.Fatalf("landing page should not include scripts")
 	}
 	if !strings.Contains(w.Body.String(), `content="abc1234"`) {
 		t.Fatalf("expected revision meta tag in landing page")
+	}
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/?username=ari", nil))
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/ari" {
+		t.Fatalf("GET /?username=ari = %d location=%q", w.Code, w.Header().Get("Location"))
 	}
 
 	// Blocked page (server-rendered, zero JS, stoic quote).
@@ -168,7 +170,7 @@ func TestWebPublicPagesAndStaticAssets(t *testing.T) {
 	}
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/i/"+namedInv.Hash, nil))
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "<h1>Hi, maya. You&rsquo;ve been invited by admin. ") || !strings.Contains(w.Body.String(), ">Continue</button></h1>") {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "<h1>Hi, maya. You’ve been invited by admin. ") || !strings.Contains(w.Body.String(), ">Continue</button></h1>") {
 		t.Fatalf("GET /i/%s (named) = %d", namedInv.Hash, w.Code)
 	}
 
@@ -193,7 +195,7 @@ func TestWebPublicPagesAndStaticAssets(t *testing.T) {
 	// Login page for unknown user returns 404.
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ghost", nil))
-	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "Sorry. I don&rsquo;t know you.") || strings.Contains(w.Body.String(), "BACK") {
+	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "Sorry. I don’t know you.") || strings.Contains(w.Body.String(), "BACK") {
 		t.Fatalf("GET /ghost = %d body=%s", w.Code, w.Body.String())
 	}
 }
@@ -205,7 +207,7 @@ func TestWebAuthenticatedHomeAndHTMXPartials(t *testing.T) {
 	// Login page for existing user renders inline link-styled passkey confirm button.
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ari", nil))
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "<h1>Hi, ari. Please ") || !strings.Contains(w.Body.String(), `data-wa="assertion"`) || !strings.Contains(w.Body.String(), ">confirm</button> it&rsquo;s you.</h1>") {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "<h1>Hi, ari. Please ") || !strings.Contains(w.Body.String(), `data-wa="assertion"`) || !strings.Contains(w.Body.String(), ">confirm</button> it’s you.</h1>") {
 		t.Fatalf("GET /ari = %d body=%s", w.Code, w.Body.String())
 	}
 
@@ -233,7 +235,7 @@ func TestWebAuthenticatedHomeAndHTMXPartials(t *testing.T) {
 	req.AddCookie(cookie)
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Bearer token (shown once):") {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Bearer token") || !strings.Contains(w.Body.String(), "Shown once") {
 		t.Fatalf("POST /setup/mcp/regenerate = %d body=%s", w.Code, w.Body.String())
 	}
 
@@ -274,7 +276,7 @@ func TestWebAuthenticatedHomeAndHTMXPartials(t *testing.T) {
 	req.AddCookie(cookie)
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Query logging (off)") {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Logging is off.") || !strings.Contains(w.Body.String(), ">Turn on</button>") {
 		t.Fatalf("PUT /setup/logging OFF = %d body=%s", w.Code, w.Body.String())
 	}
 	req = httptest.NewRequest(http.MethodPut, "/setup/logging", strings.NewReader("enabled=true"))
@@ -282,7 +284,7 @@ func TestWebAuthenticatedHomeAndHTMXPartials(t *testing.T) {
 	req.AddCookie(cookie)
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Query logging (on)") {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Logging is on.") || !strings.Contains(w.Body.String(), ">Turn off</button>") {
 		t.Fatalf("PUT /setup/logging ON = %d body=%s", w.Code, w.Body.String())
 	}
 
@@ -377,7 +379,7 @@ func TestWebLoginSessionRedirect(t *testing.T) {
 	req.AddCookie(ariCookie)
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
-	if w.Code != http.StatusNotFound || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Body.String(), "Sorry. I don&rsquo;t know you.") {
+	if w.Code != http.StatusNotFound || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Body.String(), "Sorry. I don’t know you.") {
 		t.Fatalf("GET /ghost (ari session) = %d cache-control=%q body=%s",
 			w.Code, w.Header().Get("Cache-Control"), w.Body.String())
 	}
@@ -436,13 +438,16 @@ func TestWebMCPClientSelectorDownloadsAndTokenSecurity(t *testing.T) {
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	regenBody := w.Body.String()
-	tokenMarker := `<code id="mcp-token">`
+	tokenMarker := `id="mcp-token"`
 	idx := strings.Index(regenBody, tokenMarker)
 	if idx == -1 {
 		t.Fatalf("POST /setup/mcp/regenerate missing revealed token: %s", regenBody)
 	}
-	rest := regenBody[idx+len(tokenMarker):]
-	revealedToken, _, found := strings.Cut(rest, "</code>")
+	_, afterOpen, okOpen := strings.Cut(regenBody[idx:], ">")
+	if !okOpen {
+		t.Fatalf("failed to find end of mcp-token tag in %q", regenBody)
+	}
+	revealedToken, _, found := strings.Cut(afterOpen, "</code>")
 	if !found || revealedToken == "" {
 		t.Fatalf("failed to extract revealed token from %q", regenBody)
 	}
@@ -482,7 +487,7 @@ func TestWebMCPClientSelectorDownloadsAndTokenSecurity(t *testing.T) {
 		wants  []string
 	}{
 		{"raw", []string{"https://blkhole.example/mcp", "&lt;YOUR_MCP_TOKEN&gt;"}},
-		{"fx", []string{"https://blkhole.example/mcp", "&lt;YOUR_MCP_TOKEN&gt;", "/setup/mcp/download/fx/mcp.json", "/setup/mcp/download/fx/blkhole.md"}},
+		{"fx", []string{"https://blkhole.example/mcp", "&lt;YOUR_MCP_TOKEN&gt;", "/setup/mcp/download/fx/mcp.json", "/setup/mcp/download/fx/prompt.md"}},
 		{"claude", []string{"https://blkhole.example/mcp", "&lt;YOUR_MCP_TOKEN&gt;", "/setup/mcp/download/claude/mcp.json", "/setup/mcp/download/claude/project-instructions.md"}},
 		{"chatgpt", []string{"https://blkhole.example/mcp", "OAuth 2.1", "/setup/mcp/download/chatgpt/instructions.md"}},
 		{"gemini", []string{"https://blkhole.example/mcp", "&lt;YOUR_MCP_TOKEN&gt;", "/setup/mcp/download/gemini/gemini-extension.json", "/setup/mcp/download/gemini/gem-instructions.md"}},
@@ -522,7 +527,8 @@ func TestWebMCPClientSelectorDownloadsAndTokenSecurity(t *testing.T) {
 		wantTok  bool
 	}{
 		{"/setup/mcp/download/fx/mcp.json", `filename="mcp.json"`, true, true},
-		{"/setup/mcp/download/fx/blkhole.md", `filename="blkhole.md"`, false, false},
+		{"/setup/mcp/download/fx/profile.json", `filename="profile.json"`, false, false},
+		{"/setup/mcp/download/fx/prompt.md", `filename="prompt.md"`, false, false},
 		{"/setup/mcp/download/claude/mcp.json", `filename=".mcp.json"`, true, true},
 		{"/setup/mcp/download/claude/project-instructions.md", `filename="project-instructions.md"`, false, false},
 		{"/setup/mcp/download/chatgpt/instructions.md", `filename="instructions.md"`, false, false},

@@ -1,0 +1,12 @@
+{
+  "description": "blkhole DNS agent with MCP and read-only local verification",
+  "tools": [
+    "toolbox",
+    "shell",
+    "read_file",
+    "!skill"
+  ],
+  "mcp_servers": [
+    "blkhole"
+  ]
+}

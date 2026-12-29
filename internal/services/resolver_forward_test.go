@@ -29,13 +29,14 @@ func (b staticSnapshotBlocker) CheckDomain(user, domain, device string) ([]Domai
 }
 
 type loggedEvent struct {
-	username string
-	device   string
-	domain   string
-	blocked  bool
-	list     string
-	source   string
-	rule     string
+	username   string
+	accountGen uint64
+	device     string
+	domain     string
+	blocked    bool
+	list       string
+	source     string
+	rule       string
 }
 
 type recordingLogSink struct {
@@ -43,16 +44,17 @@ type recordingLogSink struct {
 	events []loggedEvent
 }
 
-func (s *recordingLogSink) Enqueue(username, device, domain string, blocked bool, list, source, rule string) {
+func (s *recordingLogSink) Enqueue(username string, accountGen uint64, device, domain string, blocked bool, list, source, rule string) {
 	s.mu.Lock()
 	s.events = append(s.events, loggedEvent{
-		username: username,
-		device:   device,
-		domain:   domain,
-		blocked:  blocked,
-		list:     list,
-		source:   source,
-		rule:     rule,
+		username:   username,
+		accountGen: accountGen,
+		device:     device,
+		domain:     domain,
+		blocked:    blocked,
+		list:       list,
+		source:     source,
+		rule:       rule,
 	})
 	s.mu.Unlock()
 }
@@ -68,6 +70,7 @@ func testSnapshotWithDevice(upstream, hash string, logging bool, rules ...ListRu
 	}
 	dev := &CompiledDevice{
 		Username:   "ari",
+		AccountGen: 7,
 		DeviceName: "macbook",
 		DeviceHash: hash,
 		Timezone:   time.UTC,
@@ -254,7 +257,7 @@ func TestResolver_LogAttributionAndOptOut(t *testing.T) {
 				t.Fatalf("logged %d entries, want 1", len(sink.events))
 			}
 			e := sink.events[0]
-			if e.username != "ari" || e.device != "macbook" || e.domain != tc.domain || e.blocked != tc.blocked ||
+			if e.username != "ari" || e.accountGen != 7 || e.device != "macbook" || e.domain != tc.domain || e.blocked != tc.blocked ||
 				e.list != tc.list || e.source != tc.source || e.rule != tc.rule {
 				t.Fatalf("wrong log entry: got %+v, want domain=%q blocked=%v list=%q source=%q rule=%q",
 					e, tc.domain, tc.blocked, tc.list, tc.source, tc.rule)
