@@ -487,7 +487,7 @@ func TestWebMCPClientSelectorDownloadsAndTokenSecurity(t *testing.T) {
 		wants  []string
 	}{
 		{"raw", []string{"https://blkhole.example/mcp", "&lt;YOUR_MCP_TOKEN&gt;"}},
-		{"fx", []string{"https://blkhole.example/mcp", "&lt;YOUR_MCP_TOKEN&gt;", "/setup/mcp/download/fx/mcp.json", "/setup/mcp/download/fx/prompt.md"}},
+		{"fx", []string{"https://blkhole.example/mcp", "&lt;YOUR_MCP_TOKEN&gt;", "/setup/mcp/download/fx/mcp.json", "/setup/mcp/download/fx/profile.json", "/setup/mcp/download/fx/prompt.md"}},
 		{"claude", []string{"https://blkhole.example/mcp", "&lt;YOUR_MCP_TOKEN&gt;", "/setup/mcp/download/claude/mcp.json", "/setup/mcp/download/claude/project-instructions.md"}},
 		{"chatgpt", []string{"https://blkhole.example/mcp", "OAuth 2.1", "/setup/mcp/download/chatgpt/instructions.md"}},
 		{"gemini", []string{"https://blkhole.example/mcp", "&lt;YOUR_MCP_TOKEN&gt;", "/setup/mcp/download/gemini/gemini-extension.json", "/setup/mcp/download/gemini/gem-instructions.md"}},

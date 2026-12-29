@@ -49,7 +49,7 @@ Generic JSON config:
 ### Gemini (Gemini CLI & Gemini Gems)
 
 - Artifacts: [`agent/clients/gemini/`](../agent/clients/gemini/) (`gemini-extension.json`, `GEMINI.md`, `skills/onboarding/SKILL.md`, `skills/verify/SKILL.md`, and `gem-instructions.md`).
-- **Gemini CLI:** copy the extension directory (`gemini-extension.json` + `GEMINI.md` + `skills/`) outside the repository before filling in your MCP URL (or downloading the pre-filled `gemini-extension.json` from the web setup page) and Bearer token.
+- **Gemini CLI:** copy the extension directory (`gemini-extension.json` + `GEMINI.md` + `skills/`) outside the repository before filling in your MCP URL (or downloading the pre-filled `gemini-extension.json` from the web setup page) and Bearer token, then register it with `gemini extensions link /path/to/copied-extension` and restart Gemini CLI.
 - **Gemini Gems:** paste [`agent/clients/gemini/gem-instructions.md`](../agent/clients/gemini/gem-instructions.md) into your Gem instructions. Without an attached MCP server, Gems provide local-only guidance and copy-paste diagnostic commands rather than live MCP tool checks; use Gemini CLI for live MCP management.
 
 All client artifacts under `agent/clients/` are generated from canonical [`agent/persona.md`](../agent/persona.md), [`agent/instructions.md`](../agent/instructions.md), [`agent/skills/onboarding/SKILL.md`](../agent/skills/onboarding/SKILL.md), and [`agent/skills/verify/SKILL.md`](../agent/skills/verify/SKILL.md) via `go generate ./agent/...` (or `just agent-sync`) and verified in CI by `internal/agent/sync_test.go`.

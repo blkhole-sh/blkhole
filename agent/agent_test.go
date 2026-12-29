@@ -135,23 +135,34 @@ func TestClientFilesAndSetupSecurity(t *testing.T) {
 	// Non-raw client views must ignore any revealed token and always use PlaceholderMCPToken.
 	for _, tab := range ClientTabs {
 		view, ok := ClientSetup(tab.ID, "https://blkhole.example/mcp", "blk_secret_token")
-		if !ok {
-			t.Fatalf("ClientSetup(%q) returned ok=false", tab.ID)
+		if !ok || len(view.Artifacts) == 0 {
+			t.Fatalf("ClientSetup(%q) returned ok=%v artifacts=%d", tab.ID, ok, len(view.Artifacts))
 		}
 		if tab.ID == "raw" {
-			if !strings.Contains(view.ConfigSnippet, "blk_secret_token") {
+			if !strings.Contains(view.Artifacts[0].Content, "blk_secret_token") {
 				t.Error("raw ClientSetup should include one-time revealed token when passed")
 			}
 			continue
 		}
-		if strings.Contains(view.ConfigSnippet, "blk_secret_token") || strings.Contains(view.PromptContent, "blk_secret_token") {
-			t.Errorf("ClientSetup(%q) leaked revealed token", tab.ID)
+		var sawProfile bool
+		for _, art := range view.Artifacts {
+			if strings.Contains(art.Content, "blk_secret_token") {
+				t.Errorf("ClientSetup(%q) artifact %q leaked revealed token", tab.ID, art.ID)
+			}
+			if art.File == "profile.json" {
+				sawProfile = true
+			}
+			if strings.HasSuffix(art.File, ".json") && art.File != "profile.json" {
+				if !strings.Contains(art.Content, PlaceholderMCPToken) {
+					t.Errorf("ClientSetup(%q) artifact %q missing placeholder token", tab.ID, art.ID)
+				}
+				if !strings.Contains(art.Content, "https://blkhole.example/mcp") {
+					t.Errorf("ClientSetup(%q) artifact %q missing custom MCPURL", tab.ID, art.ID)
+				}
+			}
 		}
-		if view.ConfigSnippet != "" && !strings.Contains(view.ConfigSnippet, PlaceholderMCPToken) {
-			t.Errorf("ClientSetup(%q) config missing placeholder token", tab.ID)
-		}
-		if view.ConfigSnippet != "" && !strings.Contains(view.ConfigSnippet, "https://blkhole.example/mcp") {
-			t.Errorf("ClientSetup(%q) config missing custom MCPURL", tab.ID)
+		if tab.ID == "fx" && !sawProfile {
+			t.Error("fx ClientSetup should expose profile.json artifact")
 		}
 	}
 

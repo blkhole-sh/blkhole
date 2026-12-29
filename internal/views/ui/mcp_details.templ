@@ -85,11 +85,8 @@ templ MCPClientPanel(tabs []agent.ClientTab, active agent.ClientSetupView, clien
 		if active.Summary != "" {
 			<p class="text-xs text-zinc-500 leading-relaxed">{ active.Summary }</p>
 		}
-		if active.ConfigSnippet != "" {
-			@copyAccordion("mcp-snippet", active.ConfigLabel, active.ConfigSnippet, clientDownloadURL(active.ID, active.ConfigFile), clientPopulated && active.ID == "raw")
-		}
-		if active.PromptContent != "" {
-			@copyAccordion("mcp-client-prompt", active.PromptLabel, active.PromptContent, clientDownloadURL(active.ID, active.PromptFile), false)
+		for _, art := range active.Artifacts {
+			@copyAccordion(art.ID, art.Label, art.Content, clientDownloadURL(active.ID, art.File), clientPopulated && art.IsMCPSnippet)
 		}
 	</div>
 }

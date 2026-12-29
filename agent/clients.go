@@ -29,17 +29,21 @@ var ClientTabs = []ClientTab{
 	{ID: "gemini", Label: "Gemini"},
 }
 
-// ClientSetupView holds copy-ready snippets and logical downloadable filenames for one client tab.
+// ClientArtifact represents one copyable and optionally downloadable snippet in the setup UI.
+type ClientArtifact struct {
+	ID           string
+	Label        string
+	Content      string
+	File         string
+	IsMCPSnippet bool
+}
+
+// ClientSetupView holds summary copy and artifacts for one web UI client tab.
 type ClientSetupView struct {
-	ID            string
-	Label         string
-	Summary       string
-	ConfigLabel   string
-	ConfigSnippet string
-	ConfigFile    string
-	PromptLabel   string
-	PromptContent string
-	PromptFile    string
+	ID        string
+	Label     string
+	Summary   string
+	Artifacts []ClientArtifact
 }
 
 type canonicalSources struct {
@@ -181,7 +185,7 @@ func claudeFiles(url string, src canonicalSources) map[string]string {
 
 1. Copy `+"`agent/clients/claude`"+` to a private directory outside this repository (contains `+"`.claude-plugin/plugin.json`"+`, `+"`agents/blkhole.md`"+`, `+"`skills/onboarding/SKILL.md`"+`, `+"`skills/verify/SKILL.md`"+`, and `+"`.mcp.json`"+`). Do not edit credentials in place inside the repository checkout—`+"`just agent-sync`"+` regenerates `+"`agent/clients/`"+`.
 2. In your copied `+"`.mcp.json`"+`, replace both `+"`%s`"+` (unless downloaded pre-filled from your blkhole web setup page) and `+"`%s`"+` with your server's MCP URL and Bearer token from invite completion or token regeneration (or run `+"`claude mcp add --transport http blkhole %s --header \"Authorization: Bearer %s\"`"+`).
-3. Point Claude Code at your copied plugin directory and start with `+"`/onboarding`"+` or `+"`/verify`"+`, or talk to the `+"`blkhole`"+` agent directly.
+3. Point Claude Code at your copied plugin directory and start with `+"`/blkhole:onboarding`"+` or `+"`/blkhole:verify`"+`, or talk to the `+"`blkhole`"+` agent directly.
 
 ## Claude Web, Desktop, and Mobile (Remote Connector + Project)
 
@@ -231,10 +235,12 @@ func geminiFiles(url string, src canonicalSources) map[string]string {
 		"GEMINI.md":                  src.personaAndInstructions + "\n",
 		"skills/onboarding/SKILL.md": src.onboardingSkill,
 		"skills/verify/SKILL.md":     src.verifySkill,
-		"gem-instructions.md": src.personaAndInstructions + "\n\n" +
+		"gem-instructions.md": "## Gemini Gems (No-MCP Mode)\n\n" +
+			"A Gemini Gem without an attached MCP server has neither local shell access nor live blkhole MCP tools (`get_config`, `set_timezone`, `add_device`, `get_device_setup`, `check_domain`, `get_logs`). Do not require or claim MCP tool calls in no-MCP mode:\n" +
+			"- **Onboarding:** explain the setup steps in blkhole's voice, guide the user through the web setup page or local config, and direct them to Gemini CLI (with `gemini-extension.json`) or another supported live-MCP client for automated onboarding.\n" +
+			"- **Verification:** give one short OS-specific copy-paste block of read-only commands, interpret the user's pasted output, and direct them to Gemini CLI for live MCP log and rule verification.\n\n" +
+			src.personaAndInstructions + "\n\n" +
 			src.onboardingBody + "\n\n" +
-			"## Verification (Gemini Gems)\n\n" +
-			"A Gemini Gem without an attached MCP server has neither local shell access nor live blkhole MCP tools (`get_config`, `get_device_setup`, `check_domain`, `get_logs`). In that local-only mode, do not claim live DNS or rule verification ran: give one short OS-specific copy-paste block of read-only commands and interpret the user's pasted output, and direct them to Gemini CLI (with `gemini-extension.json`) for live MCP management and log verification.\n\n" +
 			src.verifyBody + "\n",
 	}
 }
@@ -299,11 +305,17 @@ func ClientSetup(id, mcpURL, revealedToken string) (ClientSetupView, bool) {
 	url := normalizeMCPURL(mcpURL, "/mcp")
 	if id == "raw" {
 		return ClientSetupView{
-			ID:            "raw",
-			Label:         "Raw MCP",
-			Summary:       "Generic Streamable HTTP MCP config for any compatible client.",
-			ConfigLabel:   "JSON config",
-			ConfigSnippet: RawMCPSnippet(url, revealedToken),
+			ID:      "raw",
+			Label:   "Raw MCP",
+			Summary: "Generic Streamable HTTP MCP config for any compatible client.",
+			Artifacts: []ClientArtifact{
+				{
+					ID:           "mcp-snippet",
+					Label:        "JSON config",
+					Content:      RawMCPSnippet(url, revealedToken),
+					IsMCPSnippet: true,
+				},
+			},
 		}, true
 	}
 
@@ -315,48 +327,43 @@ func ClientSetup(id, mcpURL, revealedToken string) (ClientSetupView, bool) {
 	switch id {
 	case "fx":
 		return ClientSetupView{
-			ID:            "fx",
-			Label:         "fx",
-			Summary:       "Copy profile.json and prompt.md into ~/.fx/agents/blkhole/, add the MCP entry below to ~/.fx/mcp.json with your Bearer token, and run fx --profile blkhole.",
-			ConfigLabel:   "MCP config (mcp.json)",
-			ConfigSnippet: strings.TrimRight(files["mcp.json"], "\n"),
-			ConfigFile:    "mcp.json",
-			PromptLabel:   "Agent prompt (prompt.md)",
-			PromptContent: strings.TrimRight(files["prompt.md"], "\n"),
-			PromptFile:    "prompt.md",
+			ID:      "fx",
+			Label:   "fx",
+			Summary: "Copy profile.json and prompt.md into ~/.fx/agents/blkhole/, add the MCP entry below to ~/.fx/mcp.json with your Bearer token, and run fx --profile blkhole.",
+			Artifacts: []ClientArtifact{
+				{ID: "mcp-snippet", Label: "MCP config (mcp.json)", Content: strings.TrimRight(files["mcp.json"], "\n"), File: "mcp.json"},
+				{ID: "mcp-fx-profile", Label: "Agent profile (profile.json)", Content: strings.TrimRight(files["profile.json"], "\n"), File: "profile.json"},
+				{ID: "mcp-client-prompt", Label: "Agent prompt (prompt.md)", Content: strings.TrimRight(files["prompt.md"], "\n"), File: "prompt.md"},
+			},
 		}, true
 	case "claude":
 		return ClientSetupView{
-			ID:            "claude",
-			Label:         "Claude",
-			Summary:       "Claude Code: copy the plugin bundle under agent/clients/claude outside the repo, replace the MCP URL (or download .mcp.json below) and Bearer token. Claude Web/Desktop/Mobile remote connectors require OAuth 2.1 in standalone HTTPS mode (tracked in #216; not yet enabled in this revision).",
-			ConfigLabel:   "Claude Code (.mcp.json)",
-			ConfigSnippet: strings.TrimRight(files[".mcp.json"], "\n"),
-			ConfigFile:    "mcp.json",
-			PromptLabel:   "Claude Project instructions",
-			PromptContent: strings.TrimRight(files["project-instructions.md"], "\n"),
-			PromptFile:    "project-instructions.md",
+			ID:      "claude",
+			Label:   "Claude",
+			Summary: "Claude Code: copy the plugin bundle under agent/clients/claude outside the repo, replace the MCP URL (or download .mcp.json below) and Bearer token. Claude Web/Desktop/Mobile remote connectors require OAuth 2.1 in standalone HTTPS mode (tracked in #216; not yet enabled in this revision).",
+			Artifacts: []ClientArtifact{
+				{ID: "mcp-snippet", Label: "Claude Code (.mcp.json)", Content: strings.TrimRight(files[".mcp.json"], "\n"), File: "mcp.json"},
+				{ID: "mcp-client-prompt", Label: "Claude Project instructions", Content: strings.TrimRight(files["project-instructions.md"], "\n"), File: "project-instructions.md"},
+			},
 		}, true
 	case "chatgpt":
 		return ClientSetupView{
-			ID:            "chatgpt",
-			Label:         "ChatGPT",
-			Summary:       "ChatGPT remote MCP connectors (" + url + ") require OAuth 2.1 in standalone HTTPS mode (tracked in #216; not yet enabled in this revision—use a Bearer-token client until enabled). Paste or attach these instructions in a ChatGPT Project or Custom GPT.",
-			PromptLabel:   "Project / Custom GPT instructions",
-			PromptContent: strings.TrimRight(files["instructions.md"], "\n"),
-			PromptFile:    "instructions.md",
+			ID:      "chatgpt",
+			Label:   "ChatGPT",
+			Summary: "ChatGPT remote MCP connectors (" + url + ") require OAuth 2.1 in standalone HTTPS mode (tracked in #216; not yet enabled in this revision—use a Bearer-token client until enabled). Paste or attach these instructions in a ChatGPT Project or Custom GPT.",
+			Artifacts: []ClientArtifact{
+				{ID: "mcp-client-prompt", Label: "Project / Custom GPT instructions", Content: strings.TrimRight(files["instructions.md"], "\n"), File: "instructions.md"},
+			},
 		}, true
 	case "gemini":
 		return ClientSetupView{
-			ID:            "gemini",
-			Label:         "Gemini",
-			Summary:       "Gemini CLI: copy agent/clients/gemini outside the repo and use the pre-filled gemini-extension.json below with your Bearer token for live MCP tools. Gemini Gems (without MCP): paste the Gem instructions for local-only guidance.",
-			ConfigLabel:   "Gemini CLI (gemini-extension.json)",
-			ConfigSnippet: strings.TrimRight(files["gemini-extension.json"], "\n"),
-			ConfigFile:    "gemini-extension.json",
-			PromptLabel:   "Gemini Gem instructions",
-			PromptContent: strings.TrimRight(files["gem-instructions.md"], "\n"),
-			PromptFile:    "gem-instructions.md",
+			ID:      "gemini",
+			Label:   "Gemini",
+			Summary: "Gemini CLI: copy agent/clients/gemini outside the repo, use the pre-filled gemini-extension.json below with your Bearer token, run gemini extensions link <copied-dir>, and restart Gemini CLI. Gemini Gems (without MCP): paste the Gem instructions for local-only guidance.",
+			Artifacts: []ClientArtifact{
+				{ID: "mcp-snippet", Label: "Gemini CLI (gemini-extension.json)", Content: strings.TrimRight(files["gemini-extension.json"], "\n"), File: "gemini-extension.json"},
+				{ID: "mcp-client-prompt", Label: "Gemini Gem instructions", Content: strings.TrimRight(files["gem-instructions.md"], "\n"), File: "gem-instructions.md"},
+			},
 		}, true
 	default:
 		return ClientSetupView{}, false

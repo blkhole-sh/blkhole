@@ -42,7 +42,7 @@ Inspect active system DNS settings and check whether they point to this device's
 - Run a targeted DNS lookup for each domain (`dig`, `nslookup`, or PowerShell `Resolve-DnsName`).
 - Check `config.logging` from `get_config` before inspecting logs:
   - If `config.logging` is `false`, report that log-based verification is unavailable (direct the user to the web setup page to enable logging) and do not infer DNS bypass from missing log entries alone.
-  - If `config.logging` is `true`, call MCP `get_logs` filtered by `device` and a recent `from` timestamp to verify that both queries reached blkhole and the blocked query recorded `blocked: true` with its expected `list`, `source`, and `rule`. If queries do not appear in `get_logs`, DNS is bypassing blkhole (check OS DNS, VPNs, or browser Secure DNS).
+  - If `config.logging` is `true`, call MCP `get_logs` filtered by `device` and a recent `from` timestamp to verify that both queries reached blkhole and the blocked query recorded `blocked: true` with its expected `list`, `source`, and `rule`. Treat a missing entry as inconclusive at first (default log limits or burst drops can hide an entry)—re-run the test lookup and retry `get_logs` with a fresh `from` timestamp or `domain` filter before concluding DNS is bypassing blkhole (check OS DNS, VPNs, or browser Secure DNS).
 
 ### 4. Root CA & Trust Store Verification
 
@@ -62,7 +62,7 @@ Required for clean HTTPS `/blocked` pages without browser TLS errors (standalone
 Detect which browsers are installed on the machine and inspect **only those**. Skip browsers that are not present.
 
 - **Firefox / Gecko (Firefox, Waterfox, Zen, LibreWolf):**
-  - **Separate NSS cert store:** inspect `prefs.js` / `user.js` for `security.enterprise_roots.enabled` and `policies.json` for `Certificates.ImportEnterpriseRoots`. Warn if not enabled—Firefox ignores the OS Root CA store by default and will show TLS errors on HTTPS `/blocked` pages.
+  - **Separate NSS cert store:** inspect `prefs.js` / `user.js` for `security.enterprise_roots.enabled` and `policies.json` for `Certificates.ImportEnterpriseRoots`, accounting for platform and browser defaults: Firefox 120+ enables OS-root import by default on macOS and Windows (so absence in `prefs.js` is normal on fresh profiles), whereas Linux, Firefox < 120, and hardened forks such as LibreWolf typically default to disabled. Warn only if explicitly set to `false` or disabled by default without an enabling pref/policy, as Gecko will otherwise show TLS errors on HTTPS `/blocked` pages.
   - **Browser-level DoH (TRR):** inspect `prefs.js` / `user.js` for `network.trr.mode` and `policies.json` for `DNSOverHTTPS`. Warn if TRR is active (`mode` 2 or 3) pointing to another resolver instead of system DNS or blkhole's DoH URL.
 - **Chromium (Chrome, Brave, Edge, Arc, Vivaldi):**
   - **Browser-level Secure DNS:** inspect `Local State` (`dns_over_https.mode` and `dns_over_https.templates`) and OS managed policies. Warn if Secure DNS is set to `automatic` or `secure` with a non-blkhole provider, which bypasses system DNS.
