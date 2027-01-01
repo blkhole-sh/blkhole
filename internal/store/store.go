@@ -5,9 +5,11 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -36,7 +38,7 @@ type Options struct {
 	LookupEnv func(string) (string, bool)
 	// OnChange is invoked serialized under rebuildMu after any persisted config/user change.
 	OnChange func()
-	// OnUserDeleted is invoked after a user is removed from memory so log buffers can drop entries.
+	// OnUserDeleted is invoked when a user is deleted and before registering a fresh account for a username so log buffers can drop entries.
 	OnUserDeleted func(username string)
 	// Now overrides time.Now for deterministic expiry tests.
 	Now func() time.Time
@@ -52,10 +54,13 @@ type UserSummary struct {
 
 // UserSnapshot bundles cloned config and auth state for a single user.
 type UserSnapshot struct {
-	Username string
-	Config   *config.UserConfig
-	Auth     *config.UserAuth
+	Username   string
+	AccountGen uint64
+	Config     *config.UserConfig
+	Auth       *config.UserAuth
 }
+
+const maxUserListFileBytes = 16 << 20
 
 type userEntry struct {
 	mu             sync.Mutex
@@ -64,6 +69,7 @@ type userEntry struct {
 	cfg            *config.UserConfig
 	auth           *config.UserAuth
 	lastConfigHash [sha256.Size]byte
+	lastListHashes map[string][sha256.Size]byte
 	deleting       atomic.Bool
 	deleted        bool
 	cleaning       bool
@@ -157,7 +163,7 @@ func (s *Store) SetOnChange(fn func()) {
 	s.rebuildMu.Unlock()
 }
 
-// SetOnUserDeleted registers a hook invoked when a user is deleted or reset --all.
+// SetOnUserDeleted registers a hook invoked on user deletion, reset --all, and fresh registration log cleanup.
 func (s *Store) SetOnUserDeleted(fn func(string)) {
 	s.rebuildMu.Lock()
 	s.onUserDeleted = fn
@@ -256,6 +262,7 @@ func (s *Store) ReloadUserFromDisk(username string) (bool, error) {
 
 	entry.cfg = parsed
 	entry.lastConfigHash = sum
+	s.seedUserListHashesLocked(entry)
 	entry.mu.Unlock()
 
 	s.notifyChange()
@@ -276,9 +283,10 @@ func (s *Store) SnapshotUsers() []UserSnapshot {
 		e.mu.Lock()
 		if !e.deleted {
 			out = append(out, UserSnapshot{
-				Username: e.username,
-				Config:   cloneUserConfig(e.cfg),
-				Auth:     s.filterPendingRevokedGrants(e.username, cloneUserAuth(e.auth)),
+				Username:   e.username,
+				AccountGen: e.gen,
+				Config:     cloneUserConfig(e.cfg),
+				Auth:       s.filterPendingRevokedGrants(e.username, cloneUserAuth(e.auth)),
 			})
 		}
 		e.mu.Unlock()
@@ -306,6 +314,15 @@ func (s *Store) ListUsers() []UserSummary {
 func (s *Store) UserExists(username string) bool {
 	_, ok := s.lookupEntry(username)
 	return ok
+}
+
+// UserAccountGen returns the active account generation for username, or 0 if not active.
+func (s *Store) UserAccountGen(username string) uint64 {
+	entry, ok := s.lookupEntry(username)
+	if !ok {
+		return 0
+	}
+	return entry.gen
 }
 
 // GetUser returns deep clones of a user's config and auth records.
@@ -347,6 +364,7 @@ func (s *Store) UpdateUserConfig(username string, mutate func(*config.UserConfig
 		return fmt.Errorf("devices must be modified via AddDevice or RemoveDevice")
 	}
 	global := s.GlobalConfig()
+	normalizeUserListSources(candidate)
 	if err := config.ValidateUserConfig(candidate, global); err != nil {
 		entry.mu.Unlock()
 		return err
@@ -364,6 +382,430 @@ func (s *Store) UpdateUserConfig(username string, mutate func(*config.UserConfig
 
 	s.notifyChange()
 	return nil
+}
+
+// SetUserList atomically creates or replaces a user list under entry.mu.
+// When fileRules != nil, it writes config/users/<username>/lists/<name>.yml (0600)
+// confined via os.OpenRoot, references ./lists/<name>.yml in config.yml, and rolls
+// back on error. When fileRules == nil, it cleans up any previously managed file
+// that is no longer referenced by any list in config.yml.
+func (s *Store) SetUserList(username, name string, def config.ListDef, fileRules *config.ListFile) error {
+	if err := config.ValidateListName(name); err != nil {
+		return err
+	}
+	entry, ok := s.lookupEntry(username)
+	if !ok {
+		return ErrUserNotFound
+	}
+
+	entry.mu.Lock()
+	if entry.deleted {
+		entry.mu.Unlock()
+		return ErrUserNotFound
+	}
+
+	candidate := cloneUserConfig(entry.cfg)
+	prevDef, hadPrev := candidate.Lists[name]
+	if candidate.Lists == nil {
+		candidate.Lists = make(map[string]config.ListDef)
+	}
+
+	var (
+		fileData []byte
+		filename string
+	)
+	if fileRules != nil {
+		if err := config.ValidateListFile(fileRules); err != nil {
+			entry.mu.Unlock()
+			return err
+		}
+		var err error
+		fileData, err = config.MarshalListFile(fileRules)
+		if err != nil {
+			entry.mu.Unlock()
+			return fmt.Errorf("marshal config/users/%s/lists/%s.yml: %w", username, name, err)
+		}
+		if int64(len(fileData)) > maxUserListFileBytes {
+			entry.mu.Unlock()
+			return fmt.Errorf("list file %q exceeds maximum size of %d bytes", name+".yml", maxUserListFileBytes)
+		}
+		filename = name + ".yml"
+		// Refuse overwriting a file referenced by another list in the same account.
+		for otherName, otherDef := range entry.cfg.Lists {
+			if otherName == name {
+				continue
+			}
+			if otherFile, ok := config.ParseUserListSource(otherDef.Source); ok && otherFile == filename {
+				entry.mu.Unlock()
+				return fmt.Errorf("list file %q is already referenced by list %q", config.UserListSource(name), otherName)
+			}
+		}
+		candidate.Lists[name] = config.ListDef{
+			Source: config.UserListSource(name),
+			Block:  slices.Clone(def.Block),
+			Allow:  slices.Clone(def.Allow),
+		}
+	} else {
+		candidate.Lists[name] = config.ListDef{
+			Source: strings.TrimSpace(def.Source),
+			Block:  slices.Clone(def.Block),
+			Allow:  slices.Clone(def.Allow),
+		}
+	}
+
+	normalizeUserListSources(candidate)
+	if err := config.ValidateUserConfig(candidate, s.GlobalConfig()); err != nil {
+		entry.mu.Unlock()
+		return err
+	}
+
+	listsDir := s.paths.UserListsDir(username)
+	var dirSyncErr, cleanupErr error
+
+	if fileRules != nil {
+		// Retain a confined hardlink backup of the original inode until config.yml commits so
+		// rollback restores by rename without needing new disk blocks.
+		backupName, hadPrevFile, backupErr := backupFileInRoot(listsDir, filename)
+		if backupErr != nil {
+			entry.mu.Unlock()
+			return fmt.Errorf("backup existing list file %q: %w", filename, backupErr)
+		}
+
+		if err := WriteFileAtomicInRoot(listsDir, filename, fileData, 0o600); err != nil {
+			if !errors.Is(err, ErrDirSync) {
+				if hadPrevFile {
+					_ = removeFileInRoot(listsDir, backupName)
+				}
+				entry.mu.Unlock()
+				return err
+			}
+			dirSyncErr = err
+		}
+
+		cfgHash, cfgErr := s.writeUserConfigLocked(username, candidate)
+		if cfgErr != nil && !errors.Is(cfgErr, ErrDirSync) {
+			var rollbackErr error
+			if hadPrevFile {
+				rollbackErr = restoreBackupInRoot(listsDir, backupName, filename)
+			} else {
+				rollbackErr = removeFileInRoot(listsDir, filename)
+			}
+			entry.mu.Unlock()
+			return errors.Join(cfgErr, rollbackErr)
+		}
+		if cfgErr != nil {
+			dirSyncErr = errors.Join(dirSyncErr, cfgErr)
+		}
+		if hadPrevFile {
+			cleanupErr = errors.Join(cleanupErr, removeFileInRoot(listsDir, backupName))
+		}
+
+		entry.cfg = candidate
+		entry.lastConfigHash = cfgHash
+		if entry.lastListHashes == nil {
+			entry.lastListHashes = make(map[string][sha256.Size]byte)
+		}
+		entry.lastListHashes[filename] = sha256.Sum256(fileData)
+
+		// Clean up a differently named previous list file if no longer referenced.
+		if hadPrev {
+			if prevFile, ok := config.ParseUserListSource(prevDef.Source); ok && prevFile != filename && !isUserListFileReferenced(candidate, prevFile) {
+				if rmErr := removeFileInRoot(listsDir, prevFile); rmErr != nil {
+					cleanupErr = errors.Join(cleanupErr, rmErr)
+				}
+				delete(entry.lastListHashes, prevFile)
+			}
+		}
+	} else {
+		cfgHash, cfgErr := s.writeUserConfigLocked(username, candidate)
+		if cfgErr != nil && !errors.Is(cfgErr, ErrDirSync) {
+			entry.mu.Unlock()
+			return cfgErr
+		}
+		dirSyncErr = cfgErr
+
+		entry.cfg = candidate
+		entry.lastConfigHash = cfgHash
+
+		// Clean up previously managed YAML file if no longer referenced by any list.
+		if hadPrev {
+			if prevFile, ok := config.ParseUserListSource(prevDef.Source); ok && !isUserListFileReferenced(candidate, prevFile) {
+				if rmErr := removeFileInRoot(listsDir, prevFile); rmErr != nil {
+					cleanupErr = errors.Join(cleanupErr, rmErr)
+				}
+				delete(entry.lastListHashes, prevFile)
+			}
+		}
+	}
+
+	entry.mu.Unlock()
+	s.notifyChange()
+	return errors.Join(dirSyncErr, cleanupErr)
+}
+
+// DeleteUserList removes a user list from config.yml and cleans up its managed
+// lists/<name>.yml file when unreferenced. Refuses deletion if referenced by
+// baseline or any schedule.
+func (s *Store) DeleteUserList(username, name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return fmt.Errorf("list name is required")
+	}
+	entry, ok := s.lookupEntry(username)
+	if !ok {
+		return ErrUserNotFound
+	}
+
+	entry.mu.Lock()
+	if entry.deleted {
+		entry.mu.Unlock()
+		return ErrUserNotFound
+	}
+
+	prevDef, exists := entry.cfg.Lists[name]
+	if !exists {
+		entry.mu.Unlock()
+		return fmt.Errorf("user list %q not found", name)
+	}
+	if entry.cfg.Baseline != nil && slices.Contains(*entry.cfg.Baseline, name) {
+		entry.mu.Unlock()
+		return fmt.Errorf("cannot delete list %q: still referenced by baseline (update baseline first)", name)
+	}
+	for schedName, sched := range entry.cfg.Schedules {
+		if slices.Contains(sched.Lists, name) {
+			entry.mu.Unlock()
+			return fmt.Errorf("cannot delete list %q: still referenced by schedule %q (update or delete the schedule first)", name, schedName)
+		}
+	}
+
+	candidate := cloneUserConfig(entry.cfg)
+	delete(candidate.Lists, name)
+	normalizeUserListSources(candidate)
+	if err := config.ValidateUserConfig(candidate, s.GlobalConfig()); err != nil {
+		entry.mu.Unlock()
+		return err
+	}
+
+	cfgHash, cfgErr := s.writeUserConfigLocked(username, candidate)
+	if cfgErr != nil && !errors.Is(cfgErr, ErrDirSync) {
+		entry.mu.Unlock()
+		return cfgErr
+	}
+
+	entry.cfg = candidate
+	entry.lastConfigHash = cfgHash
+
+	var rmErr error
+	if prevFile, ok := config.ParseUserListSource(prevDef.Source); ok && !isUserListFileReferenced(candidate, prevFile) {
+		rmErr = removeFileInRoot(s.paths.UserListsDir(username), prevFile)
+		delete(entry.lastListHashes, prevFile)
+	}
+
+	entry.mu.Unlock()
+	s.notifyChange()
+	return errors.Join(cfgErr, rmErr)
+}
+
+// GetUserWithListFiles returns a cloned UserConfig and parsed YAML files for all
+// user-local list sources read atomically under the same entry lock.
+func (s *Store) GetUserWithListFiles(username string) (*config.UserConfig, map[string]*config.ListFile, error) {
+	entry, exists := s.lookupEntry(username)
+	if !exists {
+		return nil, nil, ErrUserNotFound
+	}
+
+	entry.mu.Lock()
+	if entry.deleted {
+		entry.mu.Unlock()
+		return nil, nil, ErrUserNotFound
+	}
+	cfg := cloneUserConfig(entry.cfg)
+	listsDir := s.paths.UserListsDir(username)
+	rawFiles := make(map[string][]byte)
+	for name, def := range cfg.Lists {
+		filename, ok := config.ParseUserListSource(strings.TrimSpace(def.Source))
+		if !ok {
+			continue
+		}
+		if data, found, err := readFileInRoot(listsDir, filename, maxUserListFileBytes); err == nil && found {
+			rawFiles[name] = data
+		}
+	}
+	entry.mu.Unlock()
+
+	parsed := make(map[string]*config.ListFile, len(rawFiles))
+	for name, data := range rawFiles {
+		if lf, err := config.ParseListFile(data); err == nil && lf != nil {
+			parsed[name] = lf
+		}
+	}
+	return cfg, parsed, nil
+}
+
+// ReadUserListFile reads and parses a user-scoped YAML list file confined to
+// config/users/<username>/lists/ via os.OpenRoot.
+func (s *Store) ReadUserListFile(username, source string) (*config.ListFile, error) {
+	filename, ok := config.ParseUserListSource(strings.TrimSpace(source))
+	if !ok {
+		return nil, fmt.Errorf("invalid user list source %q", source)
+	}
+	entry, exists := s.lookupEntry(username)
+	if !exists {
+		return nil, ErrUserNotFound
+	}
+
+	entry.mu.Lock()
+	if entry.deleted {
+		entry.mu.Unlock()
+		return nil, ErrUserNotFound
+	}
+	data, found, err := readFileInRoot(s.paths.UserListsDir(username), filename, maxUserListFileBytes)
+	entry.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, os.ErrNotExist
+	}
+	return config.ParseListFile(data)
+}
+
+// SyncUserListHashes compares referenced config/users/<username>/lists/*.yml files
+// against their last recorded SHA-256 digests and reports whether any changed externally.
+func (s *Store) SyncUserListHashes(username string) bool {
+	entry, ok := s.lookupEntry(username)
+	if !ok {
+		return false
+	}
+
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	if entry.deleted || entry.deleting.Load() {
+		return false
+	}
+	return s.reconcileUserListHashesLocked(entry)
+}
+
+func (s *Store) seedUserListHashesLocked(entry *userEntry) {
+	_ = s.reconcileUserListHashesLocked(entry)
+}
+
+func (s *Store) reconcileUserListHashesLocked(entry *userEntry) bool {
+	referenced := referencedUserListFiles(entry.cfg)
+	if entry.lastListHashes == nil {
+		entry.lastListHashes = make(map[string][sha256.Size]byte)
+	}
+
+	// Drop digests for files no longer referenced by this user's config.
+	for fn := range entry.lastListHashes {
+		if _, keep := referenced[fn]; !keep {
+			delete(entry.lastListHashes, fn)
+		}
+	}
+	if len(referenced) == 0 {
+		return false
+	}
+
+	listsDir := s.paths.UserListsDir(entry.username)
+	root, err := os.OpenRoot(listsDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			changed := false
+			for fn := range referenced {
+				if _, had := entry.lastListHashes[fn]; had {
+					delete(entry.lastListHashes, fn)
+					changed = true
+				}
+			}
+			return changed
+		}
+		return false
+	}
+	defer root.Close()
+
+	changed := false
+	for fn := range referenced {
+		f, err := root.Open(fn)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				if _, had := entry.lastListHashes[fn]; had {
+					delete(entry.lastListHashes, fn)
+					changed = true
+				}
+			}
+			continue
+		}
+		data, readErr := io.ReadAll(io.LimitReader(f, maxUserListFileBytes+1))
+		_ = f.Close()
+		if readErr != nil || len(data) > maxUserListFileBytes {
+			continue
+		}
+		sum := sha256.Sum256(data)
+		if prev, had := entry.lastListHashes[fn]; !had || prev != sum {
+			entry.lastListHashes[fn] = sum
+			changed = true
+		}
+	}
+	return changed
+}
+
+func normalizeUserListSources(cfg *config.UserConfig) {
+	if cfg == nil {
+		return
+	}
+	for k, def := range cfg.Lists {
+		if fn, ok := config.ParseUserListSource(def.Source); ok {
+			def.Source = "./lists/" + fn
+			cfg.Lists[k] = def
+		}
+	}
+}
+
+func referencedUserListFiles(cfg *config.UserConfig) map[string]struct{} {
+	out := make(map[string]struct{})
+	if cfg == nil {
+		return out
+	}
+	for _, def := range cfg.Lists {
+		if fn, ok := config.ParseUserListSource(def.Source); ok {
+			out[fn] = struct{}{}
+		}
+	}
+	return out
+}
+
+func isUserListFileReferenced(cfg *config.UserConfig, filename string) bool {
+	_, ok := referencedUserListFiles(cfg)[filename]
+	return ok
+}
+
+func readFileInRoot(dir, name string, maxBytes int64) ([]byte, bool, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	defer root.Close()
+
+	f, err := root.Open(name)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	defer f.Close()
+
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, false, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, false, fmt.Errorf("file %q exceeds maximum size (%d bytes)", name, maxBytes)
+	}
+	return data, true, nil
 }
 
 // AddDevice adds a device to users/<username>.yml and generates its DNS hash in auth.yml.
@@ -814,6 +1256,11 @@ func (s *Store) CompleteInviteRegistration(hash, chosenUsername, webauthnUserID 
 		},
 	}
 
+	// Snapshot cleanup hook before locking newEntry.mu (rebuildMu is never acquired under entry.mu).
+	s.rebuildMu.Lock()
+	delHook := s.onUserDeleted
+	s.rebuildMu.Unlock()
+
 	newEntry := &userEntry{
 		gen:      s.nextUserGen.Add(1),
 		username: targetUser,
@@ -833,39 +1280,74 @@ func (s *Store) CompleteInviteRegistration(hash, chosenUsername, webauthnUserID 
 	s.users[targetUser] = newEntry
 	s.usersMu.Unlock()
 
-	// Clean any orphaned logs/<name>/ directory before creating the new account.
+	// Drop any orphaned in-memory query log buffers and on-disk logs/<name>/ before creating the new account.
+	if delHook != nil {
+		delHook(targetUser)
+	}
 	if err := os.RemoveAll(s.paths.UserLogsDir(targetUser)); err != nil {
 		s.rollbackNewUser(targetUser, newEntry)
 		restoreInvite()
 		return "", "", fmt.Errorf("clean orphaned logs for %q: %w", targetUser, err)
 	}
 
-	// Create config/users/<name>/ (0755) and persist auth.yml (0600) + config.yml (0600) atomically.
-	userDir := s.paths.UserDir(targetUser)
-	if err := os.MkdirAll(userDir, 0o755); err != nil {
+	// Stage auth.yml (0600) + config.yml (0600) in a hidden sibling directory and rename atomically
+	// into config/users/<name>/ so an interrupted registration never leaves a visible partial account.
+	if err := os.MkdirAll(s.paths.UsersDir, 0o755); err != nil {
 		s.rollbackNewUser(targetUser, newEntry)
 		restoreInvite()
-		return "", "", fmt.Errorf("create user directory %q: %w", userDir, err)
+		return "", "", fmt.Errorf("create users directory %q: %w", s.paths.UsersDir, err)
 	}
+	stagingDir, err := os.MkdirTemp(s.paths.UsersDir, "."+targetUser+".tmp-")
+	if err != nil {
+		s.rollbackNewUser(targetUser, newEntry)
+		restoreInvite()
+		return "", "", fmt.Errorf("create staging directory for %q: %w", targetUser, err)
+	}
+	rollbackStage := func() {
+		_ = os.RemoveAll(stagingDir)
+		s.rollbackNewUser(targetUser, newEntry)
+		restoreInvite()
+	}
+	if err := os.Chmod(stagingDir, 0o755); err != nil {
+		rollbackStage()
+		return "", "", fmt.Errorf("chmod staging directory %q: %w", stagingDir, err)
+	}
+
+	authData, err := config.MarshalUserAuth(newAuth)
+	if err != nil {
+		rollbackStage()
+		return "", "", fmt.Errorf("marshal config/users/%s/auth.yml: %w", targetUser, err)
+	}
+	cfgData, err := config.MarshalUserConfig(newCfg)
+	if err != nil {
+		rollbackStage()
+		return "", "", fmt.Errorf("marshal config/users/%s/config.yml: %w", targetUser, err)
+	}
+	cfgHash := sha256.Sum256(cfgData)
+
 	var dirSyncErr error
-	if err := s.writeUserAuthLocked(targetUser, newAuth); err != nil {
+	if err := WriteFileAtomic(filepath.Join(stagingDir, "auth.yml"), authData, 0o600); err != nil {
 		if !errors.Is(err, ErrDirSync) {
-			_ = os.RemoveAll(userDir)
-			s.rollbackNewUser(targetUser, newEntry)
-			restoreInvite()
+			rollbackStage()
 			return "", "", err
 		}
 		dirSyncErr = err
 	}
-	cfgHash, err := s.writeUserConfigLocked(targetUser, newCfg)
-	if err != nil {
+	if err := WriteFileAtomic(filepath.Join(stagingDir, "config.yml"), cfgData, 0o600); err != nil {
 		if !errors.Is(err, ErrDirSync) {
-			_ = os.RemoveAll(userDir)
-			s.rollbackNewUser(targetUser, newEntry)
-			restoreInvite()
+			rollbackStage()
 			return "", "", err
 		}
 		dirSyncErr = errors.Join(dirSyncErr, err)
+	}
+
+	userDir := s.paths.UserDir(targetUser)
+	if err := os.Rename(stagingDir, userDir); err != nil {
+		rollbackStage()
+		return "", "", fmt.Errorf("publish user directory %q: %w", userDir, err)
+	}
+	if err := syncDir(s.paths.UsersDir); err != nil {
+		dirSyncErr = errors.Join(dirSyncErr, fmt.Errorf("%w (%q): %w", ErrDirSync, s.paths.UsersDir, err))
 	}
 	newEntry.lastConfigHash = cfgHash
 	newEntry.mu.Unlock()
@@ -983,8 +1465,10 @@ func (s *Store) deleteUser(username, expectedUserID string) error {
 	}
 
 	// Remove user directory (config, auth, lists) and log directory while keeping the username reserved.
+	// Rename config/users/<name>/ to a hidden sibling before recursive removal so a crash mid-delete
+	// never leaves a visible partial user directory that would block subsequent Store.Open calls.
 	var errs []error
-	if err := os.RemoveAll(s.paths.UserDir(username)); err != nil {
+	if err := removeDirAtomic(s.paths.UserDir(username)); err != nil {
 		errs = append(errs, err)
 	}
 	if err := os.RemoveAll(s.paths.UserLogsDir(username)); err != nil {
@@ -1282,13 +1766,16 @@ func (s *Store) loadAllUsersFromDisk(global *config.GlobalConfig) error {
 			}
 		}
 
-		s.users[username] = &userEntry{
+		entry := &userEntry{
 			gen:            s.nextUserGen.Add(1),
 			username:       username,
 			cfg:            userCfg,
 			auth:           userAuth,
 			lastConfigHash: sha256.Sum256(cfgData),
+			lastListHashes: make(map[string][sha256.Size]byte),
 		}
+		s.seedUserListHashesLocked(entry)
+		s.users[username] = entry
 	}
 
 	return nil

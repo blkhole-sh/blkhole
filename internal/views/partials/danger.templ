@@ -1,0 +1,25 @@
+package partials
+
+import "github.com/blkhole-sh/blkhole/internal/views/ui"
+
+templ Danger() {
+	@ui.Section("section-danger", "heading-danger", "Account", false, nil) {
+		<p data-confirm-hide class="text-zinc-500">
+			Permanently{ " " }
+			@ui.TextButton("delete your account", templ.Attributes{"data-confirm-open": "confirm-delete-account"})
+			.
+		</p>
+		<p id="confirm-delete-account" hidden class="text-zinc-500">
+			All data will be erased.{ " " }
+			@ui.PasskeyButton("Confirm with passkey", ui.PasskeyButtonConfig{
+				Mode:     "assertion",
+				Begin:    "/api/account/delete/begin",
+				Finish:   "/api/account/delete/finish",
+				Redirect: "/",
+			})
+			{ " or " }
+			@ui.MutedButton("cancel", templ.Attributes{"data-confirm-cancel": "confirm-delete-account"})
+			.
+		</p>
+	}
+}

@@ -96,17 +96,19 @@ func seedAuthenticatedUser(t *testing.T, st *store.Store, authSvc services.AuthS
 func TestWebPublicPagesAndStaticAssets(t *testing.T) {
 	st, _, r, _ := newTestWebRouter(t)
 
-	// Landing page (unauthenticated, zero JS, login URL hint instead of form).
+	// Landing page (unauthenticated, host-prefixed username input + server fallback redirect).
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "https://blkhole.example/&lt;username&gt;") || strings.Contains(w.Body.String(), "<form") {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "blkhole.example/") || !strings.Contains(w.Body.String(), `id="landing-username"`) {
 		t.Fatalf("GET / = %d, body=%s", w.Code, w.Body.String())
-	}
-	if strings.Contains(w.Body.String(), "<script") {
-		t.Fatalf("landing page should not include scripts")
 	}
 	if !strings.Contains(w.Body.String(), `content="abc1234"`) {
 		t.Fatalf("expected revision meta tag in landing page")
+	}
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/?username=ari", nil))
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/ari" {
+		t.Fatalf("GET /?username=ari = %d location=%q", w.Code, w.Header().Get("Location"))
 	}
 
 	// Blocked page (server-rendered, zero JS, stoic quote).
@@ -167,7 +169,7 @@ func TestWebPublicPagesAndStaticAssets(t *testing.T) {
 	}
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/i/"+namedInv.Hash, nil))
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "<h1>Hi, maya. You&rsquo;ve been invited by admin. ") || !strings.Contains(w.Body.String(), ">Continue</button></h1>") {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "<h1>Hi, maya. You’ve been invited by admin. ") || !strings.Contains(w.Body.String(), ">Continue</button></h1>") {
 		t.Fatalf("GET /i/%s (named) = %d", namedInv.Hash, w.Code)
 	}
 
@@ -192,7 +194,7 @@ func TestWebPublicPagesAndStaticAssets(t *testing.T) {
 	// Login page for unknown user returns 404.
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ghost", nil))
-	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "Sorry. I don&rsquo;t know you.") || strings.Contains(w.Body.String(), "BACK") {
+	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "Sorry. I don’t know you.") || strings.Contains(w.Body.String(), "BACK") {
 		t.Fatalf("GET /ghost = %d body=%s", w.Code, w.Body.String())
 	}
 }
@@ -204,7 +206,7 @@ func TestWebAuthenticatedHomeAndHTMXPartials(t *testing.T) {
 	// Login page for existing user renders inline link-styled passkey confirm button.
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ari", nil))
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "<h1>Hi, ari. Please ") || !strings.Contains(w.Body.String(), `data-wa="assertion"`) || !strings.Contains(w.Body.String(), ">confirm</button> it&rsquo;s you.</h1>") {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "<h1>Hi, ari. Please ") || !strings.Contains(w.Body.String(), `data-wa="assertion"`) || !strings.Contains(w.Body.String(), ">confirm</button> it’s you.</h1>") {
 		t.Fatalf("GET /ari = %d body=%s", w.Code, w.Body.String())
 	}
 
@@ -273,7 +275,7 @@ func TestWebAuthenticatedHomeAndHTMXPartials(t *testing.T) {
 	req.AddCookie(cookie)
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Query logging (off)") {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Logging is off.") || !strings.Contains(w.Body.String(), ">Turn on</button>") {
 		t.Fatalf("PUT /setup/logging OFF = %d body=%s", w.Code, w.Body.String())
 	}
 	req = httptest.NewRequest(http.MethodPut, "/setup/logging", strings.NewReader("enabled=true"))
@@ -281,7 +283,7 @@ func TestWebAuthenticatedHomeAndHTMXPartials(t *testing.T) {
 	req.AddCookie(cookie)
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Query logging (on)") {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Logging is on.") || !strings.Contains(w.Body.String(), ">Turn off</button>") {
 		t.Fatalf("PUT /setup/logging ON = %d body=%s", w.Code, w.Body.String())
 	}
 
@@ -351,5 +353,94 @@ func TestWebAuthenticatedHomeAndHTMXPartials(t *testing.T) {
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK || w.Header().Get("HX-Redirect") != "/" {
 		t.Fatalf("POST /setup/logout = %d HX-Redirect=%q", w.Code, w.Header().Get("HX-Redirect"))
+	}
+}
+
+func TestWebLoginSessionRedirect(t *testing.T) {
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	paths, err := store.ResolvePaths(t.TempDir(), "", "", func(string) (string, bool) { return "", false })
+	if err != nil {
+		t.Fatalf("ResolvePaths: %v", err)
+	}
+	st, err := store.Open(paths, store.Options{})
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	authSvc, err := services.NewAuthService(st, services.AuthConfig{
+		Domain:     "blkhole.example",
+		SessionKey: bytes.Repeat([]byte{0x42}, 32),
+		SessionTTL: time.Hour,
+		Now:        func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewAuthService: %v", err)
+	}
+	wc := NewWebController(st, authSvc, NewQuoteController(), WebControllerConfig{
+		BaseURL:  "https://blkhole.example",
+		Domain:   "blkhole.example",
+		Revision: "abc1234",
+	})
+	r := chi.NewRouter()
+	r.Get("/{username}", wc.Login)
+
+	ariCookie := seedAuthenticatedUser(t, st, authSvc, "ari")
+	_ = seedAuthenticatedUser(t, st, authSvc, "maya")
+
+	// Signed-in user visiting own /{username} redirects to / with 303 and no-store.
+	req := httptest.NewRequest(http.MethodGet, "/ari", nil)
+	req.AddCookie(ariCookie)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("GET /ari (own session) = %d location=%q cache-control=%q, want 303 / no-store",
+			w.Code, w.Header().Get("Location"), w.Header().Get("Cache-Control"))
+	}
+
+	// Signed-in user visiting another existing user's /{username} still renders 200 login page.
+	req = httptest.NewRequest(http.MethodGet, "/maya", nil)
+	req.AddCookie(ariCookie)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Body.String(), "<h1>Hi, maya. Please ") || !strings.Contains(w.Body.String(), `data-wa="assertion"`) {
+		t.Fatalf("GET /maya (ari session) = %d cache-control=%q body=%s",
+			w.Code, w.Header().Get("Cache-Control"), w.Body.String())
+	}
+
+	// Unknown username returns 404 even when signed in.
+	req = httptest.NewRequest(http.MethodGet, "/ghost", nil)
+	req.AddCookie(ariCookie)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusNotFound || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Body.String(), "Sorry. I don’t know you.") {
+		t.Fatalf("GET /ghost (ari session) = %d cache-control=%q body=%s",
+			w.Code, w.Header().Get("Cache-Control"), w.Body.String())
+	}
+
+	// Unauthenticated request renders 200 login page.
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ari", nil))
+	if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Body.String(), "<h1>Hi, ari. Please ") {
+		t.Fatalf("GET /ari (unauth) = %d cache-control=%q", w.Code, w.Header().Get("Cache-Control"))
+	}
+
+	// Tampered session cookie renders 200 login page.
+	tampered := *ariCookie
+	tampered.Value += "tampered"
+	req = httptest.NewRequest(http.MethodGet, "/ari", nil)
+	req.AddCookie(&tampered)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Body.String(), "<h1>Hi, ari. Please ") {
+		t.Fatalf("GET /ari (tampered) = %d cache-control=%q", w.Code, w.Header().Get("Cache-Control"))
+	}
+
+	// Expired session cookie renders 200 login page.
+	now = now.Add(2 * time.Hour)
+	req = httptest.NewRequest(http.MethodGet, "/ari", nil)
+	req.AddCookie(ariCookie)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Body.String(), "<h1>Hi, ari. Please ") {
+		t.Fatalf("GET /ari (expired) = %d cache-control=%q", w.Code, w.Header().Get("Cache-Control"))
 	}
 }

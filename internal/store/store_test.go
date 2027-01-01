@@ -1007,13 +1007,7 @@ func TestConcurrentDeleteUserExclusiveCleanupOwnership(t *testing.T) {
 	// Block DeleteUser inside onUserDeleted so a second DeleteUser overlaps in-flight cleanup.
 	inCleanup := make(chan struct{})
 	releaseCleanup := make(chan struct{})
-	s, err := Open(paths, Options{
-		AutoSeedConfig: true,
-		OnUserDeleted: func(string) {
-			close(inCleanup)
-			<-releaseCleanup
-		},
-	})
+	s, err := Open(paths, Options{AutoSeedConfig: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1022,6 +1016,10 @@ func TestConcurrentDeleteUserExclusiveCleanupOwnership(t *testing.T) {
 	if _, _, err := s.CompleteInviteRegistration(inv.Hash, "", "uid-1", samplePasskey("pk1", "Mac")); err != nil {
 		t.Fatal(err)
 	}
+	s.SetOnUserDeleted(func(string) {
+		close(inCleanup)
+		<-releaseCleanup
+	})
 
 	firstDone := make(chan error, 1)
 	go func() {
@@ -1042,7 +1040,11 @@ func TestConcurrentDeleteUserExclusiveCleanupOwnership(t *testing.T) {
 
 func TestCompleteInviteRegistrationClearsOrphanedLogsDir(t *testing.T) {
 	paths := testPaths(t)
-	s, err := Open(paths, Options{AutoSeedConfig: true})
+	var cleared []string
+	s, err := Open(paths, Options{
+		AutoSeedConfig: true,
+		OnUserDeleted:  func(u string) { cleared = append(cleared, u) },
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1056,6 +1058,10 @@ func TestCompleteInviteRegistrationClearsOrphanedLogsDir(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if got := s.UserAccountGen("ari"); got != 0 {
+		t.Fatalf("UserAccountGen before registration = %d, want 0", got)
+	}
+
 	inv, err := s.CreateInvite(InviteNew, "ari", time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -1065,6 +1071,33 @@ func TestCompleteInviteRegistrationClearsOrphanedLogsDir(t *testing.T) {
 	}
 	if _, err := os.Stat(orphanFile); !os.IsNotExist(err) {
 		t.Fatalf("expected orphaned log file removed on fresh registration, err=%v", err)
+	}
+	if len(cleared) != 1 || cleared[0] != "ari" {
+		t.Fatalf("cleanup hook calls on fresh registration = %v, want [ari]", cleared)
+	}
+
+	gen1 := s.UserAccountGen("ari")
+	snaps := s.SnapshotUsers()
+	if gen1 == 0 || len(snaps) != 1 || snaps[0].AccountGen != gen1 {
+		t.Fatalf("account gen mismatch: UserAccountGen=%d snaps=%+v", gen1, snaps)
+	}
+
+	// Deleting and re-registering the same username advances AccountGen monotonically.
+	if err := s.DeleteUser("ari"); err != nil {
+		t.Fatalf("DeleteUser: %v", err)
+	}
+	if got := s.UserAccountGen("ari"); got != 0 {
+		t.Fatalf("UserAccountGen after delete = %d, want 0", got)
+	}
+	inv2, err := s.CreateInvite(InviteNew, "ari", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.CompleteInviteRegistration(inv2.Hash, "", "uid-second", samplePasskey("pk2", "Mac2")); err != nil {
+		t.Fatalf("CompleteInviteRegistration(2): %v", err)
+	}
+	if gen2 := s.UserAccountGen("ari"); gen2 <= gen1 {
+		t.Fatalf("re-registered AccountGen = %d, want > %d", gen2, gen1)
 	}
 }
 
@@ -1151,6 +1184,60 @@ func TestDetectLegacyLayoutAndGitOpsOverride(t *testing.T) {
 		}
 	})
 
+	// Symlink override resolving to <data-dir>/config.yml must also be accepted via os.SameFile.
+	t.Run("symlink override to data-dir config.yml allowed", func(t *testing.T) {
+		dir := t.TempDir()
+		rootCfg := filepath.Join(dir, "config.yml")
+		if err := os.WriteFile(rootCfg, config.DefaultConfigYAML(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		linkCfg := filepath.Join(t.TempDir(), "linked-config.yml")
+		if err := os.Symlink(rootCfg, linkCfg); err != nil {
+			t.Fatal(err)
+		}
+		paths, err := ResolvePaths(dir, linkCfg, "", func(string) (string, bool) { return "", false })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(paths, Options{AutoSeedConfig: true}); err != nil {
+			t.Fatalf("Open with symlink --config resolving to <data-dir>/config.yml failed: %v", err)
+		}
+	})
+
+	// When config.yml stays at root via --config and another legacy dir (ca/) triggers the error,
+	// do not recommend moving lists/ away from the root config, and keep shell hints valid.
+	t.Run("migration hints omit lists move when config stays at root", func(t *testing.T) {
+		dir := t.TempDir()
+		rootCfg := filepath.Join(dir, "config.yml")
+		if err := os.WriteFile(rootCfg, config.DefaultConfigYAML(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, "ca"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, "users"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		paths, err := ResolvePaths(dir, rootCfg, "", func(string) (string, bool) { return "", false })
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = DetectLegacyLayout(paths)
+		if !errors.Is(err, ErrLegacyLayout) {
+			t.Fatalf("DetectLegacyLayout() = %v, want ErrLegacyLayout", err)
+		}
+		msg := err.Error()
+		if strings.Contains(msg, "mv lists config/lists") {
+			t.Fatalf("should not suggest moving lists/ when root config is retained:\n%s", msg)
+		}
+		if strings.Contains(msg, "(then rmdir users)") {
+			t.Fatalf("users migration hint must not contain invalid shell syntax:\n%s", msg)
+		}
+		if !strings.Contains(msg, "test ! -e tls/ca && mv ca tls/ca") {
+			t.Fatalf("ca migration hint should guard against existing tls/ca:\n%s", msg)
+		}
+	})
+
 	// Explicit read-only GitOps config directory continues to work cleanly.
 	t.Run("read-only external config mount", func(t *testing.T) {
 		roDir := t.TempDir()
@@ -1190,21 +1277,276 @@ func TestCompleteInviteRegistrationRollbackRemovesUserDir(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Pre-create a directory at config/users/ari/config.yml so writeUserConfigLocked fails after auth.yml succeeds.
+	// Pre-create a non-empty directory at config/users/ari/ so atomic publish (os.Rename) fails.
 	if err := os.MkdirAll(paths.UserConfigPath("ari"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
 	if _, _, err := s.CompleteInviteRegistration(inv.Hash, "", "", samplePasskey("pk1", "Mac")); err == nil {
-		t.Fatal("expected CompleteInviteRegistration to fail when config.yml target is a directory")
+		t.Fatal("expected CompleteInviteRegistration to fail when target user dir is non-empty")
 	}
 	if s.UserExists("ari") {
 		t.Fatal("user ari must not exist in memory after rollback")
 	}
-	if _, err := os.Stat(paths.UserDir("ari")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected config/users/ari/ directory removed cleanly on rollback, err=%v", err)
+	// Staging dotdir must be cleaned up on rollback.
+	entries, err := os.ReadDir(paths.UsersDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, de := range entries {
+		if strings.HasPrefix(de.Name(), ".ari.tmp-") {
+			t.Fatalf("expected staging directory cleaned up on rollback, found %q", de.Name())
+		}
 	}
 	if _, ok := s.PeekInvite(inv.Hash); !ok {
 		t.Fatal("invite should be restored after rollback")
+	}
+
+	// Simulate crash remnants (.tmp-* / .deleting-*) alongside a real user: Store.Open must still succeed.
+	if err := os.RemoveAll(paths.UserDir("ari")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.CompleteInviteRegistration(inv.Hash, "", "", samplePasskey("pk1", "Mac")); err != nil {
+		t.Fatalf("CompleteInviteRegistration after clearing blocker: %v", err)
+	}
+	for _, remnant := range []string{".bob.tmp-crash", ".carol.deleting-crash"} {
+		if err := os.MkdirAll(filepath.Join(paths.UsersDir, remnant), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reopened, err := Open(paths, Options{})
+	if err != nil {
+		t.Fatalf("Store.Open must ignore leftover staging/deleting dotdirs, got: %v", err)
+	}
+	if !reopened.UserExists("ari") {
+		t.Fatal("expected committed user ari to load cleanly alongside dotdir remnants")
+	}
+}
+
+func TestUserYAMLListsCRUDRollbackAndWatcher(t *testing.T) {
+	paths := testPaths(t)
+	if err := WriteFileAtomic(paths.ConfigPath, []byte("settings:\n  upstream: 1.1.1.1:53\nlists: {}\nbaseline: []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var onChangeCount atomic.Int32
+	s, err := Open(paths, Options{
+		OnChange: func() { onChangeCount.Add(1) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	inv, _ := s.CreateInvite(InviteNew, "ari", time.Hour)
+	if _, _, err := s.CompleteInviteRegistration(inv.Hash, "", "", samplePasskey("pk1", "Mac")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start watcher BEFORE config/users/ari/lists/ exists to verify pending-ancestor watch registration.
+	w, err := NewWatcher(s, 40*time.Millisecond)
+	if err != nil {
+		t.Fatalf("NewWatcher: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	w.Start(ctx)
+	defer func() { _ = w.Close() }()
+	time.Sleep(50 * time.Millisecond)
+
+	// 1. SetUserList with fileRules creates lists/focus.yml (0600), normalizes source, and triggers exactly 1 OnChange.
+	beforeCreate := onChangeCount.Load()
+	if err := s.SetUserList("ari", "focus", config.ListDef{}, &config.ListFile{
+		Block: []string{"youtube.com"},
+		Allow: []string{"music.youtube.com"},
+	}); err != nil {
+		t.Fatalf("SetUserList(file): %v", err)
+	}
+	listPath := filepath.Join(paths.UserListsDir("ari"), "focus.yml")
+	if info, err := os.Stat(listPath); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("lists/focus.yml stat err=%v perms=%v, want 0600", err, info)
+	}
+	uCfg, _, err := s.GetUser("ari")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := uCfg.Lists["focus"].Source; got != "./lists/focus.yml" {
+		t.Fatalf("user list source = %q, want ./lists/focus.yml", got)
+	}
+	lf, err := s.ReadUserListFile("ari", "./lists/focus.yml")
+	if err != nil || !slices.Equal(lf.Block, []string{"youtube.com"}) || !slices.Equal(lf.Allow, []string{"music.youtube.com"}) {
+		t.Fatalf("ReadUserListFile = %+v, %v", lf, err)
+	}
+
+	// Verify no duplicate reload from watcher after self-write (wait past debounce).
+	time.Sleep(200 * time.Millisecond)
+	if got := onChangeCount.Load() - beforeCreate; got != 1 {
+		t.Fatalf("SetUserList(file) triggered %d OnChange calls, want exactly 1", got)
+	}
+
+	// 2. Manual external edit to config/users/ari/lists/focus.yml triggers live reload via watcher.
+	beforeExt := onChangeCount.Load()
+	if err := WriteFileAtomic(listPath, []byte("block:\n  - youtube.com\n  - reddit.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		return onChangeCount.Load() > beforeExt
+	}, "manual edit to config/users/ari/lists/focus.yml did not trigger OnChange")
+
+	// 3. Server self-update via SetUserList triggers exactly 1 OnChange (deduped via SHA-256).
+	beforeSelfUpdate := onChangeCount.Load()
+	if err := s.SetUserList("ari", "focus", config.ListDef{}, &config.ListFile{
+		Block: []string{"tiktok.com"},
+	}); err != nil {
+		t.Fatalf("SetUserList(update): %v", err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if got := onChangeCount.Load() - beforeSelfUpdate; got != 1 {
+		t.Fatalf("SetUserList(update) triggered %d OnChange calls, want exactly 1", got)
+	}
+
+	// 4. UpdateUserConfig normalizes lists/focus.yml -> ./lists/focus.yml on write.
+	if err := s.UpdateUserConfig("ari", func(c *config.UserConfig) error {
+		c.Lists["alias-focus"] = config.ListDef{Source: "lists/focus.yml"}
+		return nil
+	}); err != nil {
+		t.Fatalf("UpdateUserConfig(normalize): %v", err)
+	}
+	uCfg, _, _ = s.GetUser("ari")
+	if got := uCfg.Lists["alias-focus"].Source; got != "./lists/focus.yml" {
+		t.Fatalf("normalized source = %q, want ./lists/focus.yml", got)
+	}
+
+	// 5. Switching "focus" to inline keeps lists/focus.yml while "alias-focus" still references it.
+	if err := s.SetUserList("ari", "focus", config.ListDef{Block: []string{"inline.example"}}, nil); err != nil {
+		t.Fatalf("SetUserList(inline while aliased): %v", err)
+	}
+	if _, err := os.Stat(listPath); err != nil {
+		t.Fatalf("lists/focus.yml should remain while alias-focus references it: %v", err)
+	}
+
+	// Deleting "alias-focus" removes lists/focus.yml now that nothing references it.
+	beforeDel := onChangeCount.Load()
+	if err := s.DeleteUserList("ari", "alias-focus"); err != nil {
+		t.Fatalf("DeleteUserList(alias-focus): %v", err)
+	}
+	if _, err := os.Stat(listPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected lists/focus.yml removed after last reference deleted, err=%v", err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if got := onChangeCount.Load() - beforeDel; got != 1 {
+		t.Fatalf("DeleteUserList triggered %d OnChange calls, want exactly 1", got)
+	}
+
+	// 6. DeleteUserList refuses deletion while referenced by baseline or schedule.
+	if err := s.SetUserList("ari", "guarded", config.ListDef{}, &config.ListFile{Block: []string{"a.example"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateUserConfig("ari", func(c *config.UserConfig) error {
+		b := []string{"guarded"}
+		c.Baseline = &b
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteUserList("ari", "guarded"); err == nil {
+		t.Fatal("expected DeleteUserList to fail while referenced by baseline")
+	}
+	guardedPath := filepath.Join(paths.UserListsDir("ari"), "guarded.yml")
+	if _, err := os.Stat(guardedPath); err != nil {
+		t.Fatalf("guarded.yml should remain after rejected delete: %v", err)
+	}
+
+	// Switching guarded from file -> inline cleans up guarded.yml cleanly even while referenced by baseline.
+	if err := s.SetUserList("ari", "guarded", config.ListDef{Block: []string{"b.example"}}, nil); err != nil {
+		t.Fatalf("SetUserList(file->inline): %v", err)
+	}
+	if _, err := os.Stat(guardedPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected guarded.yml removed after switching to inline, err=%v", err)
+	}
+
+	// 7. Refuse overwriting a file referenced by another list in the same account.
+	if err := s.SetUserList("ari", "shared-base", config.ListDef{}, &config.ListFile{Block: []string{"keep.example"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateUserConfig("ari", func(c *config.UserConfig) error {
+		c.Lists["alias"] = config.ListDef{Source: "./lists/shared-base.yml"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetUserList("ari", "shared-base", config.ListDef{}, &config.ListFile{Block: []string{"overwrite.example"}}); err == nil {
+		t.Fatal("expected SetUserList to refuse overwriting file referenced by another list")
+	}
+	// Clean up alias so shared-base is single-owner again.
+	if err := s.DeleteUserList("ari", "alias"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 8. Rollback: if config.yml write fails, both new files and overwritten files restore cleanly via backup rename.
+	if err := os.Remove(paths.UserConfigPath("ari")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(paths.UserConfigPath("ari"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetUserList("ari", "rollback-me", config.ListDef{}, &config.ListFile{Block: []string{"rb.example"}}); err == nil {
+		t.Fatal("expected SetUserList to fail when config.yml target is a directory")
+	}
+	if _, err := os.Stat(filepath.Join(paths.UserListsDir("ari"), "rollback-me.yml")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected rollback-me.yml removed on config.yml write failure, err=%v", err)
+	}
+	if err := s.SetUserList("ari", "shared-base", config.ListDef{}, &config.ListFile{Block: []string{"replaced.example"}}); err == nil {
+		t.Fatal("expected SetUserList overwrite to fail when config.yml target is a directory")
+	}
+	restored, err := os.ReadFile(filepath.Join(paths.UserListsDir("ari"), "shared-base.yml"))
+	if err != nil || !strings.Contains(string(restored), "keep.example") || strings.Contains(string(restored), "replaced.example") {
+		t.Fatalf("expected original shared-base.yml restored on rollback, got (%q, %v)", string(restored), err)
+	}
+	// Confirm no leftover hidden backup files remain.
+	listEntries, err := os.ReadDir(paths.UserListsDir("ari"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, de := range listEntries {
+		if strings.Contains(de.Name(), ".bak.") {
+			t.Fatalf("unexpected leftover backup file %q", de.Name())
+		}
+	}
+}
+
+func TestNewWatcherReconcilesUserListChangesBeforeStart(t *testing.T) {
+	paths := testPaths(t)
+	s, err := Open(paths, Options{AutoSeedConfig: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, err := s.CreateInvite(InviteNew, "ari", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.CompleteInviteRegistration(inv.Hash, "", "", samplePasskey("pk1", "Mac")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetUserList("ari", "custom", config.ListDef{}, &config.ListFile{Block: []string{"before.example"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	var notifications atomic.Int32
+	s.SetOnChange(func() { notifications.Add(1) })
+
+	// Modify lists/custom.yml externally BEFORE NewWatcher installs watches.
+	listPath := filepath.Join(paths.UserListsDir("ari"), "custom.yml")
+	if err := os.WriteFile(listPath, []byte("block:\n  - edited-before-watch.example\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	w, err := NewWatcher(s, 20*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = w.Close() }()
+
+	if notifications.Load() != 1 {
+		t.Fatalf("expected NewWatcher to notify on pre-watch user list edit, notifications=%d", notifications.Load())
 	}
 }

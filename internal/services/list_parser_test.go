@@ -149,3 +149,56 @@ func TestParseListHostsAliasesAndLimits(t *testing.T) {
 		t.Fatal("accepted a list without a valid hostname")
 	}
 }
+
+func TestLoadUserListFileConfinement(t *testing.T) {
+	base := t.TempDir()
+	userListsDir := filepath.Join(base, "ari", "lists")
+	if err := os.MkdirAll(userListsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(userListsDir, "focus.yml"), []byte("block:\n  - youtube.com\nallow:\n  - music.youtube.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Non-YAML hosts file with .yml extension must fail YAML parsing.
+	if err := os.WriteFile(filepath.Join(userListsDir, "not-yaml.yml"), []byte("0.0.0.0 bad.example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Outside secret file + symlink escaping userListsDir.
+	outsideFile := filepath.Join(base, "outside.yml")
+	if err := os.WriteFile(outsideFile, []byte("block:\n  - secret.example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(userListsDir, "escape-abs.yml")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../outside.yml", filepath.Join(userListsDir, "escape-rel.yml")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Both ./lists/focus.yml and lists/focus.yml load cleanly.
+	want := []ListRule{
+		{Domain: "youtube.com", Allowed: false},
+		{Domain: "music.youtube.com", Allowed: true},
+	}
+	for _, src := range []string{"./lists/focus.yml", "lists/focus.yml"} {
+		got, err := LoadUserListFile(userListsDir, src)
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("LoadUserListFile(%q) = (%v, %v), want (%v, nil)", src, got, err, want)
+		}
+	}
+
+	// Escaping symlinks, traversal, subdirectories, non-.yml, and non-YAML formats must all fail.
+	for _, bad := range []string{
+		"./lists/escape-abs.yml",
+		"./lists/escape-rel.yml",
+		"./lists/not-yaml.yml",
+		"./lists/../outside.yml",
+		"./lists/sub/focus.yml",
+		"./lists/focus.hosts",
+		outsideFile,
+	} {
+		if _, err := LoadUserListFile(userListsDir, bad); err == nil {
+			t.Errorf("LoadUserListFile(%q) succeeded, want error", bad)
+		}
+	}
+}

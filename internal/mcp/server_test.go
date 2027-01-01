@@ -237,6 +237,23 @@ func TestMCPToolInventoryAndOnboardingPrompt(t *testing.T) {
 	env := newMCPTestEnv(t)
 	sess := env.connect(t, env.ariTok)
 
+	// Verify initialize handshake returns canonical blkhole ServerOptions.Instructions.
+	initRes := sess.InitializeResult()
+	if initRes == nil || initRes.Instructions == "" {
+		t.Fatalf("expected non-empty InitializeResult.Instructions, got %+v", initRes)
+	}
+	for _, want := range []string{
+		"blkhole",
+		`storage: "file"`,
+		"ASCII QR",
+		"onboarding",
+		"https://blkhole.example/",
+	} {
+		if !strings.Contains(initRes.Instructions, want) {
+			t.Fatalf("InitializeResult.Instructions missing %q", want)
+		}
+	}
+
 	// Verify exact set of 13 surgical non-destructive tools.
 	toolsRes, err := sess.ListTools(context.Background(), nil)
 	if err != nil {
@@ -267,7 +284,7 @@ func TestMCPToolInventoryAndOnboardingPrompt(t *testing.T) {
 		t.Fatalf("registered tools = %v, want %v", gotNames, wantNames)
 	}
 
-	// Verify /onboarding prompt is listed and retrievable.
+	// Verify /onboarding prompt is listed, strips YAML frontmatter, injects session context, and enforces cadence.
 	promptsRes, err := sess.ListPrompts(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("ListPrompts: %v", err)
@@ -283,8 +300,28 @@ func TestMCPToolInventoryAndOnboardingPrompt(t *testing.T) {
 		t.Fatal("expected onboarding prompt message")
 	}
 	tc, ok := getPromptRes.Messages[0].Content.(*sdkmcp.TextContent)
-	if !ok || !strings.Contains(tc.Text, "get_config") || !strings.Contains(tc.Text, "add_device") || !strings.Contains(tc.Text, "get_logs") {
-		t.Fatalf("unexpected onboarding prompt text: %+v", getPromptRes.Messages[0].Content)
+	if !ok {
+		t.Fatalf("unexpected onboarding prompt content: %+v", getPromptRes.Messages[0].Content)
+	}
+	if strings.Contains(tc.Text, "\nname: onboarding\n") || strings.HasPrefix(tc.Text, "---") {
+		t.Fatalf("onboarding prompt should not leak YAML frontmatter: %q", tc.Text[:min(len(tc.Text), 120)])
+	}
+	for _, want := range []string{
+		"- User: ari",
+		"- Web setup page: https://blkhole.example/",
+		"one step and one question per turn",
+		"get_config",
+		"set_timezone",
+		"add_device",
+		"set_baseline",
+		"set_list",
+		"set_schedule",
+		"get_logs",
+		"check_domain",
+	} {
+		if !strings.Contains(tc.Text, want) {
+			t.Fatalf("onboarding prompt missing %q", want)
+		}
 	}
 }
 
@@ -459,13 +496,47 @@ func TestMCPAllToolsAndTenantIsolation(t *testing.T) {
 	}
 
 	// 7. Logs tools: get_logs, get_stats, query_logs + cross-user isolation with bob.
-	env.logs.Enqueue("ari", "iphone", "ads.example.com", true)
-	env.logs.Enqueue("ari", "iphone", "docs.example.com", false)
-	env.logs.Enqueue("bob", "bob-phone", "bob-private.example", false)
+	env.logs.Enqueue("ari", 0, "iphone", "ads.example.com", true, "ads", "baseline", "example.com")
+	env.logs.Enqueue("ari", 0, "iphone", "docs.example.com", false, "", "", "")
+	env.logs.Enqueue("bob", 0, "bob-phone", "bob-private.example", false, "", "", "")
 
-	_, logsOut := callToolJSON[getLogsOutput](t, ari, "get_logs", map[string]any{"device": "iphone"})
+	logsRes, logsOut := callToolJSON[getLogsOutput](t, ari, "get_logs", map[string]any{"device": "iphone"})
 	if logsOut.Count != 2 {
 		t.Fatalf("ari get_logs count = %d, want 2", logsOut.Count)
+	}
+	// Verify rule context is present on matched entries and omitted (omitempty) on unmatched allowed entries.
+	var rawLogs struct {
+		Entries []map[string]any `json:"entries"`
+	}
+	for _, c := range logsRes.Content {
+		if tc, ok := c.(*sdkmcp.TextContent); ok {
+			if err := json.Unmarshal([]byte(tc.Text), &rawLogs); err != nil {
+				t.Fatalf("unmarshal raw get_logs JSON: %v", err)
+			}
+			break
+		}
+	}
+	seenDomains := map[string]int{}
+	for _, entry := range rawLogs.Entries {
+		domain, _ := entry["domain"].(string)
+		seenDomains[domain]++
+		switch domain {
+		case "ads.example.com":
+			if entry["list"] != "ads" || entry["source"] != "baseline" || entry["rule"] != "example.com" {
+				t.Fatalf("blocked entry missing rule context: %+v", entry)
+			}
+		case "docs.example.com":
+			for _, field := range []string{"list", "source", "rule"} {
+				if _, exists := entry[field]; exists {
+					t.Fatalf("unmatched allowed entry should omit %q via omitempty: %+v", field, entry)
+				}
+			}
+		default:
+			t.Fatalf("unexpected get_logs entry: %+v", entry)
+		}
+	}
+	if seenDomains["ads.example.com"] != 1 || seenDomains["docs.example.com"] != 1 {
+		t.Fatalf("expected one get_logs entry per fixture domain, got %v", seenDomains)
 	}
 	_, statsOut := callToolJSON[querylog.StatsResult](t, ari, "get_stats", map[string]any{"group_by": "domain"})
 	if statsOut.TotalQueries != 2 || statsOut.BlockedTotal != 1 || statsOut.Timezone != "Europe/Berlin" {
@@ -566,5 +637,139 @@ func TestMCPLocalhostAndPortModeSuppressesTLSAndAppleProfiles(t *testing.T) {
 				t.Fatalf("android in local mode advertised DoT/DoQ: %+v", androidOut)
 			}
 		})
+	}
+}
+
+func TestMCPFileBackedUserLists(t *testing.T) {
+	env := newMCPTestEnv(t)
+	ari := env.connect(t, env.ariTok)
+
+	_, _ = callToolJSON[deviceSetupOutput](t, ari, "add_device", map[string]any{
+		"name": "macbook",
+		"os":   "macos",
+	})
+
+	// 1. Validation: storage="file" rejects remote source, empty rules, and invalid storage values.
+	for _, args := range []map[string]any{
+		{"name": "bad", "storage": "file", "source": "https://example.com/list.txt", "block": []string{"a.example"}},
+		{"name": "bad", "storage": "file"},
+		{"name": "bad", "storage": "disk", "block": []string{"a.example"}},
+	} {
+		res, _ := ari.CallTool(context.Background(), &sdkmcp.CallToolParams{
+			Name:      "set_list",
+			Arguments: args,
+		})
+		if !res.IsError {
+			t.Fatalf("expected set_list to reject args %+v", args)
+		}
+	}
+
+	// 2. Create a file-backed user list via MCP.
+	_, fileOut := callToolJSON[setListOutput](t, ari, "set_list", map[string]any{
+		"name":    "deep-work",
+		"storage": "file",
+		"block":   []string{"youtube.com", "reddit.com"},
+		"allow":   []string{"music.youtube.com"},
+	})
+	if fileOut.Name != "deep-work" || fileOut.List.Storage != "file" || fileOut.List.Source != "" ||
+		!slices.Equal(fileOut.List.Block, []string{"youtube.com", "reddit.com"}) ||
+		!slices.Equal(fileOut.List.Allow, []string{"music.youtube.com"}) {
+		t.Fatalf("unexpected set_list(file) output: %+v", fileOut)
+	}
+
+	// Verify file exists at config/users/ari/lists/deep-work.yml (0600).
+	listFilePath := filepath.Join(env.store.Paths().UserListsDir("ari"), "deep-work.yml")
+	if info, err := os.Stat(listFilePath); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("lists/deep-work.yml stat err=%v perms=%v", err, info)
+	}
+
+	// Also add an inline list so get_config exercises inline and file views.
+	_, inlineOut := callToolJSON[setListOutput](t, ari, "set_list", map[string]any{
+		"name":  "quick",
+		"block": []string{"quick.example"},
+	})
+	if inlineOut.List.Storage != "inline" || inlineOut.List.Source != "" {
+		t.Fatalf("unexpected inline set_list output: %+v", inlineOut)
+	}
+
+	// 3. get_config returns storage="file" + loaded block/allow rules without leaking host paths.
+	_, cfgOut := callToolJSON[getConfigOutput](t, ari, "get_config", nil)
+	dwView, ok := cfgOut.Config.Lists["deep-work"]
+	if !ok || dwView.Storage != "file" || dwView.Source != "" ||
+		!slices.Equal(dwView.Block, []string{"youtube.com", "reddit.com"}) ||
+		!slices.Equal(dwView.Allow, []string{"music.youtube.com"}) {
+		t.Fatalf("unexpected get_config view for deep-work: %+v", dwView)
+	}
+	if qView, ok := cfgOut.Config.Lists["quick"]; !ok || qView.Storage != "inline" {
+		t.Fatalf("unexpected get_config view for quick: %+v", qView)
+	}
+
+	// 4. Enable deep-work in baseline and verify live DNS snapshot evaluation via check_domain.
+	_, _ = callToolJSON[setBaselineOutput](t, ari, "set_baseline", map[string]any{
+		"lists": []string{"deep-work"},
+	})
+	_, chkBlock := callToolJSON[checkDomainOutput](t, ari, "check_domain", map[string]any{
+		"domain": "youtube.com",
+		"device": "macbook",
+	})
+	if len(chkBlock.Results) != 1 || !chkBlock.Results[0].Blocked || chkBlock.Results[0].ListName != "deep-work" {
+		t.Fatalf("expected youtube.com blocked by deep-work, got %+v", chkBlock)
+	}
+	_, chkAllow := callToolJSON[checkDomainOutput](t, ari, "check_domain", map[string]any{
+		"domain": "music.youtube.com",
+		"device": "macbook",
+	})
+	if len(chkAllow.Results) != 1 || chkAllow.Results[0].Blocked {
+		t.Fatalf("expected music.youtube.com allowed by deep-work, got %+v", chkAllow)
+	}
+
+	// 5. delete_list refuses while referenced by baseline (file stays on disk).
+	delErr, _ := ari.CallTool(context.Background(), &sdkmcp.CallToolParams{
+		Name:      "delete_list",
+		Arguments: map[string]any{"name": "deep-work"},
+	})
+	if !delErr.IsError {
+		t.Fatal("expected delete_list to fail while deep-work is in baseline")
+	}
+	if _, err := os.Stat(listFilePath); err != nil {
+		t.Fatalf("lists/deep-work.yml should remain after rejected delete: %v", err)
+	}
+
+	// 6. Switching deep-work from storage="file" to storage="inline" cleans up lists/deep-work.yml and updates snapshot.
+	_, switched := callToolJSON[setListOutput](t, ari, "set_list", map[string]any{
+		"name":    "deep-work",
+		"storage": "inline",
+		"block":   []string{"news.example"},
+	})
+	if switched.List.Storage != "inline" {
+		t.Fatalf("expected switched storage=inline, got %+v", switched)
+	}
+	if _, err := os.Stat(listFilePath); !os.IsNotExist(err) {
+		t.Fatalf("expected lists/deep-work.yml deleted when switching to inline, err=%v", err)
+	}
+	_, chkAfterSwitch := callToolJSON[checkDomainOutput](t, ari, "check_domain", map[string]any{
+		"domain": "news.example",
+		"device": "macbook",
+	})
+	if len(chkAfterSwitch.Results) != 1 || !chkAfterSwitch.Results[0].Blocked {
+		t.Fatalf("expected news.example blocked after switching deep-work to inline, got %+v", chkAfterSwitch)
+	}
+
+	// 7. Recreate as file-backed, clear baseline, then delete_list removes both config entry and YAML file.
+	_, _ = callToolJSON[setListOutput](t, ari, "set_list", map[string]any{
+		"name":    "deep-work",
+		"storage": "file",
+		"block":   []string{"youtube.com"},
+	})
+	if _, err := os.Stat(listFilePath); err != nil {
+		t.Fatalf("lists/deep-work.yml not recreated: %v", err)
+	}
+	_, _ = callToolJSON[setBaselineOutput](t, ari, "set_baseline", map[string]any{"lists": []string{}})
+	_, delOK := callToolJSON[deleteListOutput](t, ari, "delete_list", map[string]any{"name": "deep-work"})
+	if delOK.Deleted != "deep-work" {
+		t.Fatalf("unexpected delete_list output: %+v", delOK)
+	}
+	if _, err := os.Stat(listFilePath); !os.IsNotExist(err) {
+		t.Fatalf("expected lists/deep-work.yml deleted by delete_list, err=%v", err)
 	}
 }

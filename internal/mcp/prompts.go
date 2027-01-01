@@ -1,57 +1,45 @@
 package mcp
 
 import (
-	"bytes"
 	"context"
-	_ "embed"
 	"fmt"
 	"strings"
-	"text/template"
 
+	"github.com/blkhole-sh/blkhole/agent"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
-
-//go:embed onboarding.md.tmpl
-var onboardingPromptSource string
-
-var onboardingPromptTemplate = template.Must(template.New("onboarding").Parse(onboardingPromptSource))
-
-type onboardingPromptData struct {
-	Username string
-	SetupURL string
-}
 
 // registerPrompts registers the /onboarding MCP prompt on srv.
 func (rt *runtime) registerPrompts(srv *sdkmcp.Server) {
 	srv.AddPrompt(&sdkmcp.Prompt{
 		Name:        "onboarding",
 		Title:       "blkhole Onboarding",
-		Description: "Guided 5-step setup for timezone, devices, blocklists, schedules, and live DNS verification.",
+		Description: "Calm, one-step-at-a-time setup for timezone, devices, blocklists, schedules, and live DNS verification.",
 	}, rt.handleOnboardingPrompt)
 }
 
-// handleOnboardingPrompt renders the 5-step onboarding prompt for the connected agent.
+// handleOnboardingPrompt renders the canonical onboarding skill with live session context.
 func (rt *runtime) handleOnboardingPrompt(ctx context.Context, _ *sdkmcp.GetPromptRequest) (*sdkmcp.GetPromptResult, error) {
 	username, _ := authenticatedUsername(ctx)
-	setupURL := rt.externalURL("/")
-	if setupURL == "/" {
+	setupURL := rt.setupURL()
+	if setupURL == "" {
 		setupURL = "the blkhole web setup page"
 	}
 
-	var buf bytes.Buffer
-	if err := onboardingPromptTemplate.Execute(&buf, onboardingPromptData{
-		Username: username,
-		SetupURL: setupURL,
-	}); err != nil {
-		return nil, fmt.Errorf("render onboarding prompt: %w", err)
+	var b strings.Builder
+	b.WriteString("Session context:\n")
+	if username != "" {
+		fmt.Fprintf(&b, "- User: %s\n", username)
 	}
+	fmt.Fprintf(&b, "- Web setup page: %s\n\n", setupURL)
+	b.WriteString(agent.OnboardingPrompt())
 
 	return &sdkmcp.GetPromptResult{
-		Description: "Guided 5-step blkhole onboarding flow",
+		Description: "Calm, one-step-at-a-time blkhole onboarding",
 		Messages: []*sdkmcp.PromptMessage{
 			{
 				Role:    "user",
-				Content: &sdkmcp.TextContent{Text: strings.TrimRight(buf.String(), "\n")},
+				Content: &sdkmcp.TextContent{Text: b.String()},
 			},
 		},
 	}, nil

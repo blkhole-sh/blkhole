@@ -62,7 +62,7 @@ The server provides an `onboarding` prompt (typically invoked as `/onboarding`).
 
 | Tool | Arguments | Purpose |
 |---|---|---|
-| `get_config` | — | Returns user config, inherited global lists/baseline, and server capabilities. |
+| `get_config` | — | Returns user config (including list `storage` mode and file-backed `block`/`allow` rules without exposing host paths), inherited global lists/baseline, and server capabilities. |
 | `get_device_setup` | `name` | Returns DoH/DoT/DoQ endpoints, `/api/ca.cer`, OS setup steps, and 5-minute Apple profile/QR links. |
 | `check_domain` | `domain`, `device?` | Tests a domain against the live DNS snapshot and reports the matching list and rule. |
 
@@ -72,8 +72,8 @@ The server provides an `onboarding` prompt (typically invoked as `/onboarding`).
 |---|---|---|
 | `set_timezone` | `timezone` | Updates `settings.timezone` (IANA validated). |
 | `add_device` | `name`, `os` | Adds a device (`macos`, `ios`, `android`, `linux`, `windows`, `other`) and returns setup details. |
-| `set_list` | `name`, `source?`, `block?`, `allow?` | Creates or replaces a user list (HTTPS URLs with SSRF checks and/or inline domains). |
-| `delete_list` | `name` | Deletes a user list if not referenced by baseline or schedules. |
+| `set_list` | `name`, `storage?`, `source?`, `block?`, `allow?` | Creates or replaces a user list (`storage: "inline"` default for inline rules or HTTPS URLs with SSRF checks; `storage: "file"` for a per-user YAML list file under `config/users/<name>/lists/`). |
+| `delete_list` | `name` | Deletes a user list (and its managed YAML list file if unreferenced); fails if still referenced by baseline or schedules. |
 | `set_baseline` | `lists?`, `inherit?` | Sets baseline lists, disables baseline with `[]`, or restores global inheritance with `inherit: true`. |
 | `set_schedule` | `name`, `devices`, `lists`, `when`, `enabled?` | Creates or updates a schedule (`devices` is `"all"` or a list of device names). |
 | `delete_schedule` | `name` | Deletes a schedule. |
@@ -102,7 +102,7 @@ MCP never exposes destructive or security-sensitive actions. These require a Pas
 When the `duckdb` CLI is installed (included in the `duckdb` and `full` Docker targets), `query_logs` exposes a read-only view over your Parquet files:
 
 ```text
-logs(ts TIMESTAMP, device VARCHAR, domain VARCHAR, blocked BOOLEAN)
+logs(ts TIMESTAMP, device VARCHAR, domain VARCHAR, blocked BOOLEAN, list VARCHAR, source VARCHAR, rule VARCHAR)
 ```
 
 Each query runs in an isolated in-memory process with a 5-second timeout, 128 MB RAM limit, 2 threads, 500-row cap, 1 MiB output limit, and file access locked strictly to your own log directory.

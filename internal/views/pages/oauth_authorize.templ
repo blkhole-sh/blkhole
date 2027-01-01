@@ -1,0 +1,81 @@
+package pages
+
+import (
+	"github.com/blkhole-sh/blkhole/internal/views/layouts"
+	"github.com/blkhole-sh/blkhole/internal/views/ui"
+)
+
+// OAuthAuthorizeParams carries the hidden OAuth 2.1 consent form parameters.
+type OAuthAuthorizeParams struct {
+	ClientID            string
+	RedirectURI         string
+	ResponseType        string
+	CodeChallenge       string
+	CodeChallengeMethod string
+	Scope               string
+	State               string
+	Resource            string
+}
+
+// OAuthAuthorizeData configures the OAuth 2.1 login, consent, or error view.
+type OAuthAuthorizeData struct {
+	Page        layouts.PageProps
+	Step        string // "login", "consent", or "error"
+	ClientName  string
+	Username    string
+	LoginPrefix string
+	ReturnURL   string
+	CSRFToken   string
+	Params      OAuthAuthorizeParams
+	Error       string
+}
+
+templ OAuthAuthorize(data OAuthAuthorizeData) {
+	@layouts.Page(data.Page) {
+		switch data.Step {
+			case "error":
+				<h1 class="font-display text-2xl">Can’t authorize that request.</h1>
+				if data.Error != "" {
+					<p role="alert" class="mt-5 text-sm text-zinc-500">{ data.Error }</p>
+				}
+			case "login":
+				<form
+					data-wa="assertion"
+					data-begin="/api/login/{username}/begin"
+					data-finish="/api/login/{username}/finish"
+					data-username-input="#oauth-username"
+					data-redirect={ data.ReturnURL }
+					class="w-full"
+				>
+					<h1 class="font-display text-2xl">{ "Sign in to connect " + data.ClientName + "." }</h1>
+					<p class="mt-6 font-mono text-sm text-black">
+						@ui.UsernameInput("oauth-username", data.LoginPrefix)
+					</p>
+					<button type="submit" class="sr-only">Continue</button>
+				</form>
+			case "consent":
+				<form method="post" action="/oauth/authorize" class="w-full">
+					<h1 class="font-display text-2xl">{ "Allow " + data.ClientName + "?" }</h1>
+					<input type="hidden" name="csrf_token" value={ data.CSRFToken }/>
+					<input type="hidden" name="client_id" value={ data.Params.ClientID }/>
+					<input type="hidden" name="redirect_uri" value={ data.Params.RedirectURI }/>
+					<input type="hidden" name="response_type" value={ data.Params.ResponseType }/>
+					<input type="hidden" name="code_challenge" value={ data.Params.CodeChallenge }/>
+					<input type="hidden" name="code_challenge_method" value={ data.Params.CodeChallengeMethod }/>
+					<input type="hidden" name="scope" value={ data.Params.Scope }/>
+					if data.Params.State != "" {
+						<input type="hidden" name="state" value={ data.Params.State }/>
+					}
+					if data.Params.Resource != "" {
+						<input type="hidden" name="resource" value={ data.Params.Resource }/>
+					}
+					<p class="mt-5 text-sm text-zinc-500">
+						Signed in as <span class="text-black">{ data.Username }</span>.{ " " }
+						<button type="submit" name="decision" value="approve" class="inline p-0 border-0 bg-transparent text-black underline underline-offset-4 cursor-pointer">Approve</button>
+						{ " or " }
+						<button type="submit" name="decision" value="deny" class="inline p-0 border-0 bg-transparent text-zinc-500 hover:text-black cursor-pointer">deny</button>.
+					</p>
+				</form>
+		}
+	}
+}

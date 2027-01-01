@@ -1,0 +1,46 @@
+package partials
+
+import "github.com/blkhole-sh/blkhole/internal/views/ui"
+
+// MCPData holds view data for the MCP setup section.
+type MCPData struct {
+	MCPURL        string
+	RevealedToken string
+	Snippet       string
+	Error         string
+	Open          bool
+}
+
+templ MCP(data MCPData) {
+	@ui.Section("section-mcp", "heading-mcp", "MCP", data.Open, nil) {
+		<p class="text-zinc-500">Add a remote Streamable HTTP MCP server in your agent using this URL and Bearer token.</p>
+		@ui.MCPDetails(ui.MCPDetailsProps{
+			URLID:        "mcp-url",
+			URL:          data.MCPURL,
+			TokenID:      "mcp-token",
+			Token:        data.RevealedToken,
+			ShowTokenBox: data.RevealedToken != "",
+			SnippetID:    "mcp-snippet",
+			Snippet:      data.Snippet,
+		})
+		if data.Error != "" {
+			<p role="alert" class="text-xs text-zinc-500">{ data.Error }</p>
+		}
+		<p data-confirm-hide class="text-zinc-500">
+			Need a fresh key?{ " " }
+			@ui.TextButton("Regenerate token", templ.Attributes{"data-confirm-open": "confirm-regen-mcp"})
+			.
+		</p>
+		<p id="confirm-regen-mcp" hidden class="text-zinc-500">
+			Your current MCP token stops working immediately.{ " " }
+			@ui.TextButton("Confirm", templ.Attributes{
+				"hx-post":   "/setup/mcp/regenerate",
+				"hx-target": "#section-mcp",
+				"hx-swap":   "outerHTML",
+			})
+			{ " or " }
+			@ui.MutedButton("cancel", templ.Attributes{"data-confirm-cancel": "confirm-regen-mcp"})
+			.
+		</p>
+	}
+}

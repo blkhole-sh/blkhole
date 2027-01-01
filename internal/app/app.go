@@ -70,8 +70,9 @@ func initBlockIPs(cfg *Config) services.BlockIPs {
 func newApp(cfg *Config, st *store.Store) (*App, error) {
 	blocker := services.NewContentBlocker(st, nil)
 	ql := querylog.NewEngine(querylog.Options{
-		LogsDir:    cfg.Paths.LogsDir,
-		UserExists: st.UserExists,
+		LogsDir:        cfg.Paths.LogsDir,
+		UserExists:     st.UserExists,
+		UserAccountGen: st.UserAccountGen,
 		RetentionDays: func() int {
 			return st.GlobalConfig().Settings.EffectiveLogRetentionDays()
 		},
@@ -94,10 +95,6 @@ func newApp(cfg *Config, st *store.Store) (*App, error) {
 		return nil, fmt.Errorf("initialize auth service: %w", err)
 	}
 
-	renderer, err := views.NewRenderer()
-	if err != nil {
-		return nil, fmt.Errorf("initialize views: %w", err)
-	}
 	rev := buildRevision()
 	quoteCtrl := controllers.NewQuoteController()
 
@@ -111,13 +108,11 @@ func newApp(cfg *Config, st *store.Store) (*App, error) {
 		Domain:   cfg.Domain,
 		Port:     cfg.Port,
 		Revision: rev,
-		Renderer: renderer,
 	})
 	webCtrl := controllers.NewWebController(st, authSvc, quoteCtrl, controllers.WebControllerConfig{
 		BaseURL:    cfg.BaseURL(),
 		Domain:     cfg.Domain,
 		Revision:   rev,
-		Renderer:   renderer,
 		StaticFS:   views.StaticFS(),
 		DeleteLogs: ql.DeleteUserLogs,
 	})
@@ -141,7 +136,6 @@ func newApp(cfg *Config, st *store.Store) (*App, error) {
 		}
 		oauthCtrl = controllers.NewOAuthController(oauthSvc, authSvc, controllers.OAuthControllerConfig{
 			Revision: rev,
-			Renderer: renderer,
 		})
 		mcpCfg.VerifyOAuthToken = oauthSvc.VerifyAccessToken
 		mcpCfg.ResourceMetadataURL = oauthSvc.ResourceMetadataURL()

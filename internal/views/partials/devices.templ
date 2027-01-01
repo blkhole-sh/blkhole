@@ -1,0 +1,49 @@
+package partials
+
+import "github.com/blkhole-sh/blkhole/internal/views/ui"
+
+// DeviceItem represents a single registered device row.
+type DeviceItem struct {
+	Name string
+	OS   string
+}
+
+// DevicesData holds view data for the Devices setup section.
+type DevicesData struct {
+	Devices []DeviceItem
+	Error   string
+	Open    bool
+}
+
+templ Devices(data DevicesData) {
+	@ui.Section("section-devices", "heading-devices", "Devices", data.Open, nil) {
+		if data.Error != "" {
+			<p role="alert" class="text-xs text-zinc-500">{ data.Error }</p>
+		}
+		if len(data.Devices) == 0 {
+			<p class="text-zinc-500">No devices yet. Add devices via your agent.</p>
+		} else {
+			<ul class="space-y-3">
+				for _, dev := range data.Devices {
+					<li class="space-y-2">
+						<div class="flex items-baseline justify-between gap-4">
+							<span class="font-mono text-black">{ dev.Name + " (" + dev.OS + ")" }</span>
+							@ui.MutedButton("Remove", templ.Attributes{"data-confirm-open": "confirm-dev-" + dev.Name})
+						</div>
+						<p id={ "confirm-dev-" + dev.Name } hidden class="text-xs text-zinc-500">
+							{ "DNS stops immediately for " + dev.Name + ". " }
+							@ui.TextButton("Confirm", templ.Attributes{
+								"hx-delete": "/setup/devices/" + dev.Name,
+								"hx-target": "#section-devices",
+								"hx-swap":   "outerHTML",
+							})
+							{ " or " }
+							@ui.MutedButton("cancel", templ.Attributes{"data-confirm-cancel": "confirm-dev-" + dev.Name})
+							.
+						</p>
+					</li>
+				}
+			</ul>
+		}
+	}
+}

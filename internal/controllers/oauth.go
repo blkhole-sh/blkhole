@@ -15,6 +15,8 @@ import (
 
 	"github.com/blkhole-sh/blkhole/internal/services"
 	"github.com/blkhole-sh/blkhole/internal/views"
+	"github.com/blkhole-sh/blkhole/internal/views/layouts"
+	"github.com/blkhole-sh/blkhole/internal/views/pages"
 )
 
 const (
@@ -36,7 +38,6 @@ type OAuthController interface {
 // OAuthControllerConfig holds dependencies and optional rate-limit overrides.
 type OAuthControllerConfig struct {
 	Revision          string
-	Renderer          *views.Renderer
 	RegisterRateLimit float64 // requests per second per IP (default 10/60)
 	RegisterBurst     int     // burst per IP (default 10)
 	TokenRateLimit    float64 // requests per second per IP (default 30/60)
@@ -47,7 +48,6 @@ type OAuthControllerConfig struct {
 type oauthController struct {
 	oauth           services.OAuthService
 	auth            services.AuthService
-	renderer        *views.Renderer
 	revision        string
 	registerLimiter *ipRateLimiter
 	tokenLimiter    *ipRateLimiter
@@ -55,10 +55,6 @@ type oauthController struct {
 
 // NewOAuthController creates an OAuthController wired to OAuthService and AuthService.
 func NewOAuthController(oauth services.OAuthService, auth services.AuthService, cfg OAuthControllerConfig) OAuthController {
-	renderer := cfg.Renderer
-	if renderer == nil {
-		renderer = views.MustNewRenderer()
-	}
 	regRate := cfg.RegisterRateLimit
 	if regRate <= 0 {
 		regRate = 10.0 / 60.0
@@ -78,23 +74,10 @@ func NewOAuthController(oauth services.OAuthService, auth services.AuthService, 
 	return &oauthController{
 		oauth:           oauth,
 		auth:            auth,
-		renderer:        renderer,
 		revision:        cfg.Revision,
 		registerLimiter: newIPRateLimiter(regRate, regBurst, cfg.Now),
 		tokenLimiter:    newIPRateLimiter(tokRate, tokBurst, cfg.Now),
 	}
-}
-
-type oauthAuthorizePageData struct {
-	basePageData
-	Step       string // "login", "consent", or "error"
-	ClientName string
-	Username   string
-	Scope      string
-	ReturnURL  string
-	CSRFToken  string
-	Params     services.OAuthAuthorizeParams
-	Error      string
 }
 
 type oauthErrorResponse struct {
@@ -184,7 +167,7 @@ func (c *oauthController) AuthorizeGet(w http.ResponseWriter, r *http.Request) {
 
 	params, dupErr := extractAuthorizeParams(r.URL.Query())
 	if dupErr != nil {
-		c.renderAuthorizeError(w, http.StatusBadRequest, dupErr.Error())
+		c.renderAuthorizeError(w, r, http.StatusBadRequest, dupErr.Error())
 		return
 	}
 
@@ -196,31 +179,39 @@ func (c *oauthController) AuthorizeGet(w http.ResponseWriter, r *http.Request) {
 
 	session, sessionCookie, authed := c.authenticatedSession(r)
 	if !authed {
-		c.renderer.RenderPage(w, http.StatusOK, "oauth_authorize.html", oauthAuthorizePageData{
-			basePageData: basePageData{Revision: c.revision, NeedsJS: true},
-			Step:         "login",
-			ClientName:   client.ClientName,
-			Scope:        normalized.Scope,
-			ReturnURL:    canonicalAuthorizeURL(normalized),
-		})
+		views.Render(w, r, http.StatusOK, pages.OAuthAuthorize(pages.OAuthAuthorizeData{
+			Page:        layouts.PageProps{Revision: c.revision, NeedsJS: true},
+			Step:        "login",
+			ClientName:  client.ClientName,
+			LoginPrefix: c.loginPrefix(r),
+			ReturnURL:   canonicalAuthorizeURL(normalized),
+		}))
 		return
 	}
 
 	csrfToken, err := c.oauth.IssueCSRFToken(sessionCookie, normalized)
 	if err != nil {
-		c.renderAuthorizeError(w, http.StatusInternalServerError, "failed to prepare authorization form")
+		c.renderAuthorizeError(w, r, http.StatusInternalServerError, "failed to prepare authorization form")
 		return
 	}
 
-	c.renderer.RenderPage(w, http.StatusOK, "oauth_authorize.html", oauthAuthorizePageData{
-		basePageData: basePageData{Revision: c.revision, NeedsJS: false},
-		Step:         "consent",
-		ClientName:   client.ClientName,
-		Username:     session.Username,
-		Scope:        normalized.Scope,
-		CSRFToken:    csrfToken,
-		Params:       normalized,
-	})
+	views.Render(w, r, http.StatusOK, pages.OAuthAuthorize(pages.OAuthAuthorizeData{
+		Page:       layouts.PageProps{Revision: c.revision, NeedsJS: false},
+		Step:       "consent",
+		ClientName: client.ClientName,
+		Username:   session.Username,
+		CSRFToken:  csrfToken,
+		Params: pages.OAuthAuthorizeParams{
+			ClientID:            normalized.ClientID,
+			RedirectURI:         normalized.RedirectURI,
+			ResponseType:        normalized.ResponseType,
+			CodeChallenge:       normalized.CodeChallenge,
+			CodeChallengeMethod: normalized.CodeChallengeMethod,
+			Scope:               normalized.Scope,
+			State:               normalized.State,
+			Resource:            normalized.Resource,
+		},
+	}))
 }
 
 // AuthorizePost verifies the session and CSRF token, then issues a single-use
@@ -230,19 +221,19 @@ func (c *oauthController) AuthorizePost(w http.ResponseWriter, r *http.Request) 
 
 	r.Body = http.MaxBytesReader(w, r.Body, maxOAuthBodyBytes)
 	if err := r.ParseForm(); err != nil {
-		c.renderAuthorizeError(w, http.StatusBadRequest, "invalid form submission")
+		c.renderAuthorizeError(w, r, http.StatusBadRequest, "invalid form submission")
 		return
 	}
 
 	session, sessionCookie, authed := c.authenticatedSession(r)
 	if !authed {
-		c.renderAuthorizeError(w, http.StatusUnauthorized, "Your session expired. Restart authorization from your client.")
+		c.renderAuthorizeError(w, r, http.StatusUnauthorized, "Your session expired. Restart authorization from your client.")
 		return
 	}
 
 	params, dupErr := extractAuthorizeParams(r.PostForm)
 	if dupErr != nil {
-		c.renderAuthorizeError(w, http.StatusBadRequest, dupErr.Error())
+		c.renderAuthorizeError(w, r, http.StatusBadRequest, dupErr.Error())
 		return
 	}
 
@@ -253,7 +244,7 @@ func (c *oauthController) AuthorizePost(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if !c.oauth.VerifyCSRFToken(r.PostFormValue("csrf_token"), sessionCookie, normalized) {
-		c.renderAuthorizeError(w, http.StatusForbidden, "Invalid or expired consent request. Restart authorization from your client.")
+		c.renderAuthorizeError(w, r, http.StatusForbidden, "Invalid or expired consent request. Restart authorization from your client.")
 		return
 	}
 
@@ -264,7 +255,7 @@ func (c *oauthController) AuthorizePost(w http.ResponseWriter, r *http.Request) 
 
 	code, err := c.oauth.CreateAuthorizationCode(session, normalized)
 	if err != nil {
-		c.renderAuthorizeError(w, http.StatusUnauthorized, "Your session is no longer valid. Restart authorization from your client.")
+		c.renderAuthorizeError(w, r, http.StatusUnauthorized, "Your session is no longer valid. Restart authorization from your client.")
 		return
 	}
 
@@ -373,21 +364,33 @@ func (c *oauthController) handleAuthorizeValidationError(w http.ResponseWriter, 
 	var oaErr *services.OAuthError
 	if errors.As(err, &oaErr) {
 		if oaErr.Direct || params.RedirectURI == "" {
-			c.renderAuthorizeError(w, http.StatusBadRequest, oaErr.Description)
+			c.renderAuthorizeError(w, r, http.StatusBadRequest, oaErr.Description)
 			return
 		}
 		http.Redirect(w, r, buildRedirectWithError(params.RedirectURI, oaErr.Code, oaErr.Description, params.State), http.StatusFound)
 		return
 	}
-	c.renderAuthorizeError(w, http.StatusBadRequest, "invalid authorization request")
+	c.renderAuthorizeError(w, r, http.StatusBadRequest, "invalid authorization request")
 }
 
-func (c *oauthController) renderAuthorizeError(w http.ResponseWriter, status int, msg string) {
-	c.renderer.RenderPage(w, status, "oauth_authorize.html", oauthAuthorizePageData{
-		basePageData: basePageData{Revision: c.revision, NeedsJS: false},
-		Step:         "error",
-		Error:        msg,
-	})
+func (c *oauthController) renderAuthorizeError(w http.ResponseWriter, r *http.Request, status int, msg string) {
+	views.Render(w, r, status, pages.OAuthAuthorize(pages.OAuthAuthorizeData{
+		Page:  layouts.PageProps{Revision: c.revision, NeedsJS: false},
+		Step:  "error",
+		Error: msg,
+	}))
+}
+
+func (c *oauthController) loginPrefix(r *http.Request) string {
+	if issuer := strings.TrimSpace(c.oauth.Issuer()); issuer != "" {
+		if u, err := url.Parse(issuer); err == nil && u.Host != "" {
+			return u.Host + "/"
+		}
+	}
+	if r != nil && r.Host != "" {
+		return r.Host + "/"
+	}
+	return "/"
 }
 
 func setAuthorizeSecurityHeaders(w http.ResponseWriter) {
