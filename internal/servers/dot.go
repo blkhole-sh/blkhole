@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"log"
 	"strings"
+	"time"
 
 	"github.com/blkhole-sh/blkhole/internal/services"
 	"github.com/miekg/dns"
@@ -38,9 +39,11 @@ func deviceHashFromServerName(serverName, domain string) string {
 
 func newDoTServer(resolver services.Resolver, domain string, tlsConfig *tls.Config) *dns.Server {
 	return &dns.Server{
-		Addr:      ":853",
-		Net:       "tcp-tls",
-		TLSConfig: tlsConfig,
+		Addr:         ":853",
+		Net:          "tcp-tls",
+		TLSConfig:    tlsConfig,
+		ReadTimeout:  10 * time.Second,
+		WriteTimeout: 10 * time.Second,
 		Handler: dns.HandlerFunc(func(w dns.ResponseWriter, msg *dns.Msg) {
 			// Get device hash from the connection's TLS SNI
 			deviceHash := deviceHashFromSNI(w, domain)

@@ -12,8 +12,16 @@ import (
 	"github.com/miekg/dns"
 )
 
-// Short TTL on block-page answers so schedule transitions take effect quickly.
-const blockedRecordTTL uint32 = 10
+const (
+	// Short TTL on block-page answers so schedule transitions take effect quickly.
+	blockedRecordTTL uint32 = 10
+	// Fits an IPv6 packet at its minimum MTU.
+	upstreamUDPSize uint16 = 1232
+	// Per-attempt upstream timeout; allows cold recursive lookups (e.g. Unbound + DNSSEC)
+	// while keeping two attempts well inside DoQ/DoT (10s) and DoH (60s) deadlines.
+	defaultUpstreamTimeout  = 2500 * time.Millisecond
+	defaultUpstreamAttempts = 2
+)
 
 // QueryLogSink receives non-blocking DNS query log events (nil disables logging).
 type QueryLogSink interface {
@@ -26,19 +34,23 @@ type Resolver interface {
 }
 
 type resolver struct {
-	contentBlocker ContentBlocker
-	queryLog       QueryLogSink
-	blockIPs       BlockIPs
-	now            func() time.Time
+	contentBlocker   ContentBlocker
+	queryLog         QueryLogSink
+	blockIPs         BlockIPs
+	now              func() time.Time
+	upstreamTimeout  time.Duration
+	upstreamAttempts int
 }
 
 // NewResolver creates a lock-free DNS Resolver backed by ContentBlocker snapshots.
 func NewResolver(contentBlocker ContentBlocker, queryLog QueryLogSink, blockIPs BlockIPs) Resolver {
 	return &resolver{
-		contentBlocker: contentBlocker,
-		queryLog:       queryLog,
-		blockIPs:       blockIPs,
-		now:            time.Now,
+		contentBlocker:   contentBlocker,
+		queryLog:         queryLog,
+		blockIPs:         blockIPs,
+		now:              time.Now,
+		upstreamTimeout:  defaultUpstreamTimeout,
+		upstreamAttempts: defaultUpstreamAttempts,
 	}
 }
 
@@ -93,26 +105,17 @@ func (r *resolver) Resolve(msg *dns.Msg, deviceHash string) (*dns.Msg, error) {
 		r.queryLog.Enqueue(dev.Username, dev.AccountGen, dev.DeviceName, logDomain, false, list, source, rule)
 	}
 
-	// Forward allowed query to the upstream resolver (UDP with TCP fallback on truncation).
+	// Forward allowed query to the upstream resolver with retry and TCP fallback.
 	query := msg.Copy()
-	for query.Id == msg.Id {
-		query.Id = dns.Id()
-	}
-	const udpSize = 1232 // Fits an IPv6 packet at its minimum MTU.
 	upstreamOnlyOPT := query.IsEdns0() == nil
 	if upstreamOnlyOPT {
-		query.SetEdns0(udpSize, false)
+		query.SetEdns0(upstreamUDPSize, false)
 	}
 
 	upstream := snap.Upstream
-	client := dns.Client{UDPSize: udpSize, Timeout: time.Second}
-	res, _, err := client.Exchange(query, upstream)
-	if err == nil && res.Truncated {
-		client.Net = "tcp"
-		res, _, err = client.Exchange(query, upstream)
-	}
+	res, err := r.forwardUpstream(query, msg.Id, upstream)
 	if err != nil {
-		return new(dns.Msg).SetRcode(msg, dns.RcodeServerFailure), fmt.Errorf("failed to forward dns query to upstream server: %w", err)
+		return new(dns.Msg).SetRcode(msg, dns.RcodeServerFailure), err
 	}
 
 	// Strip synthetic OPT record when the caller did not send EDNS0.
@@ -125,6 +128,84 @@ func (r *resolver) Resolve(msg *dns.Msg, deviceHash string) (*dns.Msg, error) {
 	}
 	res.Id = msg.Id
 	return res, nil
+}
+
+// forwardUpstream exchanges query with upstream, retrying once on transport errors or transient SERVFAIL.
+func (r *resolver) forwardUpstream(query *dns.Msg, callerID uint16, upstream string) (*dns.Msg, error) {
+	timeout := r.upstreamTimeout
+	if timeout <= 0 {
+		timeout = defaultUpstreamTimeout
+	}
+	attempts := r.upstreamAttempts
+	if attempts < 1 {
+		attempts = 1
+	}
+
+	var (
+		lastRes       *dns.Msg
+		lastErr       error
+		preferTCPRtry bool
+	)
+	for attempt := 0; attempt < attempts; attempt++ {
+		query.Id = nextUpstreamID(callerID, query.Id)
+
+		if attempt > 0 && preferTCPRtry {
+			// After a UDP failure/timeout, try TCP first to bypass UDP drops, then fall back to UDP.
+			tcpClient := dns.Client{Net: "tcp", Timeout: timeout}
+			res, _, err := tcpClient.Exchange(query, upstream)
+			if err == nil && res != nil {
+				if res.Rcode != dns.RcodeServerFailure || attempt == attempts-1 {
+					return res, nil
+				}
+				lastRes, lastErr = res, nil
+				continue
+			}
+			lastErr = err
+		}
+
+		udpClient := dns.Client{UDPSize: upstreamUDPSize, Timeout: timeout}
+		res, _, err := udpClient.Exchange(query, upstream)
+		if err == nil && res != nil && res.Truncated {
+			tcpClient := dns.Client{Net: "tcp", Timeout: timeout}
+			res, _, err = tcpClient.Exchange(query, upstream)
+		}
+		if err == nil && res != nil {
+			if res.Rcode != dns.RcodeServerFailure || attempt == attempts-1 {
+				return res, nil
+			}
+			lastRes, lastErr = res, nil
+			preferTCPRtry = false
+			continue
+		}
+		lastErr = err
+		preferTCPRtry = true
+	}
+
+	if lastRes != nil {
+		return lastRes, nil
+	}
+	qname, qtype := describeQuestion(query)
+	return nil, fmt.Errorf("failed to forward dns query %s (%s) to upstream %s after %d attempts: %w", qname, qtype, upstream, attempts, lastErr)
+}
+
+func nextUpstreamID(callerID, prevID uint16) uint16 {
+	id := dns.Id()
+	for id == callerID || id == prevID {
+		id = dns.Id()
+	}
+	return id
+}
+
+func describeQuestion(msg *dns.Msg) (name, qtype string) {
+	if msg == nil || len(msg.Question) == 0 {
+		return "<empty>", "NONE"
+	}
+	q := msg.Question[0]
+	qt := dns.TypeToString[q.Qtype]
+	if qt == "" {
+		qt = fmt.Sprintf("TYPE%d", q.Qtype)
+	}
+	return strings.TrimSuffix(q.Name, "."), qt
 }
 
 // blockedResponse returns NXDOMAIN or synthetic A/AAAA records (empty NOERROR for non-address types).

@@ -98,6 +98,9 @@ func (dc *dohController) DNSQuery(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Respond with the DNS message
+	if resp.Rcode == dns.RcodeServerFailure {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	w.Header().Set("Content-Type", "application/dns-message")
 	w.Write(respBytes)
 }
