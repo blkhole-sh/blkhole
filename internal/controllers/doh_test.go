@@ -222,3 +222,20 @@ func TestDOHController_DNSQuery_POST_TooLarge(t *testing.T) {
 		t.Error("read beyond the DNS body limit")
 	}
 }
+
+func TestDOHController_DNSQuery_ServfailNoStore(t *testing.T) {
+	controller := NewDoHController(&MockResolver{
+		ResolveFunc: func(msg *dns.Msg, _ string) (*dns.Msg, error) {
+			return new(dns.Msg).SetRcode(msg, dns.RcodeServerFailure), errors.New("upstream timeout")
+		},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/dns-query", bytes.NewReader(createValidDNSMsg()))
+	w := httptest.NewRecorder()
+	controller.DNSQuery(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	if got := w.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", got)
+	}
+}

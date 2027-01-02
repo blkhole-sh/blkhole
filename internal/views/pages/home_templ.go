@@ -17,6 +17,7 @@ import (
 type HomeData struct {
 	Page     layouts.PageProps
 	MCP      partials.MCPData
+	OAuth    partials.OAuthData
 	Passkeys partials.PasskeysData
 	Devices  partials.DevicesData
 	Logging  partials.LoggingData
@@ -91,6 +92,10 @@ func Home(data HomeData) templ.Component {
 				return templ_7745c5c3_Err
 			}
 			templ_7745c5c3_Err = partials.MCP(data.MCP).Render(ctx, templ_7745c5c3_Buffer)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = partials.OAuth(data.OAuth).Render(ctx, templ_7745c5c3_Buffer)
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}

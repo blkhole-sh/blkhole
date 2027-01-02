@@ -189,9 +189,7 @@ func claudeFiles(url string, src canonicalSources) map[string]string {
 
 ## Claude Web, Desktop, and Mobile (Remote Connector + Project)
 
-> **Prerequisite:** Native remote OAuth 2.1 connectors are tracked in issue #216 and are not yet enabled in this revision (this server currently authenticates `+"`/mcp`"+` via Bearer token only). Until OAuth 2.1 is enabled in standalone HTTPS mode, use Claude Code or another Bearer-token MCP client for live tool access.
-
-1. Once OAuth 2.1 (#216) is enabled on your standalone HTTPS server, add `+"`%s`"+` as a remote MCP connector in Claude Settings.
+1. In standalone HTTPS mode, add `+"`%s`"+` as a remote MCP connector in Claude Settings (leave static auth headers blank—OAuth 2.1 discovery and Passkey consent run automatically; in local HTTP mode, use Claude Code with a Bearer token instead).
 2. Create a Claude Project and paste `+"`project-instructions.md`"+` into the Project instructions.
 3. Ask "set up blkhole" to run onboarding or "verify my blkhole setup" for guided read-only verification.
 `, PlaceholderMCPURL, PlaceholderMCPToken, url, PlaceholderMCPToken, url),
@@ -209,9 +207,7 @@ func chatgptFiles(url string, src canonicalSources) map[string]string {
 
 ## Remote MCP Connector + Project / Custom GPT
 
-> **Prerequisite:** Native remote OAuth 2.1 connectors are tracked in issue #216 and are not yet enabled in this revision (this server currently authenticates `+"`/mcp`"+` via Bearer token only). Until OAuth 2.1 is enabled in standalone HTTPS mode, use a Bearer-token MCP client such as `+"`fx`"+`, Claude Code, or Gemini CLI.
-
-1. Once OAuth 2.1 (#216) is enabled on your standalone HTTPS server, connect `+"`%s`"+` as a remote MCP server in ChatGPT.
+1. In standalone HTTPS mode, connect `+"`%s`"+` as a remote MCP connector in ChatGPT (OAuth 2.1 discovery and Passkey consent run automatically; in local HTTP mode, use a Bearer-token client such as `+"`fx`"+`, Claude Code, or Gemini CLI).
 2. Create a ChatGPT Project or Custom GPT and add `+"`instructions.md`"+` (if a Custom GPT hits the ~8,000-character instruction limit, attach `+"`instructions.md`"+` as a Knowledge file instead).
 3. Ask "set up blkhole" to run onboarding or "verify my blkhole setup" to run MCP checks and receive read-only local diagnostic commands.
 `, url),
@@ -340,7 +336,7 @@ func ClientSetup(id, mcpURL, revealedToken string) (ClientSetupView, bool) {
 		return ClientSetupView{
 			ID:      "claude",
 			Label:   "Claude",
-			Summary: "Claude Code: copy the plugin bundle under agent/clients/claude outside the repo, replace the MCP URL (or download .mcp.json below) and Bearer token. Claude Web/Desktop/Mobile remote connectors require OAuth 2.1 in standalone HTTPS mode (tracked in #216; not yet enabled in this revision).",
+			Summary: "Claude Code: copy agent/clients/claude outside the repo, replace the MCP URL (or download .mcp.json below) and Bearer token. Claude Web/Desktop/Mobile: connect " + url + " via OAuth 2.1 in standalone HTTPS mode and paste the Project instructions.",
 			Artifacts: []ClientArtifact{
 				{ID: "mcp-snippet", Label: "Claude Code (.mcp.json)", Content: strings.TrimRight(files[".mcp.json"], "\n"), File: "mcp.json"},
 				{ID: "mcp-client-prompt", Label: "Claude Project instructions", Content: strings.TrimRight(files["project-instructions.md"], "\n"), File: "project-instructions.md"},
@@ -350,7 +346,7 @@ func ClientSetup(id, mcpURL, revealedToken string) (ClientSetupView, bool) {
 		return ClientSetupView{
 			ID:      "chatgpt",
 			Label:   "ChatGPT",
-			Summary: "ChatGPT remote MCP connectors (" + url + ") require OAuth 2.1 in standalone HTTPS mode (tracked in #216; not yet enabled in this revision—use a Bearer-token client until enabled). Paste or attach these instructions in a ChatGPT Project or Custom GPT.",
+			Summary: "In standalone HTTPS mode, connect " + url + " as a remote MCP connector in ChatGPT via OAuth 2.1 (in local HTTP mode, use a Bearer-token client). Paste or attach these instructions in a ChatGPT Project or Custom GPT.",
 			Artifacts: []ClientArtifact{
 				{ID: "mcp-client-prompt", Label: "Project / Custom GPT instructions", Content: strings.TrimRight(files["instructions.md"], "\n"), File: "instructions.md"},
 			},

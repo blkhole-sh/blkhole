@@ -8,8 +8,6 @@
 
 ## Claude Web, Desktop, and Mobile (Remote Connector + Project)
 
-> **Prerequisite:** Native remote OAuth 2.1 connectors are tracked in issue #216 and are not yet enabled in this revision (this server currently authenticates `/mcp` via Bearer token only). Until OAuth 2.1 is enabled in standalone HTTPS mode, use Claude Code or another Bearer-token MCP client for live tool access.
-
-1. Once OAuth 2.1 (#216) is enabled on your standalone HTTPS server, add `https://<your-blkhole-domain>/mcp` as a remote MCP connector in Claude Settings.
+1. In standalone HTTPS mode, add `https://<your-blkhole-domain>/mcp` as a remote MCP connector in Claude Settings (leave static auth headers blank—OAuth 2.1 discovery and Passkey consent run automatically; in local HTTP mode, use Claude Code with a Bearer token instead).
 2. Create a Claude Project and paste `project-instructions.md` into the Project instructions.
 3. Ask "set up blkhole" to run onboarding or "verify my blkhole setup" for guided read-only verification.

@@ -68,6 +68,13 @@ type AuthConfig struct {
 	Now          func() time.Time
 }
 
+// VerifiedSession describes an authenticated browser session bound to an account revision.
+type VerifiedSession struct {
+	Username     string
+	UserID       string
+	AuthRevision uint64
+}
+
 // AuthService manages Passkey-only WebAuthn ceremonies and signed HttpOnly sessions.
 type AuthService interface {
 	BeginInviteRegistration(inv store.Invite, chosenUsername string) (challengeID string, options *protocol.CredentialCreation, err error)
@@ -86,6 +93,7 @@ type AuthService interface {
 	ClearSessionCookie(w http.ResponseWriter)
 	VerifySessionRequest(r *http.Request) (string, error)
 	VerifySessionToken(token string) (string, error)
+	VerifySessionTokenDetails(token string) (VerifiedSession, error)
 }
 
 type pendingChallenge struct {
@@ -595,44 +603,57 @@ func (s *authService) VerifySessionRequest(r *http.Request) (string, error) {
 
 // VerifySessionToken verifies the HMAC signature, expiry, account identity, and auth revision.
 func (s *authService) VerifySessionToken(token string) (string, error) {
+	sess, err := s.VerifySessionTokenDetails(token)
+	if err != nil {
+		return "", err
+	}
+	return sess.Username, nil
+}
+
+// VerifySessionTokenDetails verifies a session token and returns its bound identity and AuthRevision.
+func (s *authService) VerifySessionTokenDetails(token string) (VerifiedSession, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return "", ErrSessionInvalid
+		return VerifiedSession{}, ErrSessionInvalid
 	}
 
 	sig, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return "", ErrSessionInvalid
+		return VerifiedSession{}, ErrSessionInvalid
 	}
 	expected := computeHMAC(s.sessionKey, parts[0])
 	if !hmac.Equal(sig, expected) {
-		return "", ErrSessionInvalid
+		return VerifiedSession{}, ErrSessionInvalid
 	}
 
 	rawPayload, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil {
-		return "", ErrSessionInvalid
+		return VerifiedSession{}, ErrSessionInvalid
 	}
 	var payload sessionPayload
 	if err := json.Unmarshal(rawPayload, &payload); err != nil {
-		return "", ErrSessionInvalid
+		return VerifiedSession{}, ErrSessionInvalid
 	}
 
 	nowUnix := s.now().Unix()
 	if payload.Username == "" || payload.ExpiresAt <= nowUnix {
-		return "", ErrSessionInvalid
+		return VerifiedSession{}, ErrSessionInvalid
 	}
 
 	// Reject sessions for deleted, reset, or replaced accounts.
 	_, auth, err := s.store.GetUser(payload.Username)
 	if err != nil || len(auth.WebAuthn.Passkeys) == 0 {
-		return "", ErrSessionInvalid
+		return VerifiedSession{}, ErrSessionInvalid
 	}
 	if payload.UserID == "" || auth.WebAuthn.UserID != payload.UserID || auth.AuthRevision != payload.AuthRevision {
-		return "", ErrSessionInvalid
+		return VerifiedSession{}, ErrSessionInvalid
 	}
 
-	return payload.Username, nil
+	return VerifiedSession{
+		Username:     payload.Username,
+		UserID:       payload.UserID,
+		AuthRevision: payload.AuthRevision,
+	}, nil
 }
 
 // signSessionToken signs a session payload bound to the account's user_id and AuthRevision.

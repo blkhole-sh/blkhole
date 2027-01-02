@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -74,7 +75,7 @@ func TestTransportDeviceIdentity(t *testing.T) {
 	doh := chi.NewRouter()
 	routes.InitDoH(doh, controllers.NewDoHController(r), "example.com")
 	dot := newDoTServer(r, "example.com", selfSignedTLSConfig(t))
-	dot.Listener, err = tls.Listen("tcp", "127.0.0.1:0", dot.TLSConfig)
+	dot.Listener, err = listenDoT("127.0.0.1:0", dot.TLSConfig, dotWriteTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,5 +134,19 @@ func TestHTTPServerTimeouts(t *testing.T) {
 	s := NewHTTPServer(":0", nil)
 	if s.ReadHeaderTimeout <= 0 || s.ReadTimeout <= 0 || s.WriteTimeout <= 0 || s.IdleTimeout <= 0 {
 		t.Fatal("HTTP listeners must bound headers, reads, writes, and idle connections")
+	}
+}
+
+func TestWriteTimeoutConnEnforcesDeadline(t *testing.T) {
+	serverConn, clientConn := net.Pipe()
+	t.Cleanup(func() {
+		_ = serverConn.Close()
+		_ = clientConn.Close()
+	})
+	wrapped := &writeTimeoutConn{Conn: serverConn, timeout: 50 * time.Millisecond}
+	_, err := wrapped.Write([]byte("blocked"))
+	var netErr net.Error
+	if !errors.As(err, &netErr) || !netErr.Timeout() {
+		t.Fatalf("expected timeout error on stalled Write, got %v", err)
 	}
 }
