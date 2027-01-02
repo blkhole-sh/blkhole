@@ -257,15 +257,19 @@ func TestOAuthTemplViewsRender(t *testing.T) {
 
 	consentRec := httptest.NewRecorder()
 	views.Render(consentRec, req, http.StatusOK, pages.OAuthAuthorize(pages.OAuthAuthorizeData{
-		Page:       layouts.PageProps{Revision: "rev123"},
-		Step:       "consent",
-		ClientName: "Claude",
-		Username:   "ari",
-		CSRFToken:  "tok123",
-		Params:     pages.OAuthAuthorizeParams{ClientID: "c1", Scope: "mcp"},
+		Page:         layouts.PageProps{Revision: "rev123"},
+		Step:         "consent",
+		ClientName:   "Claude",
+		RedirectHost: "claude.ai",
+		Username:     "ari",
+		CSRFToken:    "tok123",
+		Params:       pages.OAuthAuthorizeParams{ClientID: "c1", Scope: "mcp"},
 	}))
 	for _, want := range []string{
-		`Allow Claude?`,
+		`Allow claude.ai?`,
+		`Claude`,
+		`(unverified)`,
+		`Grants MCP access`,
 		`Signed in as `,
 		`ari`,
 		`name="csrf_token" value="tok123"`,

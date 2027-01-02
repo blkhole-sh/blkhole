@@ -1724,7 +1724,7 @@ func (s *Store) loadAllUsersFromDisk(global *config.GlobalConfig) error {
 		}
 
 		username := name
-		if err := config.ValidateUsername(username); err != nil {
+		if err := config.ValidateUsernameFormat(username); err != nil {
 			return fmt.Errorf("invalid user directory %q: %w", name, err)
 		}
 

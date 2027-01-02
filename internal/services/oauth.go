@@ -138,6 +138,8 @@ type OAuthService interface {
 
 type oauthAuthCode struct {
 	clientID      string
+	clientName    string
+	allowRefresh  bool
 	redirectURI   string
 	codeChallenge string
 	username      string
@@ -393,8 +395,8 @@ func (s *oauthService) RegisterClient(req OAuthClientRegistrationRequest) (OAuth
 		LastUsedAt:              now,
 	}
 
-	// Collect clients currently referenced by active unexpired grants before acquiring clientsMu.
-	activeClients := s.activeGrantClientIDs(now)
+	// Collect clients referenced by active unexpired grants or pending authorization codes before acquiring clientsMu.
+	activeClients := s.protectedClientIDs(now)
 
 	s.clientsMu.Lock()
 	defer s.clientsMu.Unlock()
@@ -577,6 +579,15 @@ func (s *oauthService) CreateAuthorizationCode(session VerifiedSession, params O
 		return "", ErrSessionInvalid
 	}
 
+	clientName := "MCP Client"
+	allowRefresh := false
+	if client, exists := s.GetClient(params.ClientID); exists {
+		if client.ClientName != "" {
+			clientName = client.ClientName
+		}
+		allowRefresh = slices.Contains(client.GrantTypes, "refresh_token")
+	}
+
 	code, err := randomBase64URL(32)
 	if err != nil {
 		return "", err
@@ -584,6 +595,8 @@ func (s *oauthService) CreateAuthorizationCode(session VerifiedSession, params O
 	now := s.now().UTC()
 	entry := oauthAuthCode{
 		clientID:      params.ClientID,
+		clientName:    clientName,
+		allowRefresh:  allowRefresh,
 		redirectURI:   params.RedirectURI,
 		codeChallenge: params.CodeChallenge,
 		username:      session.Username,
@@ -671,8 +684,11 @@ func (s *oauthService) ExchangeAuthorizationCode(clientID, redirectURI, code, co
 	}
 	grantID := "g_" + grantIDHex
 
-	clientName := "MCP Client"
-	allowRefresh := true
+	clientName := entry.clientName
+	if clientName == "" {
+		clientName = "MCP Client"
+	}
+	allowRefresh := entry.allowRefresh
 	if client, exists := s.GetClient(clientID); exists {
 		if client.ClientName != "" {
 			clientName = client.ClientName
@@ -897,7 +913,7 @@ func (s *oauthService) touchClient(clientID string) {
 	}
 }
 
-func (s *oauthService) activeGrantClientIDs(now time.Time) map[string]struct{} {
+func (s *oauthService) protectedClientIDs(now time.Time) map[string]struct{} {
 	active := make(map[string]struct{})
 	for _, u := range s.store.SnapshotUsers() {
 		if u.Auth == nil {
@@ -912,6 +928,14 @@ func (s *oauthService) activeGrantClientIDs(now time.Time) map[string]struct{} {
 			}
 		}
 	}
+	s.codesMu.Lock()
+	s.pruneExpiredCodesLocked(now)
+	for _, c := range s.codes {
+		if c.clientID != "" {
+			active[c.clientID] = struct{}{}
+		}
+	}
+	s.codesMu.Unlock()
 	return active
 }
 

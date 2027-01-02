@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -298,5 +299,25 @@ func TestOAuthExpiryResetAndDelete(t *testing.T) {
 	}
 	if _, _, _, err := st.RotateOAuthRefreshToken("blkc_chatgpt", "blkr_bob", "blkr_bob2", now.Add(24*time.Hour)); !errors.Is(err, ErrOAuthGrantNotFound) {
 		t.Fatalf("refresh after DeleteUser err = %v, want ErrOAuthGrantNotFound", err)
+	}
+}
+
+func TestStoreLoadsExistingOAuthNamedUserWhileBlockingNewInvites(t *testing.T) {
+	paths := testPaths(t)
+	if err := os.MkdirAll(filepath.Dir(paths.UserConfigPath("oauth")), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.UserConfigPath("oauth"), []byte("settings:\n  timezone: UTC\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := Open(paths, Options{AutoSeedConfig: true})
+	if err != nil {
+		t.Fatalf("Open with existing oauth user directory failed: %v", err)
+	}
+	if !st.UserExists("oauth") {
+		t.Fatal("expected pre-existing oauth user directory to load")
+	}
+	if _, err := st.CreateInvite(InviteNew, "oauth", time.Hour); err == nil {
+		t.Fatal("expected CreateInvite for reserved username oauth to fail")
 	}
 }

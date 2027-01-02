@@ -36,15 +36,21 @@ var ReservedUsernames = map[string]struct{}{
 	"robots.txt":  {},
 }
 
-// ValidateUsername checks username format and reserved route collisions.
-func ValidateUsername(name string) error {
-	if _, reserved := ReservedUsernames[strings.ToLower(name)]; reserved {
-		return fmt.Errorf("username %q is reserved", name)
-	}
+// ValidateUsernameFormat checks only the username slug pattern without rejecting
+// newly reserved route names, so pre-existing on-disk user directories remain loadable.
+func ValidateUsernameFormat(name string) error {
 	if !usernamePattern.MatchString(name) {
 		return fmt.Errorf("username %q must match ^[a-z0-9][a-z0-9_-]{1,31}$", name)
 	}
 	return nil
+}
+
+// ValidateUsername checks username format and reserved route collisions for new accounts.
+func ValidateUsername(name string) error {
+	if _, reserved := ReservedUsernames[strings.ToLower(name)]; reserved {
+		return fmt.Errorf("username %q is reserved", name)
+	}
+	return ValidateUsernameFormat(name)
 }
 
 // ValidateDeviceName checks device slug format and rejects "all".

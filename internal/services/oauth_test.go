@@ -530,3 +530,75 @@ func TestOAuthPKCECSRFTokenSecurityAndCrossProtocolIsolation(t *testing.T) {
 		t.Fatal("access token must fail immediately after grant revocation")
 	}
 }
+
+func TestOAuthPendingCodeProtectsEvictionAndNoRefreshLeak(t *testing.T) {
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	st, svc, authSvc := newTestOAuthService(t, 2, func() time.Time { return now })
+
+	// Register an authorization_code-only client and issue a pending authorization code.
+	codeOnly, err := svc.RegisterClient(OAuthClientRegistrationRequest{
+		ClientName:   "CodeOnly",
+		RedirectURIs: []string{"https://claude.ai/cb"},
+		GrantTypes:   []string{"authorization_code"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Register an idle second client so the registry is at capacity (2/2).
+	now = now.Add(time.Second)
+	idle, err := svc.RegisterClient(OAuthClientRegistrationRequest{
+		ClientName:   "Idle",
+		RedirectURIs: []string{"https://chatgpt.com/cb"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	verifier, challenge := testPKCEPair("pending-code-verifier-0123456789-abcdefghijklmnopqrstuvwxyz")
+	session := verifiedSessionFor(t, authSvc, "ari")
+	params := OAuthAuthorizeParams{
+		ClientID:            codeOnly.ClientID,
+		RedirectURI:         "https://claude.ai/cb",
+		ResponseType:        "code",
+		CodeChallenge:       challenge,
+		CodeChallengeMethod: "S256",
+		Scope:               OAuthScopeMCP,
+	}
+	code, err := svc.CreateAuthorizationCode(session, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Register a third client; eviction must evict the idle client, not codeOnly with a pending code.
+	now = now.Add(time.Second)
+	if _, err := svc.RegisterClient(OAuthClientRegistrationRequest{
+		ClientName:   "Third",
+		RedirectURIs: []string{"https://claude.ai/cb2"},
+	}); err != nil {
+		t.Fatalf("RegisterClient(third): %v", err)
+	}
+	if _, ok := svc.GetClient(codeOnly.ClientID); !ok {
+		t.Fatal("client referenced by a pending authorization code was evicted")
+	}
+	if _, ok := svc.GetClient(idle.ClientID); ok {
+		t.Fatal("expected idle client to be evicted first")
+	}
+
+	// Even if the client record disappears before exchange, authorization_code-only must never gain refresh_token.
+	osvc := svc.(*oauthService)
+	osvc.clientsMu.Lock()
+	delete(osvc.clients, codeOnly.ClientID)
+	osvc.clientsMu.Unlock()
+
+	tokResp, err := svc.ExchangeAuthorizationCode(codeOnly.ClientID, params.RedirectURI, code, verifier, "")
+	if err != nil {
+		t.Fatalf("ExchangeAuthorizationCode: %v", err)
+	}
+	if tokResp.RefreshToken != "" {
+		t.Fatalf("authorization_code-only client received unexpected refresh_token: %q", tokResp.RefreshToken)
+	}
+	_, userAuth, _ := st.GetUser("ari")
+	if len(userAuth.OAuth.Grants) != 1 || userAuth.OAuth.Grants[0].ClientName != "CodeOnly" || userAuth.OAuth.Grants[0].RefreshTokenHash != "" {
+		t.Fatalf("unexpected persisted grant: %+v", userAuth.OAuth.Grants)
+	}
+}

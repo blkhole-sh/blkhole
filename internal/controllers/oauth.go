@@ -196,11 +196,12 @@ func (c *oauthController) AuthorizeGet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	views.Render(w, r, http.StatusOK, pages.OAuthAuthorize(pages.OAuthAuthorizeData{
-		Page:       layouts.PageProps{Revision: c.revision, NeedsJS: false},
-		Step:       "consent",
-		ClientName: client.ClientName,
-		Username:   session.Username,
-		CSRFToken:  csrfToken,
+		Page:         layouts.PageProps{Revision: c.revision, NeedsJS: false},
+		Step:         "consent",
+		ClientName:   client.ClientName,
+		RedirectHost: redirectHostDisplay(normalized.RedirectURI),
+		Username:     session.Username,
+		CSRFToken:    csrfToken,
 		Params: pages.OAuthAuthorizeParams{
 			ClientID:            normalized.ClientID,
 			RedirectURI:         normalized.RedirectURI,
@@ -391,6 +392,13 @@ func (c *oauthController) loginPrefix(r *http.Request) string {
 		return r.Host + "/"
 	}
 	return "/"
+}
+
+func redirectHostDisplay(redirectURI string) string {
+	if u, err := url.Parse(redirectURI); err == nil && u.Host != "" {
+		return u.Host
+	}
+	return redirectURI
 }
 
 func setAuthorizeSecurityHeaders(w http.ResponseWriter) {

@@ -228,12 +228,12 @@ func TestOAuthEndToEndFlowRestartAndRevocation(t *testing.T) {
 			t.Fatalf("data-redirect did not preserve OAuth query params: %q", returnURL)
 		}
 
-		// Authenticated GET renders consent screen with CSRF token.
+		// Authenticated GET renders consent screen with validated redirect host, unverified client name, and CSRF token.
 		authReq := httptest.NewRequest(http.MethodGet, "https://blkhole.example"+returnURL, nil)
 		authReq.AddCookie(sessionCookie)
 		consentRec := httptest.NewRecorder()
 		r.ServeHTTP(consentRec, authReq)
-		if consentRec.Code != http.StatusOK || !strings.Contains(consentRec.Body.String(), "Allow Claude?") || !strings.Contains(consentRec.Body.String(), "ari") {
+		if consentRec.Code != http.StatusOK || !strings.Contains(consentRec.Body.String(), "Allow claude.ai?") || !strings.Contains(consentRec.Body.String(), "Claude") || !strings.Contains(consentRec.Body.String(), "unverified") || !strings.Contains(consentRec.Body.String(), "ari") {
 			t.Fatalf("auth GET /oauth/authorize = %d body=%s", consentRec.Code, consentRec.Body.String())
 		}
 		csrf := extractHiddenInput(t, consentRec.Body.String(), "csrf_token")
