@@ -152,14 +152,18 @@ func (r *resolver) forwardUpstream(query *dns.Msg, callerID uint16, upstream str
 	defer cancel()
 	deadline, _ := ctx.Deadline()
 
-	exchange := func(network string) (*dns.Msg, error) {
+	exchange := func(network string, maxWait time.Duration) (*dns.Msg, error) {
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
 			return nil, context.DeadlineExceeded
 		}
+		wait := min(maxWait, remaining)
+		if wait <= 0 {
+			return nil, context.DeadlineExceeded
+		}
 		client := dns.Client{
 			Net:     network,
-			Timeout: min(timeout, remaining),
+			Timeout: wait,
 		}
 		if network == "" {
 			client.UDPSize = upstreamUDPSize
@@ -179,24 +183,27 @@ func (r *resolver) forwardUpstream(query *dns.Msg, callerID uint16, upstream str
 		query.Id = nextUpstreamID(callerID, query.Id)
 
 		if attempt > 0 && preferTCPRetry {
-			// After a UDP failure/timeout, try TCP first to bypass UDP drops, then fall back to UDP.
-			res, err := exchange("tcp")
-			if err == nil && res != nil {
-				if res.Rcode != dns.RcodeServerFailure || attempt == attempts-1 {
-					return res, nil
+			// After a UDP failure/timeout, try TCP first while reserving half the remaining
+			// budget so UDP fallback can still run if TCP hangs silently.
+			if tcpWait := min(timeout, time.Until(deadline)/2); tcpWait > 0 {
+				res, err := exchange("tcp", tcpWait)
+				if err == nil && res != nil {
+					if res.Rcode != dns.RcodeServerFailure || attempt == attempts-1 {
+						return res, nil
+					}
+					lastRes, lastErr = res, nil
+					continue
 				}
-				lastRes, lastErr = res, nil
-				continue
-			}
-			lastErr = err
-			if ctx.Err() != nil {
-				break
+				lastErr = err
+				if ctx.Err() != nil {
+					break
+				}
 			}
 		}
 
-		res, err := exchange("")
+		res, err := exchange("", timeout)
 		if err == nil && res != nil && res.Truncated {
-			res, err = exchange("tcp")
+			res, err = exchange("tcp", timeout)
 		}
 		if err == nil && res != nil {
 			if res.Rcode != dns.RcodeServerFailure || attempt == attempts-1 {
