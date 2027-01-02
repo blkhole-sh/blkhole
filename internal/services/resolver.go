@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/netip"
@@ -34,12 +35,13 @@ type Resolver interface {
 }
 
 type resolver struct {
-	contentBlocker   ContentBlocker
-	queryLog         QueryLogSink
-	blockIPs         BlockIPs
-	now              func() time.Time
-	upstreamTimeout  time.Duration
-	upstreamAttempts int
+	contentBlocker      ContentBlocker
+	queryLog            QueryLogSink
+	blockIPs            BlockIPs
+	now                 func() time.Time
+	upstreamTimeout     time.Duration
+	upstreamTotalBudget time.Duration
+	upstreamAttempts    int
 }
 
 // NewResolver creates a lock-free DNS Resolver backed by ContentBlocker snapshots.
@@ -130,7 +132,8 @@ func (r *resolver) Resolve(msg *dns.Msg, deviceHash string) (*dns.Msg, error) {
 	return res, nil
 }
 
-// forwardUpstream exchanges query with upstream, retrying once on transport errors or transient SERVFAIL.
+// forwardUpstream exchanges query with upstream under a single shared deadline,
+// retrying once on transport errors or transient SERVFAIL.
 func (r *resolver) forwardUpstream(query *dns.Msg, callerID uint16, upstream string) (*dns.Msg, error) {
 	timeout := r.upstreamTimeout
 	if timeout <= 0 {
@@ -140,19 +143,44 @@ func (r *resolver) forwardUpstream(query *dns.Msg, callerID uint16, upstream str
 	if attempts < 1 {
 		attempts = 1
 	}
+	totalBudget := r.upstreamTotalBudget
+	if totalBudget <= 0 {
+		totalBudget = timeout * time.Duration(attempts)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), totalBudget)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+
+	exchange := func(network string) (*dns.Msg, error) {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return nil, context.DeadlineExceeded
+		}
+		client := dns.Client{
+			Net:     network,
+			Timeout: min(timeout, remaining),
+		}
+		if network == "" {
+			client.UDPSize = upstreamUDPSize
+		}
+		res, _, err := client.ExchangeContext(ctx, query, upstream)
+		return res, err
+	}
 
 	var (
-		lastRes       *dns.Msg
-		lastErr       error
-		preferTCPRtry bool
+		lastRes        *dns.Msg
+		lastErr        error
+		preferTCPRetry bool
+		attemptsMade   int
 	)
-	for attempt := 0; attempt < attempts; attempt++ {
+	for attempt := 0; attempt < attempts && ctx.Err() == nil; attempt++ {
+		attemptsMade = attempt + 1
 		query.Id = nextUpstreamID(callerID, query.Id)
 
-		if attempt > 0 && preferTCPRtry {
+		if attempt > 0 && preferTCPRetry {
 			// After a UDP failure/timeout, try TCP first to bypass UDP drops, then fall back to UDP.
-			tcpClient := dns.Client{Net: "tcp", Timeout: timeout}
-			res, _, err := tcpClient.Exchange(query, upstream)
+			res, err := exchange("tcp")
 			if err == nil && res != nil {
 				if res.Rcode != dns.RcodeServerFailure || attempt == attempts-1 {
 					return res, nil
@@ -161,31 +189,35 @@ func (r *resolver) forwardUpstream(query *dns.Msg, callerID uint16, upstream str
 				continue
 			}
 			lastErr = err
+			if ctx.Err() != nil {
+				break
+			}
 		}
 
-		udpClient := dns.Client{UDPSize: upstreamUDPSize, Timeout: timeout}
-		res, _, err := udpClient.Exchange(query, upstream)
+		res, err := exchange("")
 		if err == nil && res != nil && res.Truncated {
-			tcpClient := dns.Client{Net: "tcp", Timeout: timeout}
-			res, _, err = tcpClient.Exchange(query, upstream)
+			res, err = exchange("tcp")
 		}
 		if err == nil && res != nil {
 			if res.Rcode != dns.RcodeServerFailure || attempt == attempts-1 {
 				return res, nil
 			}
 			lastRes, lastErr = res, nil
-			preferTCPRtry = false
+			preferTCPRetry = false
 			continue
 		}
 		lastErr = err
-		preferTCPRtry = true
+		preferTCPRetry = true
 	}
 
 	if lastRes != nil {
 		return lastRes, nil
 	}
+	if lastErr == nil {
+		lastErr = ctx.Err()
+	}
 	qname, qtype := describeQuestion(query)
-	return nil, fmt.Errorf("failed to forward dns query %s (%s) to upstream %s after %d attempts: %w", qname, qtype, upstream, attempts, lastErr)
+	return nil, fmt.Errorf("failed to forward dns query %s (%s) to upstream %s after %d attempts: %w", qname, qtype, upstream, attemptsMade, lastErr)
 }
 
 func nextUpstreamID(callerID, prevID uint16) uint16 {

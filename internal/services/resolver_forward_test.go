@@ -423,4 +423,29 @@ func TestResolver_UpstreamDefaultsAndRetry(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("shared_deadline_caps_total_budget_across_udp_and_tcp", func(t *testing.T) {
+		// Both UDP and TCP accept requests silently so every exchange hits its deadline.
+		tcpLn, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		startUpstream(t, &dns.Server{Listener: tcpLn, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, q *dns.Msg) {})})
+		upstream := udpUpstream(t, tcpLn.Addr().String(), func(w dns.ResponseWriter, q *dns.Msg) {})
+
+		r := NewResolver(staticSnapshotBlocker{snap: testSnapshotWithDevice(upstream, "dev", false)}, nil, BlockIPs{}).(*resolver)
+		r.upstreamTimeout = 100 * time.Millisecond
+		r.upstreamTotalBudget = 180 * time.Millisecond
+
+		start := time.Now()
+		res, err := r.Resolve(newTestDNSMsg("www.abendzeitung-muenchen.de"), "dev")
+		elapsed := time.Since(start)
+		if err == nil || res == nil || res.Rcode != dns.RcodeServerFailure {
+			t.Fatalf("expected SERVFAIL error, got res=%v err=%v", res, err)
+		}
+		// Without a shared deadline, UDP (100ms) + TCP (100ms) + UDP (100ms) would exceed 300ms.
+		if elapsed > 260*time.Millisecond {
+			t.Fatalf("Resolve exceeded shared total budget: elapsed=%v", elapsed)
+		}
+	})
 }
