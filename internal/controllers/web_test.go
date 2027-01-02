@@ -53,6 +53,8 @@ func newTestWebRouter(t *testing.T) (*store.Store, services.AuthService, *chi.Mu
 		r.Use(middleware.WebSessionMiddleware(authSvc))
 		r.Post("/logout", wc.Logout)
 		r.Post("/mcp/regenerate", wc.RegenerateMCPToken)
+		r.Get("/mcp/client/{client}", wc.MCPClientPartial)
+		r.Get("/mcp/download/{client}/{file}", wc.DownloadMCPClientFile)
 		r.Delete("/oauth/{grantID}", wc.RevokeOAuthGrant)
 		r.Get("/passkeys", wc.PasskeysPartial)
 		r.Delete("/passkeys/{id}", wc.DeletePasskey)
@@ -234,7 +236,7 @@ func TestWebAuthenticatedHomeAndHTMXPartials(t *testing.T) {
 	req.AddCookie(cookie)
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Bearer token (shown once):") {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Bearer token") || !strings.Contains(w.Body.String(), "Shown once") {
 		t.Fatalf("POST /setup/mcp/regenerate = %d body=%s", w.Code, w.Body.String())
 	}
 
@@ -442,5 +444,156 @@ func TestWebLoginSessionRedirect(t *testing.T) {
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Body.String(), "<h1>Hi, ari. Please ") {
 		t.Fatalf("GET /ari (expired) = %d cache-control=%q", w.Code, w.Header().Get("Cache-Control"))
+	}
+}
+
+func TestWebMCPClientSelectorDownloadsAndTokenSecurity(t *testing.T) {
+	st, authSvc, r, _ := newTestWebRouter(t)
+	cookie := seedAuthenticatedUser(t, st, authSvc, "ari")
+
+	// Invite page includes compact client selector and data-mcp-snippet without secrets.
+	inv, err := st.CreateInvite(store.InviteNew, "newuser", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/i/"+inv.Hash, nil))
+	inviteBody := w.Body.String()
+	for _, want := range []string{"Raw MCP", "fx", "Claude", "ChatGPT", "Gemini", "data-mcp-snippet", "&lt;YOUR_MCP_TOKEN&gt;"} {
+		if !strings.Contains(inviteBody, want) {
+			t.Fatalf("GET /i/%s missing %q", inv.Hash, want)
+		}
+	}
+
+	// Regenerate token to obtain a real live Bearer token, then confirm subsequent
+	// page loads, HTMX client tab switches, and downloads NEVER leak it.
+	req := httptest.NewRequest(http.MethodPost, "/setup/mcp/regenerate", nil)
+	req.AddCookie(cookie)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	regenBody := w.Body.String()
+	tokenMarker := `id="mcp-token"`
+	idx := strings.Index(regenBody, tokenMarker)
+	if idx == -1 {
+		t.Fatalf("POST /setup/mcp/regenerate missing revealed token: %s", regenBody)
+	}
+	_, afterOpen, okOpen := strings.Cut(regenBody[idx:], ">")
+	if !okOpen {
+		t.Fatalf("failed to find end of mcp-token tag in %q", regenBody)
+	}
+	revealedToken, _, found := strings.Cut(afterOpen, "</code>")
+	if !found || revealedToken == "" {
+		t.Fatalf("failed to extract revealed token from %q", regenBody)
+	}
+
+	// Reloading GET / never shows the revealed token again and renders all 5 client tabs.
+	req = httptest.NewRequest(http.MethodGet, "/", nil)
+	req.AddCookie(cookie)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	homeBody := w.Body.String()
+	if strings.Contains(homeBody, revealedToken) {
+		t.Fatal("GET / leaked previously revealed MCP token")
+	}
+	for _, want := range []string{"Raw MCP", "fx", "Claude", "ChatGPT", "Gemini", "&lt;YOUR_MCP_TOKEN&gt;"} {
+		if !strings.Contains(homeBody, want) {
+			t.Fatalf("GET / missing %q", want)
+		}
+	}
+
+	// Unauthenticated HTMX tab switch and download are rejected.
+	unauthTab := httptest.NewRequest(http.MethodGet, "/setup/mcp/client/claude", nil)
+	unauthTab.Header.Set("HX-Request", "true")
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, unauthTab)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth GET /setup/mcp/client/claude = %d, want 401", w.Code)
+	}
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/setup/mcp/download/claude/mcp.json", nil))
+	if w.Code != http.StatusSeeOther {
+		t.Fatalf("unauth GET /setup/mcp/download/claude/mcp.json = %d, want 303", w.Code)
+	}
+
+	// Authenticated HTMX client tab switches pre-fill MCPURL and use placeholder token only.
+	for _, tc := range []struct {
+		client string
+		wants  []string
+	}{
+		{"raw", []string{"https://blkhole.example/mcp", "&lt;YOUR_MCP_TOKEN&gt;"}},
+		{"fx", []string{"https://blkhole.example/mcp", "&lt;YOUR_MCP_TOKEN&gt;", "/setup/mcp/download/fx/mcp.json", "/setup/mcp/download/fx/profile.json", "/setup/mcp/download/fx/prompt.md"}},
+		{"claude", []string{"https://blkhole.example/mcp", "&lt;YOUR_MCP_TOKEN&gt;", "/setup/mcp/download/claude/mcp.json", "/setup/mcp/download/claude/project-instructions.md"}},
+		{"chatgpt", []string{"https://blkhole.example/mcp", "OAuth 2.1", "/setup/mcp/download/chatgpt/instructions.md"}},
+		{"gemini", []string{"https://blkhole.example/mcp", "&lt;YOUR_MCP_TOKEN&gt;", "/setup/mcp/download/gemini/gemini-extension.json", "/setup/mcp/download/gemini/gem-instructions.md"}},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/setup/mcp/client/"+tc.client, nil)
+		req.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		body := w.Body.String()
+		if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("GET /setup/mcp/client/%s = %d cache=%q", tc.client, w.Code, w.Header().Get("Cache-Control"))
+		}
+		if strings.Contains(body, revealedToken) {
+			t.Fatalf("GET /setup/mcp/client/%s leaked revealed token", tc.client)
+		}
+		for _, want := range tc.wants {
+			if !strings.Contains(body, want) {
+				t.Fatalf("GET /setup/mcp/client/%s missing %q", tc.client, want)
+			}
+		}
+	}
+
+	// Unknown client returns 404.
+	req = httptest.NewRequest(http.MethodGet, "/setup/mcp/client/unknown", nil)
+	req.AddCookie(cookie)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("GET /setup/mcp/client/unknown = %d, want 404", w.Code)
+	}
+
+	// Allowlisted downloads include MCPURL, placeholder token (where applicable), and never leak real token.
+	for _, tc := range []struct {
+		path     string
+		wantFile string
+		wantURL  bool
+		wantTok  bool
+	}{
+		{"/setup/mcp/download/fx/mcp.json", `filename="mcp.json"`, true, true},
+		{"/setup/mcp/download/fx/profile.json", `filename="profile.json"`, false, false},
+		{"/setup/mcp/download/fx/prompt.md", `filename="prompt.md"`, false, false},
+		{"/setup/mcp/download/claude/mcp.json", `filename=".mcp.json"`, true, true},
+		{"/setup/mcp/download/claude/project-instructions.md", `filename="project-instructions.md"`, false, false},
+		{"/setup/mcp/download/chatgpt/instructions.md", `filename="instructions.md"`, false, false},
+		{"/setup/mcp/download/gemini/gemini-extension.json", `filename="gemini-extension.json"`, true, true},
+		{"/setup/mcp/download/gemini/gem-instructions.md", `filename="gem-instructions.md"`, false, false},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		req.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		body := w.Body.String()
+		if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Header().Get("Content-Disposition"), tc.wantFile) {
+			t.Fatalf("GET %s = %d cd=%q cache=%q", tc.path, w.Code, w.Header().Get("Content-Disposition"), w.Header().Get("Cache-Control"))
+		}
+		if strings.Contains(body, revealedToken) {
+			t.Fatalf("GET %s leaked revealed token", tc.path)
+		}
+		if tc.wantURL && !strings.Contains(body, "https://blkhole.example/mcp") {
+			t.Fatalf("GET %s missing MCPURL", tc.path)
+		}
+		if tc.wantTok && !strings.Contains(body, "<YOUR_MCP_TOKEN>") {
+			t.Fatalf("GET %s missing placeholder token", tc.path)
+		}
+	}
+
+	// Unknown download file returns 404.
+	req = httptest.NewRequest(http.MethodGet, "/setup/mcp/download/claude/nonexistent.txt", nil)
+	req.AddCookie(cookie)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("GET unknown download = %d, want 404", w.Code)
 	}
 }

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -115,5 +116,71 @@ func TestEmbeddedCanonicalAssets(t *testing.T) {
 		if !strings.Contains(verifyBody, want) {
 			t.Errorf("VerifySkill missing %q", want)
 		}
+	}
+}
+
+func TestClientFilesAndSetupSecurity(t *testing.T) {
+	files := ClientFiles("")
+	for path, body := range files {
+		if strings.HasSuffix(path, ".json") {
+			if !json.Valid([]byte(body)) {
+				t.Errorf("%s is not valid JSON", path)
+			}
+			if strings.Contains(body, `\u003c`) {
+				t.Errorf("%s should not HTML-escape angle brackets", path)
+			}
+		}
+	}
+
+	// Non-raw client views must ignore any revealed token and always use PlaceholderMCPToken.
+	for _, tab := range ClientTabs {
+		view, ok := ClientSetup(tab.ID, "https://blkhole.example/mcp", "blk_secret_token")
+		if !ok || len(view.Artifacts) == 0 {
+			t.Fatalf("ClientSetup(%q) returned ok=%v artifacts=%d", tab.ID, ok, len(view.Artifacts))
+		}
+		if tab.ID == "raw" {
+			if !strings.Contains(view.Artifacts[0].Content, "blk_secret_token") {
+				t.Error("raw ClientSetup should include one-time revealed token when passed")
+			}
+			continue
+		}
+		var sawProfile bool
+		for _, art := range view.Artifacts {
+			if strings.Contains(art.Content, "blk_secret_token") {
+				t.Errorf("ClientSetup(%q) artifact %q leaked revealed token", tab.ID, art.ID)
+			}
+			if art.File == "profile.json" {
+				sawProfile = true
+			}
+			if strings.HasSuffix(art.File, ".json") && art.File != "profile.json" {
+				if !strings.Contains(art.Content, PlaceholderMCPToken) {
+					t.Errorf("ClientSetup(%q) artifact %q missing placeholder token", tab.ID, art.ID)
+				}
+				if !strings.Contains(art.Content, "https://blkhole.example/mcp") {
+					t.Errorf("ClientSetup(%q) artifact %q missing custom MCPURL", tab.ID, art.ID)
+				}
+			}
+		}
+		if tab.ID == "fx" && !sawProfile {
+			t.Error("fx ClientSetup should expose profile.json artifact")
+		}
+	}
+
+	// Download allowlist rejects unknown clients, unknown files, and traversal.
+	for _, bad := range [][2]string{
+		{"raw", "mcp.json"},
+		{"fx", "../persona.md"},
+		{"claude", "secret.txt"},
+		{"unknown", "mcp.json"},
+	} {
+		if _, _, _, ok := DownloadableClientFile(bad[0], bad[1], "https://blkhole.example/mcp"); ok {
+			t.Errorf("DownloadableClientFile(%q, %q) should be rejected", bad[0], bad[1])
+		}
+	}
+
+	content, ct, filename, ok := DownloadableClientFile("claude", "mcp.json", "https://blkhole.example/mcp")
+	if !ok || filename != ".mcp.json" || !strings.HasPrefix(ct, "application/json") ||
+		!strings.Contains(content, "https://blkhole.example/mcp") || !strings.Contains(content, PlaceholderMCPToken) {
+		t.Fatalf("unexpected DownloadableClientFile(claude, mcp.json): ok=%v ct=%q fn=%q", ok, ct, filename)
 	}
 }

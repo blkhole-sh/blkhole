@@ -24,6 +24,8 @@ func InitWeb(r *chi.Mux, webController controllers.WebController, authService se
 
 		r.Post("/logout", webController.Logout)
 		r.Post("/mcp/regenerate", webController.RegenerateMCPToken)
+		r.Get("/mcp/client/{client}", webController.MCPClientPartial)
+		r.Get("/mcp/download/{client}/{file}", webController.DownloadMCPClientFile)
 		r.Delete("/oauth/{grantID}", webController.RevokeOAuthGrant)
 		r.Get("/passkeys", webController.PasskeysPartial)
 		r.Delete("/passkeys/{id}", webController.DeletePasskey)

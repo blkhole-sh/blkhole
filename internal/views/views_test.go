@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/blkhole-sh/blkhole/agent"
 	"github.com/blkhole-sh/blkhole/internal/views"
 	"github.com/blkhole-sh/blkhole/internal/views/layouts"
 	"github.com/blkhole-sh/blkhole/internal/views/pages"
@@ -85,10 +86,12 @@ func TestLoginTemplPageRender(t *testing.T) {
 
 func TestInviteTemplPageRender(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/i/abc", nil)
+	rawClient, _ := agent.ClientSetup("raw", "https://blkhole.example/mcp", "")
+
 	rec := httptest.NewRecorder()
 	views.Render(rec, req, http.StatusNotFound, pages.Invite(layouts.PageProps{
 		Revision: "rev123",
-	}, "", "", "", "", true))
+	}, "", "", "", "", true, nil, agent.ClientSetupView{}))
 	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), `<h1 class="font-display text-2xl">Too late. That invite is gone.</h1>`) {
 		t.Fatalf("expired invite = %d body=%s", rec.Code, rec.Body.String())
 	}
@@ -97,7 +100,7 @@ func TestInviteTemplPageRender(t *testing.T) {
 	views.Render(rec, req, http.StatusOK, pages.Invite(layouts.PageProps{
 		Revision: "rev123",
 		NeedsJS:  true,
-	}, "hash1", "named", "maya", "blkhole.example", false))
+	}, "hash1", "named", "maya", "blkhole.example", false, agent.ClientTabs, rawClient))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "<h1>Hi, maya. You’ve been invited by admin. ") || !strings.Contains(rec.Body.String(), ">Continue</button></h1>") {
 		t.Fatalf("named invite = %d body=%s", rec.Code, rec.Body.String())
 	}
@@ -106,7 +109,7 @@ func TestInviteTemplPageRender(t *testing.T) {
 	views.Render(rec, req, http.StatusOK, pages.Invite(layouts.PageProps{
 		Revision: "rev123",
 		NeedsJS:  true,
-	}, "hash2", "open", "", "blkhole.example", false))
+	}, "hash2", "open", "", "blkhole.example", false, agent.ClientTabs, rawClient))
 	openBody := rec.Body.String()
 	for _, want := range []string{
 		`blkhole.example/`,
@@ -115,6 +118,8 @@ func TestInviteTemplPageRender(t *testing.T) {
 		`id="invite-username"`,
 		`enterkeyhint="go"`,
 		`class="sr-only">Continue</button>`,
+		`id="mcp-client-panel"`,
+		`data-mcp-snippet`,
 	} {
 		if !strings.Contains(openBody, want) {
 			t.Fatalf("open invite missing %q:\n%s", want, openBody)
@@ -184,11 +189,13 @@ func TestHomeTemplPageRender(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	rec := httptest.NewRecorder()
 
+	rawClient, _ := agent.ClientSetup("raw", "https://blkhole.example/mcp", "")
 	views.Render(rec, req, http.StatusOK, pages.Home(pages.HomeData{
 		Page: layouts.PageProps{Revision: "rev123", NeedsJS: true},
 		MCP: partials.MCPData{
-			MCPURL:  "https://blkhole.example/mcp",
-			Snippet: `{"url":"https://blkhole.example/mcp"}`,
+			MCPURL:       "https://blkhole.example/mcp",
+			Tabs:         agent.ClientTabs,
+			ActiveClient: rawClient,
 		},
 		Passkeys: partials.PasskeysData{
 			Passkeys: []partials.PasskeyItem{{ID: "pk1", Name: "MacBook Touch ID"}},

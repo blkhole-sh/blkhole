@@ -1,0 +1,14 @@
+{
+  "name": "blkhole",
+  "version": "1.0.0",
+  "description": "blkhole encrypted DNS blocker agent persona with calm one-step onboarding and read-only local verification skills.",
+  "contextFileName": "GEMINI.md",
+  "mcpServers": {
+    "blkhole": {
+      "httpUrl": "https://<your-blkhole-domain>/mcp",
+      "headers": {
+        "Authorization": "Bearer <YOUR_MCP_TOKEN>"
+      }
+    }
+  }
+}

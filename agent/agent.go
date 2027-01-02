@@ -1,3 +1,5 @@
+//go:generate go run gen.go
+
 // Package agent embeds blkhole's canonical persona, MCP instructions, and agent skills.
 package agent
 
@@ -35,6 +37,11 @@ func ServerInstructions(setupURL string) string {
 // OnboardingPrompt returns the onboarding skill body with YAML frontmatter stripped.
 func OnboardingPrompt() string {
 	return strings.TrimSpace(StripFrontmatter(OnboardingSkill))
+}
+
+// VerifyPrompt returns the verify skill body with YAML frontmatter stripped.
+func VerifyPrompt() string {
+	return strings.TrimSpace(StripFrontmatter(VerifySkill))
 }
 
 // StripFrontmatter removes a leading YAML frontmatter block delimited by "---" lines.

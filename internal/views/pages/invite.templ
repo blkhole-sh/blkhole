@@ -1,11 +1,12 @@
 package pages
 
 import (
+	"github.com/blkhole-sh/blkhole/agent"
 	"github.com/blkhole-sh/blkhole/internal/views/layouts"
 	"github.com/blkhole-sh/blkhole/internal/views/ui"
 )
 
-templ Invite(page layouts.PageProps, hash, mode, username, previewHost string, expired bool) {
+templ Invite(page layouts.PageProps, hash, mode, username, previewHost string, expired bool, mcpTabs []agent.ClientTab, mcpClient agent.ClientSetupView) {
 	@layouts.Page(page) {
 		if expired {
 			<h1 class="font-display text-2xl">Too late. That invite is gone.</h1>
@@ -72,7 +73,7 @@ templ Invite(page layouts.PageProps, hash, mode, username, previewHost string, e
 						</div>
 				}
 			</section>
-			<section data-step="mcp" hidden class="w-full max-w-lg text-left text-sm space-y-6">
+			<section data-step="mcp" hidden class="w-full max-w-xl text-left text-sm space-y-6">
 				<div class="space-y-2">
 					<h1 class="font-display text-2xl text-black">Connect your agent.</h1>
 					<p class="text-zinc-500">Add a remote Streamable HTTP MCP server in your agent using this URL and Bearer token (shown once).</p>
@@ -81,7 +82,8 @@ templ Invite(page layouts.PageProps, hash, mode, username, previewHost string, e
 					URLID:           "invite-mcp-url",
 					TokenID:         "invite-mcp-token",
 					ShowTokenBox:    true,
-					SnippetID:       "invite-mcp-snippet",
+					ClientTabs:      mcpTabs,
+					ActiveClient:    mcpClient,
 					ClientPopulated: true,
 				})
 				<p class="pt-5 border-t border-zinc-200 text-zinc-500">

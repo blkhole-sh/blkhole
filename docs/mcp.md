@@ -11,6 +11,10 @@ Every tool is scoped to the authenticated user.
 
 ## Connecting an MCP Client
 
+After finishing the invite flow at `/i/<hash>` (or regenerating your token on `/`), use the built-in client selector (`Raw MCP`, `fx`, `Claude`, `ChatGPT`, `Gemini`) on the web setup page to copy or download configs pre-filled with your server's MCP URL, or use the canonical repository distributions under [`agent/clients/`](../agent/clients/).
+
+> **Token handling:** Static Bearer tokens are revealed only once on invite completion and token regeneration. Persistent web setup views, client tab switches, and downloaded files always use `<YOUR_MCP_TOKEN>` as a placeholder.
+
 ### Claude & ChatGPT (Native OAuth 2.1 Connectors)
 
 In standalone HTTPS mode (`settings.domain` configured with a public domain), blkhole publishes OAuth discovery metadata and handles Dynamic Client Registration automatically:
@@ -32,9 +36,9 @@ You can inspect and revoke connected OAuth clients anytime from your Passkey-pro
 
 OAuth 2.1 is disabled in local HTTP mode (`-p` / `localhost`); use a static Bearer token in local mode.
 
-### CLI & Editor Clients (Static Bearer Token)
+### Raw MCP (Generic Streamable HTTP / Static Bearer Token)
 
-After finishing the invite flow at `/i/<hash>` (or regenerating your token on `/`), configure any MCP client that supports Streamable HTTP and custom headers:
+Configure any MCP client that supports Streamable HTTP and custom headers:
 
 - URL: `https://blkhole.example.com/mcp`
 - Transport: Streamable HTTP
@@ -52,9 +56,33 @@ Generic JSON config:
 }
 ```
 
+### fx
+
+- Artifacts: [`agent/clients/fx/`](../agent/clients/fx/) (`profile.json`, `prompt.md`, `mcp.json`, and `README.md`).
+- Copy `profile.json` and `prompt.md` into `~/.fx/agents/blkhole/`, add the `blkhole` server entry from `mcp.json` to `~/.fx/mcp.json` with your MCP URL and Bearer token, and run `fx --profile blkhole`.
+
+### Claude (Claude Code, Web, Desktop, Mobile)
+
+- Artifacts: [`agent/clients/claude/`](../agent/clients/claude/) (see [`agent/clients/claude/README.md`](../agent/clients/claude/README.md)).
+- **Claude Code:** copy the plugin bundle (`.claude-plugin/plugin.json`, `agents/blkhole.md`, `skills/onboarding/SKILL.md`, `skills/verify/SKILL.md`, `.mcp.json`) to a private directory outside the repository so `just agent-sync` never overwrites your credentials, then replace both `https://<your-blkhole-domain>/mcp` (or download `.mcp.json` pre-filled from the web setup page) and `<YOUR_MCP_TOKEN>` in `.mcp.json` (or run `claude mcp add --transport http blkhole https://<domain>/mcp --header "Authorization: Bearer <YOUR_MCP_TOKEN>"`).
+- **Claude Web / Desktop / Mobile:** in standalone HTTPS mode, add `https://<domain>/mcp` as a remote MCP connector (OAuth 2.1 discovery and Dynamic Client Registration run automatically; in local HTTP mode use Claude Code or another Bearer-token client) and paste [`agent/clients/claude/project-instructions.md`](../agent/clients/claude/project-instructions.md) into a Claude Project.
+
+### ChatGPT
+
+- Artifacts: [`agent/clients/chatgpt/instructions.md`](../agent/clients/chatgpt/instructions.md) and [`agent/clients/chatgpt/README.md`](../agent/clients/chatgpt/README.md).
+- In standalone HTTPS mode, connect `https://<domain>/mcp` as a remote MCP connector via OAuth 2.1 (in local HTTP mode, use a Bearer-token client such as `fx`, Claude Code, or Gemini CLI). Add `instructions.md` to a ChatGPT Project or Custom GPT (attach as a Knowledge file if a Custom GPT hits the ~8,000-character instruction limit).
+
+### Gemini (Gemini CLI & Gemini Gems)
+
+- Artifacts: [`agent/clients/gemini/`](../agent/clients/gemini/) (`gemini-extension.json`, `GEMINI.md`, `skills/onboarding/SKILL.md`, `skills/verify/SKILL.md`, and `gem-instructions.md`).
+- **Gemini CLI:** copy the extension directory (`gemini-extension.json` + `GEMINI.md` + `skills/`) outside the repository before filling in your MCP URL (or downloading the pre-filled `gemini-extension.json` from the web setup page) and Bearer token, then register it with `gemini extensions link /path/to/copied-extension` and restart Gemini CLI.
+- **Gemini Gems:** paste [`agent/clients/gemini/gem-instructions.md`](../agent/clients/gemini/gem-instructions.md) into your Gem instructions. Without an attached MCP server, Gems provide local-only guidance and copy-paste diagnostic commands rather than live MCP tool checks; use Gemini CLI for live MCP management.
+
+All client artifacts under `agent/clients/` are generated from canonical [`agent/persona.md`](../agent/persona.md), [`agent/instructions.md`](../agent/instructions.md), [`agent/skills/onboarding/SKILL.md`](../agent/skills/onboarding/SKILL.md), and [`agent/skills/verify/SKILL.md`](../agent/skills/verify/SKILL.md) via `go generate ./agent/...` (or `just agent-sync`) and verified in CI by `internal/agent/sync_test.go`.
+
 ## Onboarding Prompt
 
-The server provides an `onboarding` prompt (typically invoked as `/onboarding`). It inspects available lists with `get_config`, sets your timezone, adds your devices (including Apple `.mobileconfig` download links and QR codes), configures baseline/schedules, and verifies incoming DNS traffic with `get_logs`.
+The server provides an `onboarding` prompt (typically invoked as `/onboarding`, or triggered naturally by asking to "set up blkhole") and sends blkhole's canonical persona and instructions via MCP `ServerOptions.Instructions`. Onboarding moves strictly one step and one question per turn: it inspects available lists silently with `get_config`, sets your timezone, discusses focus goals, adds your first device (including Apple `.mobileconfig` download links and QR codes), configures baseline/lists/schedules, and verifies live DNS traffic with `get_logs` and `check_domain`.
 
 ## Tools
 

@@ -1,12 +1,16 @@
 package partials
 
-import "github.com/blkhole-sh/blkhole/internal/views/ui"
+import (
+	"github.com/blkhole-sh/blkhole/agent"
+	"github.com/blkhole-sh/blkhole/internal/views/ui"
+)
 
 // MCPData holds view data for the MCP setup section.
 type MCPData struct {
 	MCPURL        string
 	RevealedToken string
-	Snippet       string
+	Tabs          []agent.ClientTab
+	ActiveClient  agent.ClientSetupView
 	Error         string
 	Open          bool
 }
@@ -20,8 +24,8 @@ templ MCP(data MCPData) {
 			TokenID:      "mcp-token",
 			Token:        data.RevealedToken,
 			ShowTokenBox: data.RevealedToken != "",
-			SnippetID:    "mcp-snippet",
-			Snippet:      data.Snippet,
+			ClientTabs:   data.Tabs,
+			ActiveClient: data.ActiveClient,
 		})
 		if data.Error != "" {
 			<p role="alert" class="text-xs text-zinc-500">{ data.Error }</p>

@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "blkhole": {
+      "type": "http",
+      "url": "https://<your-blkhole-domain>/mcp",
+      "headers": {
+        "Authorization": "Bearer <YOUR_MCP_TOKEN>"
+      }
+    }
+  }
+}

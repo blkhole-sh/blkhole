@@ -12,3 +12,6 @@ build: templ
 
 test:
     CGO_ENABLED=0 go test -count=1 ./...
+
+agent-sync:
+    go generate ./agent/...
