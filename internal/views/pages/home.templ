@@ -9,6 +9,7 @@ import (
 type HomeData struct {
 	Page     layouts.PageProps
 	MCP      partials.MCPData
+	OAuth    partials.OAuthData
 	Passkeys partials.PasskeysData
 	Devices  partials.DevicesData
 	Logging  partials.LoggingData
@@ -29,6 +30,7 @@ templ Home(data HomeData) {
 		<div class="w-full max-w-lg md:py-16 text-left">
 			<div class="divide-y divide-zinc-200">
 				@partials.MCP(data.MCP)
+				@partials.OAuth(data.OAuth)
 				@partials.Passkeys(data.Passkeys)
 				@partials.Devices(data.Devices)
 				@partials.Logging(data.Logging)

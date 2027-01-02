@@ -1,0 +1,45 @@
+package partials
+
+import "github.com/blkhole-sh/blkhole/internal/views/ui"
+
+// OAuthGrantItem represents one connected OAuth client row.
+type OAuthGrantItem struct {
+	ID         string
+	ClientName string
+	CreatedAt  string
+	LastUsedAt string
+}
+
+// OAuthData holds view data for the Connected clients setup section.
+type OAuthData struct {
+	Grants []OAuthGrantItem
+	Error  string
+	Open   bool
+}
+
+templ OAuth(data OAuthData) {
+	@ui.Section("section-oauth", "heading-oauth", "Connected clients", data.Open, nil) {
+		if data.Error != "" {
+			<p role="alert" class="text-xs text-zinc-500">{ data.Error }</p>
+		}
+		if len(data.Grants) == 0 {
+			<p class="text-zinc-500">No connected OAuth clients.</p>
+		} else {
+			<ul class="space-y-3">
+				for _, g := range data.Grants {
+					<li class="flex items-baseline justify-between gap-4">
+						<div class="min-w-0">
+							<span class="text-black">{ g.ClientName }</span>
+							<span class="ml-3 text-xs text-zinc-500">{ "Created " + g.CreatedAt + " · Last used " + g.LastUsedAt }</span>
+						</div>
+						@ui.MutedButton("Revoke", templ.Attributes{
+							"hx-delete": "/setup/oauth/" + g.ID,
+							"hx-target": "#section-oauth",
+							"hx-swap":   "outerHTML",
+						})
+					</li>
+				}
+			</ul>
+		}
+	}
+}

@@ -209,8 +209,8 @@ function formatMCPSnippet(url, token) {
  */
 async function runCeremony(trigger) {
 	const mode = trigger.dataset.wa;
-	const beginURL = trigger.dataset.begin;
-	const finishURL = trigger.dataset.finish;
+	let beginURL = trigger.dataset.begin;
+	let finishURL = trigger.dataset.finish;
 	if (!mode || !beginURL || !finishURL) return;
 
 	const button = /** @type {HTMLButtonElement | null} */ (
@@ -229,7 +229,13 @@ async function runCeremony(trigger) {
 			setCeremonyError(trigger, "Username is required.");
 			return;
 		}
-		beginBody = { username };
+		if (beginURL.includes("{username}") || finishURL.includes("{username}")) {
+			const encoded = encodeURIComponent(username);
+			beginURL = beginURL.replace("{username}", encoded);
+			finishURL = finishURL.replace("{username}", encoded);
+		} else {
+			beginBody = { username };
+		}
 	}
 
 	let label = "";

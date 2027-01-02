@@ -16,17 +16,18 @@ var ErrLegacyLayout = errors.New("legacy data directory layout detected")
 
 // Paths holds the resolved filesystem locations used by a blkhole instance.
 type Paths struct {
-	DataDir        string
-	ConfigDir      string
-	ConfigPath     string
-	ListsDir       string
-	UsersDir       string
-	LogsDir        string
-	TLSACMEDir     string
-	TLSCADir       string
-	SocketPath     string
-	LockPath       string
-	SessionKeyPath string
+	DataDir          string
+	ConfigDir        string
+	ConfigPath       string
+	ListsDir         string
+	UsersDir         string
+	LogsDir          string
+	TLSACMEDir       string
+	TLSCADir         string
+	SocketPath       string
+	LockPath         string
+	SessionKeyPath   string
+	OAuthClientsPath string
 }
 
 // ResolvePaths resolves runtime paths (flags > BLKHOLE_* env > UserConfigDir/blkhole).
@@ -87,17 +88,18 @@ func ResolvePaths(dataDir, configPath, socketPath string, lookupEnv func(string)
 	}
 
 	return Paths{
-		DataDir:        absDir,
-		ConfigDir:      configDir,
-		ConfigPath:     absCfg,
-		ListsDir:       filepath.Join(configDir, "lists"),
-		UsersDir:       filepath.Join(configDir, "users"),
-		LogsDir:        filepath.Join(absDir, "logs"),
-		TLSACMEDir:     filepath.Join(absDir, "tls", "acme"),
-		TLSCADir:       filepath.Join(absDir, "tls", "ca"),
-		SocketPath:     absSock,
-		LockPath:       filepath.Join(absDir, "blkhole.lock"),
-		SessionKeyPath: filepath.Join(absDir, "session.key"),
+		DataDir:          absDir,
+		ConfigDir:        configDir,
+		ConfigPath:       absCfg,
+		ListsDir:         filepath.Join(configDir, "lists"),
+		UsersDir:         filepath.Join(configDir, "users"),
+		LogsDir:          filepath.Join(absDir, "logs"),
+		TLSACMEDir:       filepath.Join(absDir, "tls", "acme"),
+		TLSCADir:         filepath.Join(absDir, "tls", "ca"),
+		SocketPath:       absSock,
+		LockPath:         filepath.Join(absDir, "blkhole.lock"),
+		SessionKeyPath:   filepath.Join(absDir, "session.key"),
+		OAuthClientsPath: filepath.Join(absDir, "oauth_clients.json"),
 	}, nil
 }
 

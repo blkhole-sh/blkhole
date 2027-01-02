@@ -231,3 +231,64 @@ func TestHomeTemplPageRender(t *testing.T) {
 		t.Fatalf("expected HTMX partial to render open:\n%s", partRec.Body.String())
 	}
 }
+
+func TestOAuthTemplViewsRender(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/oauth/authorize", nil)
+
+	loginRec := httptest.NewRecorder()
+	views.Render(loginRec, req, http.StatusOK, pages.OAuthAuthorize(pages.OAuthAuthorizeData{
+		Page:        layouts.PageProps{Revision: "rev123", NeedsJS: true},
+		Step:        "login",
+		ClientName:  "Claude",
+		LoginPrefix: "blkhole.example/",
+		ReturnURL:   "/oauth/authorize?client_id=c1",
+	}))
+	for _, want := range []string{
+		`Sign in to connect Claude.`,
+		`blkhole.example/`,
+		`id="oauth-username"`,
+		`data-begin="/api/login/{username}/begin"`,
+		`data-redirect="/oauth/authorize?client_id=c1"`,
+	} {
+		if !strings.Contains(loginRec.Body.String(), want) {
+			t.Fatalf("oauth login missing %q:\n%s", want, loginRec.Body.String())
+		}
+	}
+
+	consentRec := httptest.NewRecorder()
+	views.Render(consentRec, req, http.StatusOK, pages.OAuthAuthorize(pages.OAuthAuthorizeData{
+		Page:         layouts.PageProps{Revision: "rev123"},
+		Step:         "consent",
+		ClientName:   "Claude",
+		RedirectHost: "claude.ai",
+		Username:     "ari",
+		CSRFToken:    "tok123",
+		Params:       pages.OAuthAuthorizeParams{ClientID: "c1", Scope: "mcp"},
+	}))
+	for _, want := range []string{
+		`Allow claude.ai?`,
+		`Claude`,
+		`(unverified)`,
+		`Grants MCP access`,
+		`Signed in as `,
+		`ari`,
+		`name="csrf_token" value="tok123"`,
+		`value="approve"`,
+		`value="deny"`,
+	} {
+		if !strings.Contains(consentRec.Body.String(), want) {
+			t.Fatalf("oauth consent missing %q:\n%s", want, consentRec.Body.String())
+		}
+	}
+
+	partialRec := httptest.NewRecorder()
+	views.Render(partialRec, req, http.StatusOK, partials.OAuth(partials.OAuthData{
+		Grants: []partials.OAuthGrantItem{{ID: "g1", ClientName: "Claude", CreatedAt: "2026-12-25", LastUsedAt: "2026-12-26"}},
+		Open:   true,
+	}))
+	for _, want := range []string{`id="section-oauth"`, `Connected clients`, `Claude`, `hx-delete="/setup/oauth/g1"`} {
+		if !strings.Contains(partialRec.Body.String(), want) {
+			t.Fatalf("oauth partial missing %q:\n%s", want, partialRec.Body.String())
+		}
+	}
+}
