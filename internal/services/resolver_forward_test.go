@@ -6,6 +6,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -302,4 +303,180 @@ func TestResolver_LogAttributionAndOptOut(t *testing.T) {
 	if len(sink.events) != 0 {
 		t.Fatalf("expected 0 logged events when logging=false, got %+v", sink.events)
 	}
+}
+
+func TestResolver_UpstreamDefaultsAndRetry(t *testing.T) {
+	t.Run("defaults", func(t *testing.T) {
+		r := NewResolver(staticSnapshotBlocker{snap: testSnapshotWithDevice("127.0.0.1:53", "dev", false)}, nil, BlockIPs{}).(*resolver)
+		if r.upstreamTimeout < 2*time.Second || r.upstreamAttempts < 2 {
+			t.Fatalf("unexpected defaults: timeout=%v attempts=%d", r.upstreamTimeout, r.upstreamAttempts)
+		}
+	})
+
+	t.Run("retry_on_udp_timeout", func(t *testing.T) {
+		var calls atomic.Int32
+		var firstID atomic.Uint32
+		upstream := udpUpstream(t, "127.0.0.1:0", func(w dns.ResponseWriter, q *dns.Msg) {
+			n := calls.Add(1)
+			if n == 1 {
+				firstID.Store(uint32(q.Id))
+				// Simulate a lost packet / timeout on the first attempt.
+				return
+			}
+			if uint32(q.Id) == firstID.Load() {
+				t.Errorf("retry reused previous upstream query ID %d", q.Id)
+			}
+			res := new(dns.Msg).SetReply(q)
+			rr, _ := dns.NewRR("www.abendzeitung-muenchen.de. 60 IN A 82.211.32.194")
+			res.Answer = []dns.RR{rr}
+			_ = w.WriteMsg(res)
+		})
+
+		r := NewResolver(staticSnapshotBlocker{snap: testSnapshotWithDevice(upstream, "dev", false)}, nil, BlockIPs{}).(*resolver)
+		r.upstreamTimeout = 100 * time.Millisecond
+
+		msg := newTestDNSMsg("www.abendzeitung-muenchen.de")
+		res, err := r.Resolve(msg, "dev")
+		if err != nil {
+			t.Fatalf("Resolve after transient UDP timeout failed: %v", err)
+		}
+		if res.Rcode != dns.RcodeSuccess || len(res.Answer) != 1 || res.Id != msg.Id {
+			t.Fatalf("unexpected reply after retry: rcode=%d answers=%d id=%d", res.Rcode, len(res.Answer), res.Id)
+		}
+		if calls.Load() != 2 {
+			t.Fatalf("upstream calls = %d, want 2", calls.Load())
+		}
+	})
+
+	t.Run("retry_on_udp_timeout_falls_back_to_tcp", func(t *testing.T) {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var tcpCalls atomic.Int32
+		startUpstream(t, &dns.Server{Listener: listener, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, q *dns.Msg) {
+			tcpCalls.Add(1)
+			res := new(dns.Msg).SetReply(q)
+			rr, _ := dns.NewRR("www.abendzeitung-muenchen.de. 60 IN A 82.211.32.194")
+			res.Answer = []dns.RR{rr}
+			_ = w.WriteMsg(res)
+		})})
+		// UDP blackholes all requests; retry must recover over TCP.
+		upstream := udpUpstream(t, listener.Addr().String(), func(w dns.ResponseWriter, q *dns.Msg) {})
+
+		r := NewResolver(staticSnapshotBlocker{snap: testSnapshotWithDevice(upstream, "dev", false)}, nil, BlockIPs{}).(*resolver)
+		r.upstreamTimeout = 100 * time.Millisecond
+
+		msg := newTestDNSMsg("www.abendzeitung-muenchen.de")
+		res, err := r.Resolve(msg, "dev")
+		if err != nil {
+			t.Fatalf("Resolve TCP retry failed: %v", err)
+		}
+		if res.Rcode != dns.RcodeSuccess || len(res.Answer) != 1 || tcpCalls.Load() != 1 {
+			t.Fatalf("unexpected TCP retry result: rcode=%d answers=%d tcpCalls=%d", res.Rcode, len(res.Answer), tcpCalls.Load())
+		}
+	})
+
+	t.Run("retry_on_transient_servfail", func(t *testing.T) {
+		var calls atomic.Int32
+		upstream := udpUpstream(t, "127.0.0.1:0", func(w dns.ResponseWriter, q *dns.Msg) {
+			if calls.Add(1) == 1 {
+				_ = w.WriteMsg(new(dns.Msg).SetRcode(q, dns.RcodeServerFailure))
+				return
+			}
+			res := new(dns.Msg).SetReply(q)
+			rr, _ := dns.NewRR("www.abendzeitung-muenchen.de. 60 IN A 82.211.32.194")
+			res.Answer = []dns.RR{rr}
+			_ = w.WriteMsg(res)
+		})
+
+		r := NewResolver(staticSnapshotBlocker{snap: testSnapshotWithDevice(upstream, "dev", false)}, nil, BlockIPs{}).(*resolver)
+		r.upstreamTimeout = 200 * time.Millisecond
+
+		msg := newTestDNSMsg("www.abendzeitung-muenchen.de")
+		res, err := r.Resolve(msg, "dev")
+		if err != nil {
+			t.Fatalf("Resolve after transient SERVFAIL failed: %v", err)
+		}
+		if res.Rcode != dns.RcodeSuccess || len(res.Answer) != 1 || calls.Load() != 2 {
+			t.Fatalf("unexpected reply after transient SERVFAIL: rcode=%d answers=%d calls=%d", res.Rcode, len(res.Answer), calls.Load())
+		}
+	})
+
+	t.Run("persistent_timeout_returns_servfail_with_context", func(t *testing.T) {
+		upstream := udpUpstream(t, "127.0.0.1:0", func(w dns.ResponseWriter, q *dns.Msg) {})
+		r := NewResolver(staticSnapshotBlocker{snap: testSnapshotWithDevice(upstream, "dev", false)}, nil, BlockIPs{}).(*resolver)
+		r.upstreamTimeout = 50 * time.Millisecond
+
+		msg := new(dns.Msg).SetQuestion("www.abendzeitung-muenchen.de.", dns.TypeHTTPS)
+		msg.Id = 777
+		res, err := r.Resolve(msg, "dev")
+		if err == nil {
+			t.Fatal("expected error on persistent upstream timeout")
+		}
+		if res == nil || res.Rcode != dns.RcodeServerFailure || res.Id != 777 {
+			t.Fatalf("unexpected SERVFAIL reply: %+v", res)
+		}
+		for _, want := range []string{"www.abendzeitung-muenchen.de", "HTTPS", upstream, "2 attempts"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("error %q missing %q", err.Error(), want)
+			}
+		}
+	})
+
+	t.Run("shared_deadline_caps_total_budget_across_udp_and_tcp", func(t *testing.T) {
+		// Both UDP and TCP accept requests silently so every exchange hits its deadline.
+		tcpLn, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		startUpstream(t, &dns.Server{Listener: tcpLn, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, q *dns.Msg) {})})
+		upstream := udpUpstream(t, tcpLn.Addr().String(), func(w dns.ResponseWriter, q *dns.Msg) {})
+
+		r := NewResolver(staticSnapshotBlocker{snap: testSnapshotWithDevice(upstream, "dev", false)}, nil, BlockIPs{}).(*resolver)
+		r.upstreamTimeout = 100 * time.Millisecond
+		r.upstreamTotalBudget = 180 * time.Millisecond
+
+		start := time.Now()
+		res, err := r.Resolve(newTestDNSMsg("www.abendzeitung-muenchen.de"), "dev")
+		elapsed := time.Since(start)
+		if err == nil || res == nil || res.Rcode != dns.RcodeServerFailure {
+			t.Fatalf("expected SERVFAIL error, got res=%v err=%v", res, err)
+		}
+		// Without a shared deadline, UDP (100ms) + TCP (100ms) + UDP (100ms) would exceed 300ms.
+		if elapsed > 260*time.Millisecond {
+			t.Fatalf("Resolve exceeded shared total budget: elapsed=%v", elapsed)
+		}
+	})
+
+	t.Run("silent_tcp_retry_reserves_budget_for_udp_fallback", func(t *testing.T) {
+		// TCP accepts silently while UDP drops only the first request; UDP fallback must still succeed.
+		tcpLn, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		startUpstream(t, &dns.Server{Listener: tcpLn, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, q *dns.Msg) {})})
+		var udpCalls atomic.Int32
+		upstream := udpUpstream(t, tcpLn.Addr().String(), func(w dns.ResponseWriter, q *dns.Msg) {
+			if udpCalls.Add(1) == 1 {
+				return
+			}
+			res := new(dns.Msg).SetReply(q)
+			rr, _ := dns.NewRR("www.abendzeitung-muenchen.de. 60 IN A 82.211.32.194")
+			res.Answer = []dns.RR{rr}
+			_ = w.WriteMsg(res)
+		})
+
+		r := NewResolver(staticSnapshotBlocker{snap: testSnapshotWithDevice(upstream, "dev", false)}, nil, BlockIPs{}).(*resolver)
+		r.upstreamTimeout = 100 * time.Millisecond
+		r.upstreamTotalBudget = 200 * time.Millisecond
+
+		res, err := r.Resolve(newTestDNSMsg("www.abendzeitung-muenchen.de"), "dev")
+		if err != nil {
+			t.Fatalf("Resolve failed despite healthy second UDP attempt: %v", err)
+		}
+		if res.Rcode != dns.RcodeSuccess || len(res.Answer) != 1 || udpCalls.Load() != 2 {
+			t.Fatalf("unexpected fallback result: rcode=%d answers=%d udpCalls=%d", res.Rcode, len(res.Answer), udpCalls.Load())
+		}
+	})
 }
